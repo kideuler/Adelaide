@@ -312,7 +312,7 @@ TEST(Triangulate, NormalCanBeChosen)
     options.normal = {0, 0, 1};
     checkMesh(boundary, triangulate(boundary, 0.5, options), 8, 0);
     options.normal = {0.3, 0.2, -1}; // only the side matters
-    EXPECT_EQ(errorOf(boundary, 0.5, options), ErrorCode::BoundaryConflict);
+    EXPECT_EQ(errorOf(boundary, 0.5, options), ErrorCode::WrongLoops);
     options.interior = Interior::EvenOdd;
     checkMesh(boundary, triangulate(boundary, 0.5, options), 8, 0, {0, 0, -1});
 }
@@ -346,7 +346,7 @@ TEST(Triangulate, ManyShapesAtRandom)
             checkMesh(boundary, triangulate(boundary, h), area, 0);
         } catch (const Error& e) {
             // Only possible if a corner of the outline cuts into the hole (n = 3 or 4).
-            EXPECT_EQ(e.code(), ErrorCode::BoundaryConflict);
+            EXPECT_TRUE(e.code() == ErrorCode::Crossing || e.code() == ErrorCode::WrongLoops);
             EXPECT_LT(n, 6) << e.what();
         }
     }
@@ -424,13 +424,13 @@ TEST(TriangulateErrors, NoArea)
 {
     Mesh1D line;
     addLoop(line, {{0, 0}, {1, 0}, {2, 0}});
-    EXPECT_EQ(errorOf(line, 1), ErrorCode::BoundaryConflict);
+    EXPECT_EQ(errorOf(line, 1), ErrorCode::WrongLoops);
     Mesh1D dot;
     addLoop(dot, {{1, 1}, {1, 1}, {1, 1}});
-    EXPECT_EQ(errorOf(dot, 1), ErrorCode::BoundaryConflict);
+    EXPECT_EQ(errorOf(dot, 1), ErrorCode::WrongLoops);
     Options options;
     options.interior = Interior::EvenOdd;
-    EXPECT_EQ(errorOf(line, 1, options), ErrorCode::BoundaryConflict);
+    EXPECT_EQ(errorOf(line, 1, options), ErrorCode::WrongLoops);
 }
 
 TEST(TriangulateErrors, CrossingLoopsNameTheirEdges)
@@ -442,17 +442,15 @@ TEST(TriangulateErrors, CrossingLoopsNameTheirEdges)
         triangulate(splitLongSegments(boundary, 0.3), 0.3);
         FAIL();
     } catch (const Error& e) {
-        EXPECT_EQ(e.code(), ErrorCode::BoundaryConflict);
-        std::vector<int> edges = e.edges();
-        std::sort(edges.begin(), edges.end());
-        EXPECT_EQ(edges, (std::vector<int>{1, 2}));
+        EXPECT_EQ(e.code(), ErrorCode::Crossing);
+        EXPECT_EQ(e.edges(), (std::vector<int>{1, 2, 1, 2})); // at (2, 1) and (1, 2)
     }
 }
 
 TEST(TriangulateErrors, HoleThatRunsTheWrongWay)
 {
     const Mesh1D boundary = loops({rectangle(0, 0, 3, 3), rectangle(1, 1, 2, 2)}, 0.5);
-    EXPECT_EQ(errorOf(boundary, 0.5), ErrorCode::BoundaryConflict);
+    EXPECT_EQ(errorOf(boundary, 0.5), ErrorCode::WrongLoops);
     Options options;
     options.interior = Interior::EvenOdd;
     checkMesh(boundary, triangulate(boundary, 0.5, options), 8, 0);

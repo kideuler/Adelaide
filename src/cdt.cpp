@@ -104,6 +104,7 @@ Cdt::Cdt(std::vector<Vec2> points, std::vector<Segment> segments)
         s.b = vertexOf[s.b];
     }
     for (int s = 0; s < int(S.size()); ++s) recover(s); // S grows when a segment is split
+    if (!crossings_.empty()) reportCrossings();
 }
 
 int Cdt::apex(Side e) const
@@ -214,7 +215,8 @@ void Cdt::setSegment(Side e, int s)
         if (T[u].v[next(i)] == b && T[u].n[i] == e.t) T[u].s[i] = s;
 }
 
-// Sloan's method: flip the edges that cross the segment until none is left.
+// Sloan's method: flip the edges that cross the segment until none is left. A segment that crosses
+// an earlier one is noted and left out.
 void Cdt::recover(int s)
 {
     const int a = S[s].a, b = S[s].b;
@@ -227,14 +229,13 @@ void Cdt::recover(int s)
         } else if (S[old].edge == S[s].edge) { // an edge that is used twice, such as a slit
             S[old].w += S[old].a == a ? S[s].w : -S[s].w;
         } else {
-            conflict(old, s);
+            crossings_.emplace_back(old, s);
         }
         return;
     }
 
     const auto split = [&](int m) { // vertex m lies on the segment
-        const Segment rest{m, b, S[s].edge, S[s].w};
-        S.push_back(rest);
+        S.push_back({m, b, S[s].edge, S[s].w});
         S[s].b = m;
         recover(s);
     };
@@ -257,7 +258,10 @@ void Cdt::recover(int s)
         const Triangle& tri = T[t];
         int i = 0;
         while (tri.v[next(i)] != p || tri.v[prev(i)] != q) ++i;
-        if (tri.s[i] != NONE) conflict(tri.s[i], s);
+        if (tri.s[i] != NONE) {
+            crossings_.emplace_back(tri.s[i], s);
+            return;
+        }
         crossed.emplace_back(p, q);
         const int r = apex({t, i});
         t = tri.n[i];
@@ -295,8 +299,10 @@ void Cdt::recover(int s)
     setSegment(findEdge(a, b), s);
 
     std::vector<Edge> stack;
-    for (const auto& [x, y] : fresh)
-        if (const Side e = findEdge(x, y); e.t != NONE) stack.push_back(edge(e.t, e.i));
+    for (const auto& [x, y] : fresh) {
+        const Side e = findEdge(x, y);
+        stack.push_back(edge(e.t, e.i));
+    }
     lawson(stack);
 }
 
@@ -372,17 +378,12 @@ void Cdt::carve(Interior rule)
                 else
                     wind[u] += S[s].a == T[t].v[next(i)] ? -S[s].w : S[s].w;
             }
-            if (wind[u] != 0 && wind[u] != 1) {
-                std::vector<int> edges;
-                for (const Segment& any : S) edges.push_back(any.edge);
-                std::sort(edges.begin(), edges.end());
-                edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
-                throw Error(ErrorCode::BoundaryConflict,
+            if (wind[u] != 0 && wind[u] != 1)
+                throw Error(ErrorCode::WrongLoops,
                             "the loops do not enclose a domain: near points " +
                                 std::to_string(S[s].a) + " and " + std::to_string(S[s].b) +
                                 " one runs the wrong way or lies outside the others",
-                            std::move(edges));
-            }
+                            {S[s].edge});
             stack.push_back(u);
         }
     }
@@ -412,16 +413,22 @@ void Cdt::carve(Interior rule)
     v2t.resize(super);
 }
 
-void Cdt::conflict(int s1, int s2) const
+void Cdt::reportCrossings() const
 {
+    std::vector<int> edges;
+    for (const auto& [s1, s2] : crossings_) {
+        edges.push_back(S[s1].edge);
+        edges.push_back(S[s2].edge);
+    }
     const auto name = [&](int s) {
         return "segment " + std::to_string(S[s].a) + "-" + std::to_string(S[s].b) + " (edge " +
                std::to_string(S[s].edge) + ")";
     };
-    std::vector<int> edges{S[s1].edge};
-    if (S[s2].edge != S[s1].edge) edges.push_back(S[s2].edge);
-    throw Error(ErrorCode::BoundaryConflict, name(s1) + " crosses or covers " + name(s2),
-                std::move(edges));
+    std::string what =
+        name(crossings_[0].first) + " crosses or covers " + name(crossings_[0].second);
+    if (crossings_.size() > 1)
+        what += "; there are " + std::to_string(crossings_.size() - 1) + " more such pairs";
+    throw Error(ErrorCode::Crossing, what, std::move(edges));
 }
 
 } // namespace adelaide::detail

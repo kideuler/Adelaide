@@ -5,6 +5,7 @@
 #include "predicates.hpp"
 
 #include <array>
+#include <utility>
 #include <vector>
 
 namespace adelaide::detail {
@@ -31,11 +32,11 @@ public:
     /// Triangulates the points and makes every segment an edge. Points in the same place become
     /// one vertex, and a segment through a vertex is split there. The triangles still fill a
     /// large triangle around the points.
-    /// Throws BoundaryConflict if segments cross, or if segments of different edges overlap.
+    /// Throws Crossing if segments cross, or if segments of different edges overlap.
     Cdt(std::vector<Vec2> points, std::vector<Segment> segments);
 
     /// Deletes the triangles outside the domain.
-    /// Throws BoundaryConflict if the loops do not enclose a domain.
+    /// Throws WrongLoops if the loops do not enclose a domain.
     void carve(Interior rule);
 
     /// Adds a point inside the circumcircle of triangle `seed` and returns its vertex.
@@ -74,7 +75,9 @@ private:
     void lawson(std::vector<Edge>& stack);
     Edge edge(int t, int i) const { return {t, i, T[t].v[next(i)], T[t].v[prev(i)]}; }
     double inCircumcircle(int t, Vec2 x) const;
-    [[noreturn]] void conflict(int s1, int s2) const;
+    [[noreturn]] void reportCrossings() const;
+
+    std::vector<std::pair<int, int>> crossings_; // pairs of segments
 
     // Work space of insert().
     std::vector<int> cavity_;

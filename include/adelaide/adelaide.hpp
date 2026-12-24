@@ -7,6 +7,7 @@
 #include <array>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace adelaide {
@@ -68,16 +69,18 @@ struct Options {
     int smoothingSweeps = 3;
     /// How far a point may be from the plane, in units of h or of the domain if that is smaller.
     double planeTolerance = 1e-3;
-    /// For CAD faces: how often edges are sampled more finely when their chords cross.
-    int maxRetries = 5;
+    /// For CAD faces: how often the pieces of an edge may be halved. That is done where chords
+    /// cross although the curves do not.
+    int maxHalvings = 5;
 };
 
 enum class ErrorCode {
-    InvalidInput,     ///< h is not positive, an index is out of range, a coordinate is not finite.
-    OpenBoundary,     ///< The segments do not form closed loops, or change direction on the way.
-    NotPlanar,        ///< A point is too far from the plane.
-    BoundaryConflict, ///< Segments cross or overlap, or a loop runs the wrong way.
-    SamplingFailed,   ///< Open CASCADE could not sample an edge.
+    InvalidInput,   ///< h is not positive, an index is out of range, a coordinate is not finite.
+    OpenBoundary,   ///< The segments do not form closed loops, or change direction on the way.
+    NotPlanar,      ///< A point is too far from the plane.
+    Crossing,       ///< Segments cross or overlap.
+    WrongLoops,     ///< The loops do not enclose a domain, for example if one runs the wrong way.
+    SamplingFailed, ///< Open CASCADE could not evaluate an edge or the surface.
 };
 
 /// Everything the library throws, apart from std::bad_alloc.
@@ -88,8 +91,8 @@ public:
     {}
 
     ErrorCode code() const noexcept { return code_; }
-    /// For BoundaryConflict and SamplingFailed: Segment::edge of the segments involved, without
-    /// repetition.
+    /// Segment::edge of the segments that the message is about, if it is about some. For Crossing
+    /// that is all of them, two for each crossing.
     const std::vector<int>& edges() const noexcept { return edges_; }
 
 private:

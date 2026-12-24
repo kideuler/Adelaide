@@ -96,6 +96,9 @@ TopoDS_Wire rectangleWire(double x0, double y0, double x1, double y1)
     return polygon({{x0, y0, 0}, {x1, y0, 0}, {x1, y1, 0}, {x0, y1, 0}});
 }
 
+const TopoDS_Wire LENS =
+    wireOf({arc({0, 0, 0}, {1, -0.1, 0}, {2, 0, 0}), arc({2, 0, 0}, {1, 0.1, 0}, {0, 0, 0})});
+
 /// The part of the xy plane inside the first wire and outside the others. All wires run
 /// counter-clockwise.
 TopoDS_Face faceOf(const TopoDS_Wire& outline, const std::vector<TopoDS_Wire>& holes = {})
@@ -339,11 +342,13 @@ TEST(Face, PlaneAsASplineSurface)
 TEST(Face, LensThatLooksLikeALine)
 {
     // With one segment per arc nothing is left between them.
-    const TopoDS_Face face = faceOf(
-        wireOf({arc({0, 0, 0}, {1, -0.1, 0}, {2, 0, 0}), arc({2, 0, 0}, {1, 0.1, 0}, {0, 0, 0})}));
+    const TopoDS_Face face = faceOf(LENS);
     for (const Segment& s : sampleFace(face, 5).segments) EXPECT_EQ(s.a + s.b, 1);
-    const TriMesh mesh = checkFace(face, 5, 1, 0.1);
-    EXPECT_EQ(mesh.segments.size(), 4u);
+    EXPECT_EQ(checkFace(face, 5, 1, 0.1).segments.size(), 4u);
+
+    // As a hole it only needs one point on one of the arcs, and the straight edges need none.
+    const TopoDS_Face around = faceOf(rectangleWire(-1, -1, 3, 1), {LENS});
+    EXPECT_EQ(checkFace(around, 5, 0, 0.2).segments.size(), 4u + 3u);
 }
 
 TEST(Face, HoleBetweenAnArcAndItsChord)
@@ -353,6 +358,37 @@ TEST(Face, HoleBetweenAnArcAndItsChord)
                {wireOf({circleEdge(0, 0.8, 0.1)})});
     checkFace(face, 4, 0, 0.6);
     checkFace(face, 0.1, 0, 0.02);
+}
+
+TEST(Face, CirclesThatTouchFromInside)
+{
+    // With equal numbers of points the chords would be on the same line where the circles touch.
+    for (const double r : {0.5, 0.9, 0.99, 0.999})
+        for (const double h : {5.0, 0.5, 0.1}) {
+            SCOPED_TRACE(testing::Message() << "r = " << r << ", h = " << h);
+            const TopoDS_Face face =
+                faceOf(wireOf({circleEdge(-1, 0, 1)}), {wireOf({circleEdge(-r, 0, r)})});
+            checkFace(face, h, 0, h > 1 ? 2 : h * h);
+        }
+}
+
+TEST(Face, ManyChordsThatCross)
+{
+    // Petals around a square, each with a hole that is close to its arc.
+    const int n = 12;
+    std::vector<TopoDS_Edge> outline;
+    std::vector<TopoDS_Wire> holes;
+    const auto at = [](double r, double k) {
+        return gp_Pnt(r * std::cos(2 * PI * k / n), r * std::sin(2 * PI * k / n), 0);
+    };
+    for (int k = 0; k < n; ++k) {
+        outline.push_back(arc(at(1, k), at(1.4, k + 0.5), at(1, k + 1)));
+        const gp_Pnt middle = at(1.19, k + 0.5);
+        holes.push_back(wireOf({circleEdge(middle.X(), middle.Y(), 0.2)}));
+    }
+    const TriMesh mesh = checkFace(faceOf(wireOf(outline), holes), 0.7, 1 - n, 1);
+    // Every arc has been divided twice, and no hole.
+    for (int edge = 1; edge <= 2 * n; ++edge) EXPECT_EQ(segmentsOn(mesh, edge), edge <= n ? 8 : 3);
 }
 
 TEST(Face, SamplesThatTurnTheWrongWay)
@@ -477,21 +513,20 @@ TEST(FaceErrors, WiresAreOpen)
 TEST(FaceErrors, WiresCross)
 {
     const TopoDS_Face bowTie = rawFace({polygon({{0, 0, 0}, {1, 1, 0}, {1, 0, 0}, {0, 1.1, 0}})});
-    EXPECT_EQ(errorOf(bowTie, 0.1), ErrorCode::BoundaryConflict);
+    EXPECT_EQ(errorOf(bowTie, 0.1), ErrorCode::Crossing);
     const TopoDS_Face holeOutside =
         rawFace({rectangleWire(0, 0, 1, 1), rectangleWire(2, 0, 3, 1).Reversed()});
-    EXPECT_EQ(errorOf(holeOutside, 0.1), ErrorCode::BoundaryConflict);
+    EXPECT_EQ(errorOf(holeOutside, 0.1), ErrorCode::WrongLoops);
     Options once;
-    once.maxRetries = 0;
-    const TopoDS_Face lens = faceOf(
-        wireOf({arc({0, 0, 0}, {1, -0.1, 0}, {2, 0, 0}), arc({2, 0, 0}, {1, 0.1, 0}, {0, 0, 0})}));
-    EXPECT_EQ(errorOf(lens, 5, once), ErrorCode::BoundaryConflict);
+    once.maxHalvings = 0;
+    EXPECT_EQ(errorOf(faceOf(LENS), 5, once), ErrorCode::WrongLoops);
+    EXPECT_EQ(errorOf(faceOf(rectangleWire(-1, -1, 3, 1), {LENS}), 5, once), ErrorCode::Crossing);
 }
 
 TEST(FaceErrors, WireRunsClockwise)
 {
     const TopoDS_Face face = rawFace({rectangleWire(0, 0, 1, 1).Reversed()});
-    EXPECT_EQ(errorOf(face, 0.1), ErrorCode::BoundaryConflict);
+    EXPECT_EQ(errorOf(face, 0.1), ErrorCode::WrongLoops);
 }
 
 TEST(FaceErrors, SurfaceIsCurved)

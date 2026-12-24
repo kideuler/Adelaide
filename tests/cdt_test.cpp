@@ -23,16 +23,18 @@ double area(const Cdt& m)
     return sum;
 }
 
-std::vector<int> conflictOf(const std::vector<Vec2>& points, const std::vector<Segment>& segments)
+/// Error::edges() of the error that these segments cause.
+std::vector<int> edgesOf(ErrorCode code, const std::vector<Vec2>& points,
+                         const std::vector<Segment>& segments)
 {
     try {
         Cdt mesh(points, segments);
         mesh.carve(Interior::Left);
     } catch (const Error& e) {
-        EXPECT_EQ(e.code(), ErrorCode::BoundaryConflict) << e.what();
+        EXPECT_EQ(e.code(), code) << e.what();
         return e.edges();
     }
-    ADD_FAILURE() << "no conflict was reported";
+    ADD_FAILURE() << "nothing was thrown";
     return {};
 }
 
@@ -109,19 +111,26 @@ TEST(Cdt, SegmentThroughVerticesIsSplit)
     EXPECT_EQ(pieces, (std::set<std::pair<int, int>>{{0, 6}, {6, 12}, {12, 18}, {18, 24}}));
 }
 
-TEST(Cdt, CrossingSegmentsAreAConflict)
+TEST(Cdt, CrossingSegmentsAreFound)
 {
     const std::vector<Vec2> square{{0, 0}, {1, 0}, {1, 1}, {0, 1}};
-    EXPECT_EQ(conflictOf(square, {{0, 2, 5}, {1, 3, 6}}), (std::vector<int>{5, 6}));
-    EXPECT_EQ(conflictOf(square, {{0, 2, 5}, {1, 3, 5}}), (std::vector<int>{5}));
+    const ErrorCode code = ErrorCode::Crossing;
+    EXPECT_EQ(edgesOf(code, square, {{0, 2, 5}, {1, 3, 6}}), (std::vector<int>{5, 6}));
+    EXPECT_EQ(edgesOf(code, square, {{0, 2, 5}, {1, 3, 5}}), (std::vector<int>{5, 5}));
+
+    // All of them, not just the first: three lines cross a long one.
+    EXPECT_EQ(edgesOf(code, {{0, 0}, {9, 0}, {1, 1}, {1, -1}, {4, 1}, {4, -1}, {7, 1}, {7, -1}},
+                      {{0, 1, 1}, {2, 3, 2}, {4, 5, 3}, {6, 7, 4}}),
+              (std::vector<int>{1, 2, 1, 3, 1, 4}));
 }
 
-TEST(Cdt, OverlappingSegmentsOfDifferentEdgesAreAConflict)
+TEST(Cdt, OverlappingSegmentsOfDifferentEdgesAreFound)
 {
-    EXPECT_EQ(conflictOf({{0, 0}, {1, 0}, {1, 1}}, {{0, 1, 3}, {1, 0, 4}}),
+    const ErrorCode code = ErrorCode::Crossing;
+    EXPECT_EQ(edgesOf(code, {{0, 0}, {1, 0}, {1, 1}}, {{0, 1, 3}, {1, 0, 4}}),
               (std::vector<int>{3, 4}));
     // (0,0)-(3,0) covers (1,0)-(2,0)
-    EXPECT_EQ(conflictOf({{0, 0}, {3, 0}, {1, 0}, {2, 0}, {1, 1}}, {{2, 3, 8}, {0, 1, 9}}),
+    EXPECT_EQ(edgesOf(code, {{0, 0}, {3, 0}, {1, 0}, {2, 0}, {1, 1}}, {{2, 3, 8}, {0, 1, 9}}),
               (std::vector<int>{8, 9}));
 }
 
@@ -165,11 +174,11 @@ TEST(Cdt, CarveRejectsLoopsThatRunTheWrongWay)
     std::vector<Segment> segments = ring(4);
     // The inner loop runs counter-clockwise too.
     for (const Segment& s : ring(4)) segments.push_back({s.a + 4, s.b + 4, 1});
-    EXPECT_EQ(conflictOf(points, segments), (std::vector<int>{0, 1}));
+    EXPECT_EQ(edgesOf(ErrorCode::WrongLoops, points, segments), std::vector<int>{1});
 
     // A clockwise loop outside: the hole has left the domain.
     points = {{0, 0}, {1, 0}, {1, 1}, {0, 1}, {5, 5}, {5, 6}, {6, 6}, {6, 5}};
-    EXPECT_EQ(conflictOf(points, segments), (std::vector<int>{0, 1}));
+    EXPECT_EQ(edgesOf(ErrorCode::WrongLoops, points, segments), std::vector<int>{1});
 }
 
 TEST(Cdt, EvenOddIgnoresDirectionsAndFixesThem)

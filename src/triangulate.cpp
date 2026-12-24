@@ -118,13 +118,7 @@ Frame fitPlane(const Mesh1D& mesh, const std::vector<Segment>& segments, double 
                const Options& options)
 {
     const std::vector<Point3>& points = mesh.points;
-    const auto fail = [&](const std::string& what) {
-        std::vector<int> edges;
-        for (const Segment& s : segments) edges.push_back(s.edge);
-        std::sort(edges.begin(), edges.end());
-        edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
-        throw Error(ErrorCode::BoundaryConflict, what, std::move(edges));
-    };
+    const auto fail = [](const std::string& what) { throw Error(ErrorCode::WrongLoops, what); };
 
     const Point3 start = points[segments[0].a];
     Point3 middle, far; // the middle and the farthest of all points, relative to start
