@@ -5,9 +5,9 @@
 C++17 library that fills a planar domain with nearly equilateral triangles whose edges are about `h` long. The [method](docs/algorithm.md) is an advancing front on a constrained Delaunay triangulation. The domain is
 
 - a **1D mesh**: points in a plane, joined by segments, or
-- a planar **`TopoDS_Face`** of Open CASCADE, whose edges are sampled into a 1D mesh.
+- one or more **`TopoDS_Face`s** of Open CASCADE in one plane, whose edges are sampled into a 1D mesh.
 
-The triangles use the segments of the 1D mesh as they are. Holes, slits, and lines or points inside the domain are allowed. The result is always a valid mesh; if the input makes that impossible, an exception says why.
+The triangles use the segments of the 1D mesh as they are. Holes, slits, and lines or points inside the domain are allowed. For [several materials](#materials), every triangle holds a material id, and the mesh conforms to the interfaces between them. The result is always a valid mesh; if the input makes that impossible, an exception says why.
 
 ## Use
 
@@ -41,7 +41,34 @@ const adelaide::TriMesh mesh = adelaide::triangulate(face, h);
 
 ![Meshes of four CAD faces](docs/images/faces.svg)
 
-`sampleFace(face, h)` gives only the 1D mesh. Faces that share an edge get the same points on it, unless one of them needs [more points](docs/algorithm.md#32-chords-that-cross) there.
+`sampleFace(face, h)` gives only the 1D mesh.
+
+### Materials
+
+![Meshes with several materials](docs/images/materials.svg)
+
+`mesh.matID[t]` is the material of triangle `t`. In a **1D mesh**, segments name the material on their left and on their right. There are two ways to do this:
+
+```cpp
+// Interfaces are lines inside the domain.
+//                          a  b  edge  w  matLeft  matRight
+boundary.segments.push_back({4, 5, 0,    0, STEEL,   COPPER});
+
+// Or every region has a loop of its own, counter-clockwise. The side that two regions
+// share is used twice, in opposite directions and with the same `edge`.
+boundary.segments.push_back({4, 5, 0, 1, STEEL});
+boundary.segments.push_back({5, 4, 0, 1, COPPER});
+```
+
+It is enough if one segment of a region names its material.
+
+For **CAD**, give each face its material:
+
+```cpp
+const adelaide::TriMesh mesh = adelaide::triangulate({{plate, STEEL}, {inclusion, COPPER}}, h);
+```
+
+The faces must not overlap, and must share the edges where they touch. `BRepAlgoAPI_BuilderAlgo` makes such faces out of any others; [solder.cpp](examples/solder.cpp) shows how. Faces that touch without a common edge are an error, never a mesh with a crack.
 
 ### Result
 
@@ -49,7 +76,8 @@ const adelaide::TriMesh mesh = adelaide::triangulate(face, h);
 | --- | --- |
 | `points` | The points of the 1D mesh, unchanged and in the same order, then the new ones |
 | `triangles` | Three point indices each, counter-clockwise about the normal |
-| `segments` | The 1D mesh with the new point indices. `edge` is your number, or for a face the index of the edge in `TopExp::MapShapes` |
+| `matID` | The material of each triangle, 0 if you give none |
+| `segments` | The 1D mesh with the new point indices, and the materials on both sides. `w` is 0 on interfaces. `edge` is your number, or for faces the index of the edge in `TopExp::MapShapes` |
 | `source` | For each point its index in the 1D mesh, or -1 for a new one |
 
 ### Options
@@ -60,7 +88,7 @@ const adelaide::TriMesh mesh = adelaide::triangulate(face, h);
 | `normal` | from the input | Side of the plane that the triangles face. With `Left` it follows from the loops, and a value only checks them |
 | `smoothingSweeps` | 3 | 0 turns smoothing off |
 | `planeTolerance` | 1e-3 | Allowed distance from the plane, in units of `h` |
-| `maxHalvings` | 5 | How often the pieces of a CAD edge may be halved to keep chords from crossing |
+| `maxHalvings` | 5 | How often the pieces of a CAD edge may be [halved](docs/algorithm.md#32-chords-that-cross) where `h` is too coarse for them, for example along thin layers |
 
 The first two are for 1D meshes only; a CAD face has a direction.
 
@@ -72,9 +100,10 @@ Every error is an `adelaide::Error` with a message in `what()`, a `code()`, and 
 | --- | --- |
 | `InvalidInput` | `h` is not positive or far too small, an index or a coordinate is out of range |
 | `OpenBoundary` | The segments do not form closed loops |
-| `NotPlanar` | A point is not in the plane, or the surface of the face is curved |
-| `Crossing` | Segments cross or overlap |
-| `WrongLoops` | The loops do not enclose a domain, for example if a hole runs the wrong way |
+| `NotPlanar` | The points or the faces are not in one plane, or a face is curved |
+| `Crossing` | Segments cross or overlap, or faces touch without a common edge |
+| `WrongLoops` | The loops do not enclose a domain, for example if a hole runs the wrong way, or faces overlap |
+| `WrongMaterials` | No segments separate two materials, or one is given for the outside |
 | `SamplingFailed` | Open CASCADE cannot evaluate an edge or the surface |
 
 The functions have no global state, so faces can be meshed in several threads at once.
@@ -108,8 +137,20 @@ cmake --build build -j
 cd build && ctest
 ```
 
-GoogleTest is downloaded if it is not installed. Two [examples](examples) write OBJ files: `build/examples/mesh1d` and `build/examples/faces [h] [file.brep]`.
+GoogleTest is downloaded if it is not installed.
+
+The [examples](examples) are in `build/examples`. All take `h` as their first argument.
+
+| Example | Input | Output |
+| --- | --- | --- |
+| `mesh1d` | A square with a hole as a 1D mesh | OBJ file |
+| `faces` | The planar faces of a block with a hole, or of a CAD file: `faces 0.5 part.brep` | OBJ file |
+| `interfaces` | Layers and coated fibres: interfaces as lines in a 1D mesh | VTK file with `matID` |
+| `grains` | A polycrystal: a loop around every grain | VTK file with `matID` |
+| `solder` | Overlapping CAD faces, which it cuts and fuses first | VTK file with `matID` |
+
+The last three also check, from the triangles alone, that the mesh conforms to every interface and to the boundary.
 
 ## Performance
 
-One million triangles take 2.5 to 3 seconds on one core. In that mesh, edges are 0.999 ± 0.015 `h` long and 99.4 % of the inner points have six neighbours.
+One million triangles take about 3 seconds on one core. In that mesh, edges are 0.999 ± 0.015 `h` long and 99.4 % of the inner points have six neighbours.

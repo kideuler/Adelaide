@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(Adelaide VERSION 0.1.0 LANGUAGES CXX)
+project(Adelaide VERSION 0.2.0 LANGUAGES CXX)
 
 if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
     set(ADELAIDE_TOP_LEVEL ON)

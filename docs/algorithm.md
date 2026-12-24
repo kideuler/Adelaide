@@ -1,7 +1,7 @@
 # Planar Advancing-Front Delaunay Triangulator
 
-- **Input:** a target edge length `h`, and a 1D mesh (points and segments) or one planar `TopoDS_Face`.
-- **Output:** vertices and triangles, counter-clockwise about the normal of the domain.
+- **Input:** a target edge length `h`, and a 1D mesh (points and segments) or `TopoDS_Face`s of one plane. Every region can have a material id.
+- **Output:** vertices and triangles, counter-clockwise about the normal of the domain. Every triangle has the material id of its region.
 
 ## 1. Approach
 
@@ -13,21 +13,21 @@ A valid constrained Delaunay triangulation (CDT) covers the domain at every step
 - **The variant not used here** \[2\] grows triangles from the front into empty space. It needs intersection checks and a spatial search structure.
 
 ```
-triangulate(F, h):                                  // a face: src/occt.cpp
-    halvings[e] = 0 for every OCC edge e            // each one doubles that edge's sample count
+triangulate(faces, h):                              // CAD faces: src/occt.cpp
+    D = collect(faces, h)                           // §3.1, the edges of all faces, each of them once
+    halvings[e] = 0 for every edge e                // each one doubles that edge's sample count
     repeat:
-        B = sampleFace(F, h, halvings)              // §3, the only OCC code
-        try: return triangulate(B, h)
-        catch Crossing or WrongLoops:               // chords of the sampled boundary touch or cross
-            E = the edges to blame                  // §3.2
-            halvings[e] += 1 for e in E
-            if E is empty or some halvings[e] > maxHalvings:
-                error "invalid boundary"            // ShapeFix_Face or a larger maxHalvings may help
+        B = sample(D, h, halvings)                  // §3.1
+        E = coarseEdges(B)                          // §3.2: something lies between a chord and its curve
+        halvings[e] += 1 for e in E unless halvings[e] = maxHalvings
+    until nothing has changed
+    if coarseEdges(B, strict) is not empty: throw Crossing   // a larger maxHalvings or a smaller h may help
+    return triangulate(B, h)
 
 triangulate(B, h):                                  // a 1D mesh: src/triangulate.cpp
     frame = toPlane(B, h)                           // §4, fills P[]
     buildCDT(B.segments)                            // §5, src/cdt.cpp
-    carve()                                         // §6, src/cdt.cpp
+    carve()                                         // §6, src/cdt.cpp: the domain and its materials
     refine()                                        // §7, the advancing front, src/front.cpp
     optimise()                                      // §8, src/smooth.cpp
     return lift(frame)                              // §9
@@ -42,15 +42,17 @@ vertex v      P[v] position;  v2t[v] some triangle using v
 triangle t    v[0..2]  vertices, counter-clockwise
               n[0..2]  neighbour across edge i, or NONE
               s[0..2]  segment lying on edge i, or NONE
+              mat      material id
               state    OPEN | DONE | FROZEN
 edge i of t   opposite v[i], directed v[i+1] → v[i+2] (indices mod 3); t is on its left
 segment s     a, b (vertices), edge (id of its curve), w (winding jump, §3)
+              matLeft, matRight (material ids on the left and on the right of a → b, 0 if not given)
 ```
 
 ```
 orient(a,b,c)    > 0 if a, b, c turn left
 incircle(t,x)    > 0 if x is strictly inside the circumcircle of t
-newTri(a,b,c)    new triangle without neighbours or segments; sets v2t of a, b, c
+newTri(a,b,c)    new triangle without neighbours, segments or material; sets v2t of a, b, c
 sideOf(t,a,b)    the i for which edge i of t runs a → b
 findEdge(a,b)    (t,i) whose edge i joins a and b in either direction, or NONE;
                  rotates around a starting at v2t[a], in both directions if it hits the hull
@@ -67,58 +69,84 @@ New triangles reuse the slots of deleted ones, so the triangle array has no gaps
 | `Options::smoothingSweeps` | 3 | smoothing sweeps; more change almost nothing |
 | `Options::maxHalvings` | 5 | how often the pieces of an OCC edge may be halved |
 | `Options::planeTolerance` | 1e-3 | allowed out-of-plane distance, in units of `h` |
+| `touching` | 1e-7, at most 1e-6 `h` | what is closer counts as one place in a CAD model (§3.1). 1e-7 is `Precision::Confusion()` |
+| `tol` | 1e-12 · largest coordinate, at most 1e-3 `h` | the same in a 1D mesh, where it only has to cover rounding errors (§5) |
 
 ## 3. Sample the boundary (the only OCC code)
 
 ### 3.1 Points on the edges
 
 ```
-sampleFace(F, h, halvings):
-    edges, verts = TopExp::MapShapes of F           // 1-based; orientation is ignored
+collect(faces, h):
+    edges, verts = TopExp::MapShapes of all faces   // 1-based; orientation is ignored
+    look at every face from the side that the normal of the first one points to
+    for each edge e that a face f uses, unless it is degenerated or EXTERNAL:
+        FORWARD:   left[e] = f                      // WrongLoops if another face is there: they overlap
+        REVERSED:  right[e] = f                     // the same
+        INTERNAL:  left[e] = right[e] = f           // unless e is on the boundary of a face
+    w[e] = 1 if only left[e] is a face, −1 if only right[e] is one, 0 if both are
+    connect()
+
+connect():                                          // "close": closer than touching, in the plane
+    make one vertex out of those that are close to each other
+    for each edge e and each vertex v close to it: add v to the vertices of e
+    for each two parts of edges between the same two vertices:
+        if the middle of one is close to the other and no face lies between them: throw Crossing
+
+sample(D, h, halvings):
     point i − 1 = position of verts(i)
-    for each edge e that F uses, unless it is degenerated or EXTERNAL:
-        w = number of FORWARD uses − number of REVERSED uses
+    for each edge e:
         L = length of e;  longest = min(h, L/3) if e is closed, else h
-        for each part of e between two of its vertices (both ends, and INTERNAL ones):
+        for each part of e between two of its vertices:
             n = max(1, ceil(length of the part / longest − 1e-6)) · 2^halvings[e]
-            add n segments of equal arc length, with this edge and w
+            add n segments of equal arc length, with this edge, w[e], left[e] and right[e]
 ```
 
 - **Use `ceil`, not `round`.** The guarantees in §7.4 need every segment to be at most `h` long.
 - **Closed edges** get at least three segments of similar length, so that they enclose something.
 - **Arc length** comes from a table of points on the curve, dense enough that no chord is longer than 1.002 `h`. `GCPnts_UniformAbscissa` gives the same points but can take a second for one long spline.
-- **Welding is topological.** Edge ends take the id of their `TopoDS_Vertex`, so no merge tolerance is needed.
 - **Edge order is irrelevant.** The result is an unordered set of segments, so `BRepTools_WireExplorer` is not needed.
 - **Versions.** The code compiles unchanged on OCCT 7.6.3 and 8.0.2. Each header has the name of its class.
-- **`w` is the winding number left of `a → b` minus the one right of it.** It is +1 for a forward edge and −1 for a reversed one. Slit edges (used in both directions) and INTERNAL edges get 0: they stay in the mesh as constraints but do not separate inside from outside.
+- **`w` is the winding number left of `a → b` minus the one right of it.** Where it is 0 the domain is on both sides: between two faces, on slits (edges that a face uses in both directions) and on INTERNAL edges. Such segments stay in the mesh as constraints but do not separate inside from outside.
+- **An edge between two faces is sampled once.** The triangles on both sides use the same segments, so the mesh conforms to the interface.
+- **`left` and `right` are the numbers of the faces.** They take the place of `matLeft` and `matRight` until the mesh is finished, then the material ids of the faces replace them. So nothing goes unnoticed because two faces are made of the same material.
+
+**Faces that touch must share the edge.** If each has its own, the two edges are sampled one by one, and the mesh can be torn between them: one chord on this side and two on the other leave a thin hole, although nothing crosses. `connect` finds such places. A stretch in which two edges run together ends where one of them ends (unless one of the curves turns away without a vertex, which is rare), and that vertex is then a vertex of both. So the stretch is a part of both edges, between the same two vertices. `BRepAlgoAPI_BuilderAlgo` makes faces share their edges.
 
 ### 3.2 Chords that cross
 
+A chord cuts off what lies between it and its curve. A point there would end up on the wrong side of the edge: outside the domain, or in another material. So the edge needs more points.
+
 ![Chords that cross, and the same faces after halving](images/chords.svg)
 
-Chords can cross where only a thin strip separates two curves. One of the two chords cuts into the strip. The other one is on the far side of its curve: with more points it would come even closer to the first. So only the first edge is halved. Halving both would leave their chords crossed in many cases, above all where two arcs touch.
-
 ```
-edgesToBlame(conflict):
-    if it is a Crossing: for each pair of chords p, q that cross:
-        x = a point next to the crossing, on the domain's side of p but not of q
-        the strip is domain if the winding number at x is ≤ 0, else a hole
-        blame(c) = how far the curve goes beyond its chord c, seen from the strip
-        take the edge of the chord with the larger blame
-    if it is WrongLoops:
-        take all edges that are further from a chord than ¼ of the largest such distance
+coarseEdges(B):
+    for each segment s of an edge that is not straight, with the piece C of the curve that it stands for:
+        if another segment joins the same two vertices: take the edge of s
+        for each point x of B, except the ends of s:
+            if x is between s and C: take the edge of s
+            if s takes more than 9/10 of the space between x and C: take it too, unless `strict`
+
+x is between s and C if the loop out of C and s winds around it:
+    | angle through which x sees a point move along C − angle through which it sees s | is 2π, not 0
 ```
 
-- **Distances** are measured at six points of the curve per chord. The middle alone is not enough: that of a symmetric S lies on the chord.
-- **Lines inside the domain** (`w = 0`) can be to blame on both sides, and the strip next to them is domain.
-- **Straight edges** are never to blame. If both are straight they really cross, and that is an error.
-- **`WrongLoops`** means that nothing crosses but the loops are wrong (§6): a hole lies between a coarse arc and its chord, or nothing is left between two chords. Halving divides the distance by four, hence the ¼.
+- **In the picture** two arcs touch. Only the outer one is taken, because the points of the inner one are between its chords and the arc. More points on the inner arc would not help.
+- **The angle** is found by bisecting `C` as long as it is close enough to go around `x`.
+- **Few points are near a segment.** A k-d tree finds them.
+- **Straight edges** are never taken. If two of them cross, so do the faces, and that is an error.
+
+**Nothing else can go wrong.** If no point is between a chord and its curve, the chords divide the plane in the same way as the curves:
+
+1. *Chords do not cross.* Let `p` and `q` be the chords of two pieces `P` and `Q`. The loops `P + p` and `Q + q` cross an even number of times, like any two loops. `P` and `Q` do not cross, since the faces are valid. If `p` and `q` crossed, they would do so once, so one of the numbers "`p` with `Q`" and "`P` with `q`" would be odd and the other even. Say that `P` crosses `q` an even number of times. Then `q` crosses the loop `P + p` an odd number of times, so one end of `q` is inside that loop: a point between a chord and its curve.
+2. *Edges keep their order around a vertex*, by the same kind of argument.
+3. *Every point stays in its region.* Replacing a piece by its chord changes the winding number of a loop around `x` by that of `P + p`, which is 0.
 
 ## 4. Project to 2D
 
 ```
 toPlane(B, h):
-    weld points in exactly the same place
+    weld points that are closer than tol
     at each point require Σ w of starting segments = Σ w of ending ones   // else OpenBoundary
     c = mean of B.points
     A = ½ Σ_segments w · (a − c) × (b − c)              // 3D area vector: outer loop minus holes
@@ -134,8 +162,8 @@ toPlane(B, h):
     return (O, U, V)
 ```
 
-- **Coordinate planes are exact.** In a plane such as z = 5 the projection only drops a coordinate. In other planes it rounds, so loops that touch at a point which only one of them has as a vertex may be found to cross.
-- **Faces.** The wanted normal is that of the face. The surface has to be a plane too: if it is not a `Geom_Plane`, 9 × 9 of its points are checked. So a dome bounded by a flat circle is refused.
+- **Coordinate planes are exact.** In a plane such as z = 5 the projection only drops a coordinate. In other planes it rounds by far less than `tol`.
+- **Faces.** The wanted normal is that of the first face. The surfaces have to be planes too: if one is not a `Geom_Plane`, 9 × 9 of its points are checked. So a dome bounded by a flat circle is refused.
 - **`Interior::EvenOdd`.** For a 1D mesh whose segments have no direction, `N` comes from the points alone, and all sums of `w` only have to be even.
 
 ## 5. CDT of the boundary
@@ -156,9 +184,9 @@ insert(X, seed, id = NONE):                         // X must be inside the circ
     if any rim edge has orient(a, b, X) ≤ 0: return NONE   // a segment hides X; nothing changed
 
     x = id if given, else a new vertex at X
-    delete the triangles of the cavity
+    delete the triangles of the cavity              // no segment between them: all have the same mat
     for (a, b, u, s) in rim:
-        t = newTri(a, b, x)
+        t = newTri(a, b, x);  t.mat = seed.mat
         t.n[2] = u;  t.s[2] = s
         if u ≠ NONE: u.n[sideOf(u, b, a)] = t
         from[a] = t                                 // small map: rim vertex → its new triangle
@@ -178,7 +206,7 @@ buildCDT(segments):
     last = newTri(super vertices (c.x − D, c.y − D), (c.x + D, c.y − D), (c.x, c.y + D))
     for each boundary point k:                      // in the order described below
         t = locate(P[k], last)
-        if P[k] coincides with a vertex m of t: replace k by m in all segments; continue
+        if a vertex m of t is closer than tol to P[k]: replace k by m in all segments; continue
         insert(P[k], t, k);  last = v2t[k]
     for each segment s with s.a ≠ s.b: recover(s.a, s.b, s)
     if any crossing was noted: throw Crossing(all of them)
@@ -190,6 +218,8 @@ locate(X, t):                                       // only valid while there ar
 
 A finite super triangle is safe because the outer loop is enforced next and everything outside it is deleted.
 
+**Tolerance.** `tol` covers rounding errors, for example where regions are computed one after the other: 0.3 is not 0.1 + 0.2, and a corner of one region is rarely exactly on a slanted side of another. Without it, such regions would be torn apart by cracks too thin to see. All decisions about the triangles themselves are still exact.
+
 **Order.** Going along a smooth boundary point by point can take quadratic time. The points are inserted in random rounds of doubling size instead, each sorted along a Hilbert curve \[5\].
 
 ### 5.3 Recover the segments \[3\]
@@ -199,13 +229,13 @@ recover(a, b, s):
     if findEdge(a, b) = (t, i):
         s2 = t.s[i]
         if s2 = NONE: set s on both sides of the edge
-        else if s2 and s are from the same OCC edge: add s.w to s2.w     // a slit; −s.w if s2 runs b → a
+        else if s2.edge = s.edge: merge s into s2   // a slit, or a side that two regions share
         else: note the crossing (s2, s)
         return
 
     // collect the edges crossed by a → b
     for each triangle t around a, p → q being its edge opposite a:
-        if orient(a, b, p) = 0 and dot(p − a, b − a) > 0: return split(a, p, b, s)
+        for m in p, q: if isOn(m): return split(a, m, b, s)
         if orient(a, b, p) < 0 < orient(a, b, q): stop here and keep t, p, q
     crossed = empty queue
     loop:
@@ -213,7 +243,7 @@ recover(a, b, s):
         crossed.push(p, q)
         step across (p, q) into the next triangle;  r = its third vertex
         if r = b: break
-        if orient(a, b, r) = 0: return split(a, r, b, s)
+        if isOn(r): return split(a, r, b, s)
         if orient(a, b, r) > 0: q = r  else: p = r
 
     // flip them out of the way
@@ -229,9 +259,17 @@ recover(a, b, s):
     set s on both sides of (a, b)
     lawson(fresh)
 
-split(a, m, b, s):                                  // vertex m lies exactly on segment s
-    s2 = new segment (m, b) with the edge and w of s;  s.b = m
+isOn(m):
+    orient(a, b, m) = 0 and m is ahead of a, or
+    m is closer than tol to the line a–b, and closer to a and to b than they are to each other
+
+split(a, m, b, s):                                  // vertex m lies on segment s
+    s2 = a copy of s from m to b;  s.b = m
     recover(a, m, s);  recover(m, b, s2)
+
+merge(s, s2):                                       // s, s2 join the same vertices; if in opposite
+    s2.w += s.w                                     // directions, turn s around first: −w, left ↔ right
+    for each side: s2 takes the material of s if it names none; two different ones: throw WrongMaterials
 ```
 
 The random choice makes sure that the loop ends. Without it, nothing rules out that flips from one crossing edge to another undo each other for ever.
@@ -239,7 +277,8 @@ The random choice makes sure that the loop ends. Without it, nothing rules out t
 ### 5.4 Flips
 
 ```
-flip(t, i):                                         // t = (a,b,c), u = t.n[i] = (d,c,b), shared edge b–c
+flip(t, i):                                         // t = (a,b,c), u = t.n[i] = (d,c,b), shared edge b–c;
+                                                    // no segment on it, so both have the same mat
     t becomes (a,b,d) with neighbours (old u across b–d,  u,                   old t across a–b)
     u becomes (a,d,c) with neighbours (old u across d–c,  old t across c–a,    t)
     move s[] in the same way
@@ -254,7 +293,7 @@ lawson(stack of (t, i, p, q)):                      // edge i of t ran p → q w
         if incircle(t, apex(t, i)) > 0: flip(t, i);  push the four outer edges of the pair
 ```
 
-## 6. Carve away the outside
+## 6. Carve away the outside, spread the materials
 
 ```
 carve():
@@ -265,12 +304,28 @@ carve():
                   wind[t] − s.w           if edge i runs s.a → s.b
                   wind[t] + s.w           otherwise
         if wind[u] ∉ {0, 1}: throw WrongLoops(edge of s)
+
+    for each region, that is all triangles that can be reached without crossing a segment:
+        mat = the material that the segments around it name on this side, 0 if none does
+        if two of them differ, or if the region is outside (wind = 0) and has one: throw WrongMaterials
+        t.mat = mat for all its triangles
+
     delete the triangles with wind = 0;  set n = NONE where they touched a kept one;  refresh v2t
+    for each segment that is left: matLeft, matRight = mat of the triangles on its two sides, or 0
 ```
 
-A value other than 0 or 1 means that a hole ended up outside the sampled outer loop (coarse chords), or that a loop runs the wrong way.
+A winding number other than 0 or 1 means that a loop runs the wrong way, or that a hole is outside the outer loop.
 
 With `Interior::EvenOdd`, crossing a segment with odd `w` turns 0 into 1 and 1 into 0. Afterwards every segment gets the direction that it should have had.
+
+**Interfaces** can be given in two ways, which can be mixed:
+
+| | Segments between regions 1 and 2 | `w` |
+| --- | --- | --- |
+| Lines inside the domain | one, with `matLeft` and `matRight` | 0 |
+| A loop around every region, with its material on the left | two in opposite directions with the same `edge`; §5.3 merges them | 1 − 1 = 0 |
+
+Either way an interface is a segment with `w = 0`. No cavity and no flip crosses it, its points do not move, and it is an edge of one triangle on each side. So the mesh conforms to it as it does to the boundary, and from here on every new triangle takes over the material of the ones that it replaces.
 
 ## 7. Advance the front
 
@@ -366,7 +421,8 @@ lift(O, U, V):
     boundary vertex: its original 3D sample, not the projected copy
     interior vertex: O + x·U + y·V
     triangles: v[0..2] of every triangle, with unused vertices dropped and ids compacted
-    segments:  a, b, edge and w of every segment that is an edge of a triangle
+    matID:     mat of every triangle
+    segments:  every segment that is an edge of a triangle, with the materials on both sides
     source:    for every vertex its index in the 1D mesh, or −1
 ```
 
@@ -376,7 +432,8 @@ lift(O, U, V):
 
 - Every triangle has `orient > 0`, and `n` and `s` agree on both sides of every edge.
 - Triangle areas sum to `|A|`.
-- Every segment is present, and every hull edge carries a segment.
+- Every segment is present, and every hull edge carries a segment, as does every edge between two materials.
+- The area of each material is that of its regions.
 - `apex(t, i)` is not inside the circumcircle of `t` for any edge without a segment.
 - `V − E + T = 1 − (number of holes)`.
 - Before §8: no OPEN triangle is left, and every edge with an interior vertex is at least `R_LIM·h` long.
@@ -390,10 +447,13 @@ lift(O, U, V):
 | 1° and 10° wedges | sharp corners |
 | Two circles almost touching | gaps far narrower than `h` |
 | Strip of height `h/10`, vertices staggered by `h/2` | FROZEN triangles |
-| Lens of two arcs, `h` larger than the chord | no area left → WrongLoops |
-| Small hole between a coarse arc and its chord, or under a wave | winding −1 → WrongLoops |
-| Circles and arcs that touch | Crossing, with a thin domain and with a thin hole |
+| Lens of two arcs, `h` larger than the chord | two edges between the same vertices (§3.2) |
+| Small hole between a coarse arc and its chord, or under a wave | a point between a chord and its curve (§3.2) |
+| Circles and arcs that touch | the same in a cusp, with a thin domain and with a thin hole |
 | Hole tied to the outline by a slit edge, INTERNAL edges and vertices | segments with `w = 0` |
+| Layers, overlapping disks, coatings of 1/1000 of the radius, a shaft that touches its bearing | interfaces, points where three materials meet (§6) |
+| Regions that differ by rounding errors, or have different points on a common side | `tol` (§5) |
+| Faces that touch without a common edge | Crossing (§3.1) |
 | REVERSED face, face with a `TopLoc_Location` | normal direction, placement |
 | Open wire | error in §4 |
 
@@ -401,7 +461,7 @@ lift(O, U, V):
 
 | Quantity | Value |
 | --- | --- |
-| Time for 1.05 M triangles | boundary 0.004 s, front 1.3 s, smoothing 1.4 s |
+| Time for 1.05 M triangles | boundary 0.004 s, front 1.5 s, smoothing 1.7 s |
 | Triangles per cavity | 5.6 on average |
 | Edge length | mean 0.999 `h`, standard deviation 0.015 `h` |
 | Mean quality | 0.9992 after the front, 0.9996 after smoothing |
@@ -412,7 +472,8 @@ lift(O, U, V):
 
 - **Variable size:** with a relative size field `z(x)`, use `R ≤ R_LIM·h·z(centroid)` in `classify` and `h·z(M)` instead of `h` in `idealPoint`. Sample the edges with the same field.
 - **Curvature:** raise `n` on curved edges, for example to one segment per 30° of turning. Shorter segments never break §7.4.
-- **Several faces:** keep edge samples and `halvings` in a table for the whole shape, so shared edges get identical points.
+- **Faces in different planes:** keep edge samples and `halvings` in a table for the whole shape, so shared edges get identical points.
+- **Another `h` for each material:** a special case of the variable size, with `z` constant in each region and the smaller value on the interfaces.
 
 ## References
 
