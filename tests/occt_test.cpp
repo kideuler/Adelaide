@@ -360,16 +360,31 @@ TEST(Face, HoleBetweenAnArcAndItsChord)
     checkFace(face, 0.1, 0, 0.02);
 }
 
-TEST(Face, CirclesThatTouchFromInside)
+TEST(Face, ArcsThatTouch)
 {
-    // With equal numbers of points the chords would be on the same line where the circles touch.
-    for (const double r : {0.5, 0.9, 0.99, 0.999})
-        for (const double h : {5.0, 0.5, 0.1}) {
-            SCOPED_TRACE(testing::Message() << "r = " << r << ", h = " << h);
-            const TopoDS_Face face =
-                faceOf(wireOf({circleEdge(-1, 0, 1)}), {wireOf({circleEdge(-r, 0, r)})});
-            checkFace(face, h, 0, h > 1 ? 2 : h * h);
+    // Between the arcs the domain or the hole gets thinner and thinner, so where they touch only
+    // the right number of points on each of them keeps their chords apart.
+    const auto horn = [](double x, double r1, double r2) { // a hole with its tip at (x, 0)
+        const auto at = [x](double r, double angle) {
+            return gp_Pnt(x - r + r * std::cos(angle), r * std::sin(angle), 0);
+        };
+        return wireOf({arc(at(r1, 0), at(r1, 1), at(r1, 2)), line(at(r1, 2), at(r2, 2)),
+                       arc(at(r2, 2), at(r2, 1), at(r2, 0))});
+    };
+    for (const double h : {5.0, 0.5, 0.31, 0.13}) {
+        SCOPED_TRACE(h);
+        const double error = std::min(2.0, 2 * h * h);
+        for (const double r : {0.5, 0.9, 0.98, 0.999}) {
+            SCOPED_TRACE(r);
+            const TopoDS_Wire outside = wireOf({circleEdge(-1, 0, 1)}),
+                              inside = wireOf({circleEdge(-r, 0, r)});
+            checkFace(faceOf(outside, {inside}), h, 0, error);
+            checkFace(faceOf(rectangleWire(-3, -1, 1, 2), {horn(0, 1, r)}), h, 0, error);
+            if (r < 0.6)
+                for (const double r2 : {0.2, 0.29, 0.299})
+                    checkFace(faceOf(outside, {inside, horn(-1.2, 0.3, r2)}), h, -1, error);
         }
+    }
 }
 
 TEST(Face, ManyChordsThatCross)

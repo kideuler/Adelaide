@@ -1,6 +1,7 @@
 // CAD face in, triangles out (docs/algorithm.md, sections 1 and 3). The only file that needs
 // Open CASCADE.
 #include "adelaide/occt.hpp"
+#include "predicates.hpp"
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -16,6 +17,8 @@
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Iterator.hxx>
 #include <TopoDS_Vertex.hxx>
+#include <gp_Ax2.hxx>
+#include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Vec.hxx>
 
@@ -26,6 +29,7 @@
 namespace adelaide {
 namespace {
 
+using detail::Vec2;
 using ShapeMap = NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>;
 
 /// Tells where to cut a curve between u0 and u1 into pieces of equal length.
@@ -156,50 +160,92 @@ Point3 planeNormal(const TopoDS_Face& face, double h, double tolerance)
     return {normal.X(), normal.Y(), normal.Z()};
 }
 
-/// Chords can be in conflict where the curves are not. This decides which edges get more points.
-/// Returns false if more points cannot help.
-///
-/// The conflict names segments of `boundary` by their index. If two of them cross because the
-/// domain is thin there, the one that cuts into the domain is to blame. The other one lies on the
-/// far side of its curve, and with more points it would come even closer. Where a hole is thin, it
-/// is the other way round.
-bool refine(const TopoDS_Face& face, double h, const Mesh1D& boundary, const Error& conflict,
-            bool holeIsThin, const Options& options, std::vector<int>& halvings)
-{
-    // If all pieces are halved, segment i becomes 2i and 2i + 1, with a point of the curve between.
-    std::vector<int> more = halvings;
-    for (int& n : more) ++n;
-    const Mesh1D halves = sampleFace(face, h, more);
-    const auto point = [&](int k) {
-        return gp_Pnt(halves.points[k].x, halves.points[k].y, halves.points[k].z);
-    };
-    const gp_Vec normal(options.normal.x, options.normal.y, options.normal.z);
-    const double tiny = 1e-9 * h;
-    std::vector<double> bulge; // how far the curve is on the left of each segment
-    for (std::size_t k = 0; k < halves.segments.size(); k += 2) {
-        const gp_Pnt a = point(halves.segments[k].a), middle = point(halves.segments[k].b),
-                     b = point(halves.segments[k + 1].b);
-        bulge.push_back(gp_Vec(a, b).Crossed(gp_Vec(a, middle)).Dot(normal) /
-                        std::max(a.Distance(b), tiny));
-    }
+/// A segment of the 1D mesh, seen in the plane of the face.
+struct Chord {
+    Vec2 a, b;
+    int edge, w;
+    double bulge; ///< how far the curve is on the left of the chord, or on its right if negative
+};
 
+std::vector<Chord> chordsOf(const TopoDS_Face& face, double h, const Point3& normal,
+                            std::vector<int> halvings)
+{
+    for (int& n : halvings) ++n; // now every second point is the middle of a segment
+    const Mesh1D mesh = sampleFace(face, h, halvings);
+    const gp_Ax2 plane(gp_Pnt(0, 0, 0), gp_Dir(normal.x, normal.y, normal.z));
+    const auto flat = [&](int k) {
+        const gp_Vec p(mesh.points[k].x, mesh.points[k].y, mesh.points[k].z);
+        return Vec2{p.Dot(plane.XDirection()), p.Dot(plane.YDirection())};
+    };
+    std::vector<Chord> chords;
+    for (std::size_t k = 0; k < mesh.segments.size(); k += 2) {
+        const Segment &first = mesh.segments[k], &second = mesh.segments[k + 1];
+        const Vec2 a = flat(first.a), middle = flat(first.b), b = flat(second.b);
+        const double length = std::max(std::hypot(b.x - a.x, b.y - a.y), 1e-9 * h);
+        chords.push_back({a, b, first.edge, first.w, cross(b - a, middle - a) / length});
+    }
+    return chords;
+}
+
+/// Tells if p and q cross because the domain is thin there. Otherwise a hole is.
+bool domainIsThin(const Chord& p, const Chord& q, double h, const std::vector<Chord>& boundary)
+{
+    if (p.w == 0 || q.w == 0) return true; // a line inside the domain
+    const Vec2 e = p.b - p.a, f = q.b - q.a;
+    double t = cross(q.a - p.a, f) / cross(e, f); // they cross at p.a + t * e
+    if (!(t > 0 && t < 1)) {                      // or have a part in common
+        const auto fraction = [&](Vec2 x) {
+            return std::clamp(dot(x - p.a, e) / dot(e, e), 0.0, 1.0);
+        };
+        t = 0.5 * (fraction(q.a) + fraction(q.b));
+    }
+    // A point next to it, on the domain's side of p, but not of q. If the domain is thin, this
+    // is beyond the domain; if a hole is thin, it is beyond the hole.
+    const auto inwards = [](const Chord& c, Vec2 d) {
+        return double(c.w) / std::hypot(d.x, d.y) * Vec2{-d.y, d.x};
+    };
+    const Vec2 x = p.a + t * e + 1e-6 * h * (inwards(p, e) - inwards(q, f));
+    int wind = 0;
+    for (const Chord& c : boundary) {
+        const double side = cross(c.b - c.a, x - c.a);
+        if (c.a.y <= x.y && c.b.y > x.y && side > 0) wind += c.w;
+        if (c.b.y <= x.y && c.a.y > x.y && side < 0) wind -= c.w;
+    }
+    return wind <= 0;
+}
+
+/// Chords can be in conflict where the curves are not. This finds the edges that need more
+/// points. Returns false if more points cannot help.
+/// The conflict names segments by their index.
+bool refine(const TopoDS_Face& face, double h, const Error& conflict, const Options& options,
+            std::vector<int>& halvings)
+{
+    const std::vector<Chord> chords = chordsOf(face, h, options.normal, halvings);
+    const auto isStraight = [h](const Chord& c) { return std::abs(c.bulge) < 1e-9 * h; };
     std::set<int> edges;
     if (conflict.code() == ErrorCode::Crossing) {
-        const auto blame = [&](int i) {
-            const int w = boundary.segments[i].w; // 0: the domain is on both sides
-            return w == 0 ? std::abs(bulge[i]) : holeIsThin ? w * bulge[i] : -w * bulge[i];
-        };
+        std::set<std::pair<int, int>> seen;
         for (std::size_t k = 0; k < conflict.edges().size(); k += 2) {
-            const int i = conflict.edges()[k], j = conflict.edges()[k + 1];
-            const int worse = blame(i) >= blame(j) ? i : j;
-            if (std::abs(bulge[worse]) < tiny) return false; // a straight line
-            edges.insert(boundary.segments[worse].edge);
+            const Chord &p = chords[conflict.edges()[k]], &q = chords[conflict.edges()[k + 1]];
+            if (!seen.emplace(p.edge, q.edge).second) continue;
+            // Where the domain is thin, the chord that cuts into it is to blame. The other one is
+            // on the far side of its curve, and with more points it would come even closer. Where
+            // a hole is thin, it is the other way round.
+            const int sign = domainIsThin(p, q, h, chords) ? -1 : 1;
+            const auto blame = [&](const Chord& c) {
+                return isStraight(c) ? -HUGE_VAL
+                       : c.w == 0    ? std::abs(c.bulge)
+                                     : sign * c.w * c.bulge;
+            };
+            const Chord& worse = blame(p) >= blame(q) ? p : q;
+            if (isStraight(worse)) return false;
+            edges.insert(worse.edge);
         }
     } else {
-        double worst = tiny;
-        for (const double x : bulge) worst = std::max(worst, std::abs(x));
-        for (std::size_t i = 0; i < bulge.size(); ++i) // halving divides the bulge by 4
-            if (std::abs(bulge[i]) > worst / 4) edges.insert(boundary.segments[i].edge);
+        double worst = 0;
+        for (const Chord& c : chords) worst = std::max(worst, std::abs(c.bulge));
+        for (const Chord& c : chords) // halving divides the bulge by 4
+            if (!isStraight(c) && std::abs(c.bulge) > worst / 4) edges.insert(c.edge);
     }
     for (const int id : edges)
         if (++halvings[id] > options.maxHalvings) return false;
@@ -279,7 +325,6 @@ TriMesh triangulate(const TopoDS_Face& face, double h, const Options& options)
     ShapeMap edges;
     TopExp::MapShapes(face, TopAbs_EDGE, edges);
     std::vector<int> halvings(edges.Extent() + 1, 0);
-    bool holeIsThin = false;
     for (;;) {
         const Mesh1D boundary = sampleFace(face, h, halvings);
         Mesh1D numbered = boundary; // here the edge of a segment is its own index
@@ -291,10 +336,7 @@ TriMesh triangulate(const TopoDS_Face& face, double h, const Options& options)
             return mesh;
         } catch (const Error& e) {
             if (e.code() != ErrorCode::Crossing && e.code() != ErrorCode::WrongLoops) throw;
-            if (refine(face, h, boundary, e, holeIsThin, directed, halvings)) continue;
-            if (holeIsThin) throw explain(e, boundary);
-            holeIsThin = true; // start again
-            std::fill(halvings.begin(), halvings.end(), 0);
+            if (!refine(face, h, e, directed, halvings)) throw explain(e, boundary);
         }
     }
 }
