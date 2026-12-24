@@ -29,7 +29,8 @@ try {
     }
 
     ObjFile file("faces.obj");
-    for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) try {
+    for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
+        try {
             const adelaide::TriMesh mesh = adelaide::triangulate(TopoDS::Face(it.Current()), h);
             file.add(mesh);
             std::cout << mesh.triangles.size() << " triangles\n";
@@ -37,6 +38,7 @@ try {
             if (e.code() != adelaide::ErrorCode::NotPlanar) throw;
             std::cout << "skipped: " << e.what() << '\n';
         }
+    }
     std::cout << "written to faces.obj\n";
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

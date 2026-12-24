@@ -75,7 +75,7 @@ struct Options {
 };
 
 enum class ErrorCode {
-    InvalidInput,   ///< h is not positive, an index is out of range, a coordinate is not finite.
+    InvalidInput,   ///< h is not positive or far too small, or an index or a coordinate is wrong.
     OpenBoundary,   ///< The segments do not form closed loops, or change direction on the way.
     NotPlanar,      ///< A point is too far from the plane.
     Crossing,       ///< Segments cross or overlap.

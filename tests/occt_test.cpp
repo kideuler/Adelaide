@@ -22,6 +22,7 @@
 #include <GProp_GProps.hxx>
 #include <Geom2d_Circle.hxx>
 #include <Geom_BSplineCurve.hxx>
+#include <Geom_BezierCurve.hxx>
 #include <Geom_Plane.hxx>
 #include <NCollection_Array1.hxx>
 #include <NCollection_IndexedMap.hxx>
@@ -374,6 +375,26 @@ TEST(Face, HoleBetweenAnArcAndItsChord)
                {wireOf({circleEdge(0, 0.8, 0.1)})});
     checkFace(face, 4, 0, 0.6);
     checkFace(face, 0.1, 0, 0.02);
+}
+
+TEST(Face, HoleUnderAWave)
+{
+    // The upper side goes up and down again. Its middle lies on the chord between its ends, and
+    // the chord goes through one hole and below the other.
+    NCollection_Array1<gp_Pnt> poles(1, 4);
+    poles(1) = gp_Pnt(4, 0, 0);
+    poles(2) = gp_Pnt(2.7, -3, 0);
+    poles(3) = gp_Pnt(1.3, 3, 0);
+    poles(4) = gp_Pnt(0, 0, 0);
+    const Handle(Geom_Curve) wave = new Geom_BezierCurve(poles);
+    const TopoDS_Wire outline =
+        wireOf({line({0, 0, 0}, {0, -3, 0}), line({0, -3, 0}, {4, -3, 0}),
+                line({4, -3, 0}, {4, 0, 0}), BRepBuilderAPI_MakeEdge(wave)});
+    for (const double y : {0.1, 0.4})
+        for (const double h : {9.0, 4.0, 1.0, 0.2}) {
+            SCOPED_TRACE(testing::Message() << "y " << y << ", h " << h);
+            checkFace(faceOf(outline, {wireOf({circleEdge(0.9, y, 0.2)})}), h, 0, 0.4);
+        }
 }
 
 TEST(Face, ArcsThatTouch)

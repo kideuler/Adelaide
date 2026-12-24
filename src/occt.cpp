@@ -33,6 +33,7 @@ using detail::Vec2;
 using ShapeMap = NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>;
 
 constexpr double MAX_PIECES = 1e7; // of one edge
+constexpr int INNER = 6;           // points of the curve that are compared with a chord
 
 /// The length of the curve of an edge as a function of its parameter, and the other way round.
 /// (GCPnts_UniformAbscissa cuts a curve too, but can take a second for one long spline.)
@@ -91,10 +92,10 @@ private:
     std::vector<double> u_, s_; // parameters, and the length of the curve up to there
 };
 
-/// Adds the points and segments of an edge to the mesh. `middles` gets the point of the curve
-/// halfway along every segment.
+/// Adds the points and segments of an edge to the mesh. If there is a list `inner`, it gets INNER
+/// points of the curve for every segment, evenly spaced between its ends.
 void sampleEdge(const TopoDS_Edge& edge, int id, int w, double h, int halvings,
-                const ShapeMap& vertices, Mesh1D& mesh, std::vector<Point3>* middles)
+                const ShapeMap& vertices, Mesh1D& mesh, std::vector<Point3>* inner)
 {
     const BRepAdaptor_Curve curve(edge);
     const ArcLength length(curve, h);
@@ -123,7 +124,8 @@ void sampleEdge(const TopoDS_Edge& edge, int id, int w, double h, int halvings,
         if (end > start)
             pieces = std::ldexp(std::max(1.0, std::ceil((end - start) / longest - 1e-6)), halvings);
         if (!(pieces <= MAX_PIECES))
-            throw Error(ErrorCode::InvalidInput, "h is too small for edge " + std::to_string(id));
+            throw Error(ErrorCode::InvalidInput, "h is too small for edge " + std::to_string(id),
+                        {id});
 
         const auto at = [&](double i) {
             const gp_Pnt p = curve.Value(length.parameter(start + (end - start) * i / pieces));
@@ -137,7 +139,8 @@ void sampleEdge(const TopoDS_Edge& edge, int id, int w, double h, int halvings,
                 mesh.points.push_back(at(i));
             }
             mesh.segments.push_back({from, to, id, w});
-            if (middles) middles->push_back(at(i - 0.5));
+            for (int j = 1; inner && j <= INNER; ++j)
+                inner->push_back(at(i - double(j) / (INNER + 1)));
             from = to;
         }
     }
@@ -151,8 +154,9 @@ void validate(const TopoDS_Face& face, double h)
         throw Error(ErrorCode::InvalidInput, "the face has no surface");
 }
 
+/// sampleFace. `inner` is optional, see sampleEdge.
 Mesh1D sample(const TopoDS_Face& face, double h, const std::vector<int>& halvings,
-              std::vector<Point3>* middles)
+              std::vector<Point3>* inner)
 {
     validate(face, h);
     ShapeMap edges, vertices; // 1-based; they ignore the orientation
@@ -183,7 +187,7 @@ Mesh1D sample(const TopoDS_Face& face, double h, const std::vector<int>& halving
         if (!used[id] || BRep_Tool::Degenerated(edge)) continue;
         const int times = id < int(halvings.size()) ? std::max(halvings[id], 0) : 0;
         try {
-            sampleEdge(edge, id, w[id], h, times, vertices, mesh, middles);
+            sampleEdge(edge, id, w[id], h, times, vertices, mesh, inner);
         } catch (const Standard_Failure&) {
             throw Error(ErrorCode::SamplingFailed,
                         "Open CASCADE cannot evaluate edge " + std::to_string(id), {id});
@@ -223,14 +227,16 @@ Point3 planeNormal(const TopoDS_Face& face, double h, double tolerance)
 struct Chord {
     Vec2 a, b;
     int edge, w;
-    double bulge; ///< how far the curve is on the left of the chord, or on its right if negative
+    double left = 0, right = 0; ///< how far the curve goes to its left and to its right
+
+    double bulge() const { return std::max(left, right); }
 };
 
 std::vector<Chord> chordsOf(const TopoDS_Face& face, double h, const Point3& normal,
                             const std::vector<int>& halvings)
 {
-    std::vector<Point3> middles;
-    const Mesh1D mesh = sample(face, h, halvings, &middles);
+    std::vector<Point3> inner;
+    const Mesh1D mesh = sample(face, h, halvings, &inner);
     const gp_Ax2 plane(gp_Pnt(0, 0, 0), gp_Dir(normal.x, normal.y, normal.z));
     const auto flat = [&](const Point3& p) {
         const gp_Vec v(p.x, p.y, p.z);
@@ -239,14 +245,21 @@ std::vector<Chord> chordsOf(const TopoDS_Face& face, double h, const Point3& nor
     std::vector<Chord> chords;
     for (std::size_t k = 0; k < mesh.segments.size(); ++k) {
         const Segment& s = mesh.segments[k];
-        const Vec2 a = flat(mesh.points[s.a]), b = flat(mesh.points[s.b]);
-        const double length = std::max(std::hypot(b.x - a.x, b.y - a.y), 1e-9 * h);
-        chords.push_back({a, b, s.edge, s.w, cross(b - a, flat(middles[k]) - a) / length});
+        Chord c{flat(mesh.points[s.a]), flat(mesh.points[s.b]), s.edge, s.w};
+        const Vec2 d = c.b - c.a;
+        const double length = std::max(std::hypot(d.x, d.y), 1e-9 * h);
+        for (int j = 0; j < INNER; ++j) {
+            const double height = cross(d, flat(inner[INNER * k + j]) - c.a) / length;
+            c.left = std::max(c.left, height);
+            c.right = std::max(c.right, -height);
+        }
+        chords.push_back(c);
     }
     return chords;
 }
 
-/// Tells if p and q cross because the domain is thin there. Otherwise a hole is.
+/// Chords cross where only a thin strip separates two curves. Tells if that strip is a part of the
+/// domain. Otherwise it is a hole, or a gap in the outline.
 bool domainIsThin(const Chord& p, const Chord& q, double h, const std::vector<Chord>& boundary)
 {
     if (p.w == 0 || q.w == 0) return true; // a line inside the domain
@@ -280,21 +293,23 @@ bool refine(const TopoDS_Face& face, double h, const Error& conflict, const Opti
             std::vector<int>& halvings)
 {
     const std::vector<Chord> chords = chordsOf(face, h, options.normal, halvings);
-    const auto isStraight = [h](const Chord& c) { return std::abs(c.bulge) < 1e-9 * h; };
+    const auto isStraight = [h](const Chord& c) { return c.bulge() < 1e-9 * h; };
     std::set<int> edges;
     if (conflict.code() == ErrorCode::Crossing) {
         std::set<std::pair<int, int>> seen;
         for (std::size_t k = 0; k < conflict.edges().size(); k += 2) {
             const Chord &p = chords[conflict.edges()[k]], &q = chords[conflict.edges()[k + 1]];
             if (!seen.emplace(p.edge, q.edge).second) continue;
-            // Where the domain is thin, the chord that cuts into it is to blame. The other one is
-            // on the far side of its curve, and with more points it would come even closer. Where
-            // a hole is thin, it is the other way round.
-            const int sign = domainIsThin(p, q, h, chords) ? -1 : 1;
+            // The chord that cuts into the thin strip between the two curves is to blame, whether
+            // the strip is a part of the domain or a hole. The other one is on the far side of its
+            // curve: with more points it would come even closer.
+            const bool thinDomain = domainIsThin(p, q, h, chords);
             const auto blame = [&](const Chord& c) {
-                return isStraight(c) ? -HUGE_VAL
-                       : c.w == 0    ? std::abs(c.bulge)
-                                     : sign * c.w * c.bulge;
+                if (isStraight(c)) return -HUGE_VAL;
+                if (c.w == 0) return c.bulge();
+                const bool stripIsLeft = (c.w > 0) == thinDomain;
+                const double beyond = stripIsLeft ? c.right : c.left;
+                return beyond > 0 ? beyond : -c.bulge();
             };
             const Chord& worse = blame(p) >= blame(q) ? p : q;
             if (isStraight(worse)) return false;
@@ -302,9 +317,9 @@ bool refine(const TopoDS_Face& face, double h, const Error& conflict, const Opti
         }
     } else {
         double worst = 0;
-        for (const Chord& c : chords) worst = std::max(worst, std::abs(c.bulge));
+        for (const Chord& c : chords) worst = std::max(worst, c.bulge());
         for (const Chord& c : chords) // halving divides the bulge by 4
-            if (!isStraight(c) && std::abs(c.bulge) > worst / 4) edges.insert(c.edge);
+            if (!isStraight(c) && c.bulge() > worst / 4) edges.insert(c.edge);
     }
     for (const int id : edges)
         if (++halvings[id] > options.maxHalvings) return false;
@@ -323,7 +338,8 @@ Error explain(const Error& conflict, const Mesh1D& boundary)
     else if (!ids.empty())
         what += ": the one with edge " + std::to_string(ids[0]) +
                 " runs the wrong way or lies outside the others";
-    return {conflict.code(), what + " (ShapeFix_Face may help)", std::move(ids)};
+    return {conflict.code(), what + " (ShapeFix_Face or a larger maxHalvings may help)",
+            std::move(ids)};
 }
 
 } // namespace

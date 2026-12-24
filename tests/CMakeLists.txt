@@ -21,6 +21,9 @@ add_executable(adelaide_tests
     triangulate_test.cpp)
 target_include_directories(adelaide_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(adelaide_tests PRIVATE adelaide GTest::gtest_main)
+if(NOT MSVC)
+    target_compile_options(adelaide_tests PRIVATE -ffp-contract=off) # like the library
+endif()
 if(ADELAIDE_WITH_OCCT)
     target_sources(adelaide_tests PRIVATE occt_test.cpp)
     target_link_libraries(adelaide_tests PRIVATE TKPrim TKTopAlgo TKGeomBase)
