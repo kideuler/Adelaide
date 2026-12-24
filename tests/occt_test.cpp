@@ -108,6 +108,22 @@ TopoDS_Face faceOf(const TopoDS_Wire& outline, const std::vector<TopoDS_Wire>& h
     return face;
 }
 
+/// Puts an INTERNAL vertex on an edge, somewhere between its start (0) and its end (1).
+Point3 addVertex(TopoDS_Edge& edge, double fraction)
+{
+    double first, last;
+    const Handle(Geom_Curve) curve = BRep_Tool::Curve(edge, first, last);
+    const double parameter = first + fraction * (last - first);
+    const gp_Pnt p = curve->Value(parameter);
+    const TopoDS_Vertex vertex =
+        TopoDS::Vertex(BRepBuilderAPI_MakeVertex(p).Vertex().Oriented(TopAbs_INTERNAL));
+    edge.Free(true);
+    BRep_Builder builder;
+    builder.Add(edge, vertex);
+    builder.UpdateVertex(vertex, parameter, edge, 1e-7);
+    return {p.X(), p.Y(), p.Z()};
+}
+
 /// A face whose wires are not checked by Open CASCADE.
 TopoDS_Face rawFace(const std::vector<TopoDS_Shape>& wires)
 {
@@ -472,18 +488,6 @@ TEST(Face, InternalVerticesOnEdges)
     // The segments have to go through them. An edge from (0, 0) to (2, 0) and an arc back.
     TopoDS_Edge straight = line({0, 0, 0}, {2, 0, 0});
     TopoDS_Edge curved = arc({2, 0, 0}, {1, 1, 0}, {0, 0, 0});
-    BRep_Builder builder;
-    const auto addVertex = [&](TopoDS_Edge& edge, double parameter) {
-        double first, last;
-        const gp_Pnt p =
-            BRep_Tool::Curve(edge, first, last)->Value(first + parameter * (last - first));
-        const TopoDS_Vertex vertex =
-            TopoDS::Vertex(BRepBuilderAPI_MakeVertex(p).Vertex().Oriented(TopAbs_INTERNAL));
-        edge.Free(true);
-        builder.Add(edge, vertex);
-        builder.UpdateVertex(vertex, first + parameter * (last - first), edge, 1e-7);
-        return Point3{p.X(), p.Y(), p.Z()};
-    };
     const Point3 p = addVertex(straight, 0.123), q = addVertex(curved, 0.777);
     for (const double h : {10.0, 0.1}) {
         SCOPED_TRACE(h);
@@ -493,6 +497,35 @@ TEST(Face, InternalVerticesOnEdges)
         for (const Segment& s : mesh.segments)
             through += length(mesh.points[s.a], p) == 0 || length(mesh.points[s.a], q) == 0;
         EXPECT_EQ(through, 2);
+    }
+}
+
+TEST(Face, InternalVertexAtTheEndOfAnEdge)
+{
+    // It is in the same place as the end, so it must not make a difference. After this rotation
+    // the curves miss their vertices by a rounding error.
+    gp_Trsf rotation;
+    rotation.SetRotation(gp_Ax1(gp_Pnt(1, 2, 3), gp_Dir(1, 2, 2)), 0.7);
+    for (const double where : {0, 1}) {
+        SCOPED_TRACE(where);
+        TopoDS_Edge edge = arc({0, 0, 0}, {1, -0.1, 0}, {2, 0, 0});
+        addVertex(edge, where);
+        const TopoDS_Face lens = faceOf(wireOf({edge, arc({2, 0, 0}, {1, 0.1, 0}, {0, 0, 0})}));
+        const TopoDS_Face face =
+            TopoDS::Face(BRepBuilderAPI_Transform(lens, rotation, true).Shape());
+        EXPECT_EQ(checkFace(face, 5, 1, 0.1).segments.size(), 4u);
+        checkFace(face, 0.05, 1, 0.01);
+    }
+}
+
+TEST(Face, InternalVertexNearTheStartOfAClosedEdge)
+{
+    // The circle must not become a sliver.
+    for (const double where : {0.0, 1e-3, 0.4, 0.999}) {
+        SCOPED_TRACE(where);
+        TopoDS_Edge edge = circleEdge(0, 0, 1);
+        addVertex(edge, where);
+        checkFace(faceOf(wireOf({edge})), 100, 1, 2);
     }
 }
 
@@ -565,9 +598,12 @@ TEST(FaceErrors, SurfaceIsCurved)
 
 TEST(FaceErrors, InputIsUseless)
 {
-    const TopoDS_Face face = faceOf(rectangleWire(0, 0, 1, 1));
-    for (const double h : {0.0, -1.0, 1e-9, std::nan("")})
-        EXPECT_EQ(errorOf(face, h), ErrorCode::InvalidInput) << h;
+    const TopoDS_Edge spline =
+        splineEdge({{0, 0, 0}, {5, 0, 0}, {7, 2, 0}, {9, 7, 0}, {4, 5, 0}, {-1, 6, 0}});
+    for (const TopoDS_Wire& wire :
+         {rectangleWire(0, 0, 1, 1), wireOf({circleEdge(0, 0, 1)}), wireOf({spline})})
+        for (const double h : {0.0, -1.0, 1e-9, 1e-25, 1e-300, std::nan(""), HUGE_VAL})
+            EXPECT_EQ(errorOf(faceOf(wire), h), ErrorCode::InvalidInput) << h;
     EXPECT_EQ(errorOf(TopoDS_Face(), 0.1), ErrorCode::InvalidInput);
     EXPECT_EQ(errorOf(rawFace({}), 0.1), ErrorCode::InvalidInput);
     TopoDS_Face noSurface;
