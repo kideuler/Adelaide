@@ -26,9 +26,11 @@ TriMesh triangulate(const TopoDS_Face& face, double h, const Options& options = 
 /// Fills several faces of one plane with one mesh, in which every triangle has the matID of its
 /// face. Faces can touch each other, fill each other's holes, or lie apart.
 ///
-/// Where two faces touch they must share the edge, as they do after BRepAlgoAPI_BuilderAlgo. It
-/// is sampled once, so the triangles on both sides have the same points. The triangles are
-/// counter-clockwise about the normal of the first face, whichever way the others are turned.
+/// Where two faces touch they must share the edge, as they do after BRepAlgoAPI_BuilderAlgo;
+/// otherwise the error is Crossing. A common edge is sampled once, so the triangles on both sides
+/// have the same points. The triangles are counter-clockwise about the normal of the first face,
+/// whichever way the others are turned.
+///
 /// Segment::edge is the index in one map for all faces: call TopExp::MapShapes(face,
 /// TopAbs_EDGE, map) for one after the other.
 TriMesh triangulate(const std::vector<MaterialFace>& faces, double h, const Options& options = {});

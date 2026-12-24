@@ -1,0 +1,144 @@
+// CAD shapes for the tests.
+#pragma once
+
+#include "adelaide/occt.hpp"
+#include "support.hpp"
+
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakePolygon.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepGProp.hxx>
+#include <BRep_Builder.hxx>
+#include <BRep_Tool.hxx>
+#include <GC_MakeArcOfCircle.hxx>
+#include <GProp_GProps.hxx>
+#include <Geom_BSplineCurve.hxx>
+#include <Geom_Plane.hxx>
+#include <NCollection_Array1.hxx>
+#include <NCollection_IndexedMap.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Edge.hxx>
+#include <TopoDS_Vertex.hxx>
+#include <TopoDS_Wire.hxx>
+#include <gp_Ax2.hxx>
+#include <gp_Circ.hxx>
+#include <gp_Pln.hxx>
+
+namespace adelaide {
+
+using ShapeMap = NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>;
+
+inline const gp_Pln XY(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1));
+
+inline TopoDS_Edge line(const gp_Pnt& a, const gp_Pnt& b) { return BRepBuilderAPI_MakeEdge(a, b); }
+
+inline TopoDS_Edge arc(const gp_Pnt& a, const gp_Pnt& middle, const gp_Pnt& b)
+{
+    return BRepBuilderAPI_MakeEdge(Handle(Geom_Curve)(GC_MakeArcOfCircle(a, middle, b).Value()));
+}
+
+/// A whole circle as one edge.
+inline TopoDS_Edge circleEdge(double x, double y, double r)
+{
+    return BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(gp_Pnt(x, y, 0), gp_Dir(0, 0, 1)), r));
+}
+
+/// One closed edge: a cubic spline with these control points.
+inline TopoDS_Edge splineEdge(const std::vector<gp_Pnt>& points)
+{
+    const int n = int(points.size());
+    NCollection_Array1<gp_Pnt> poles(1, n);
+    NCollection_Array1<double> knots(1, n + 1);
+    NCollection_Array1<int> multiplicities(1, n + 1);
+    for (int k = 0; k < n; ++k) poles(k + 1) = points[k];
+    for (int k = 0; k <= n; ++k) knots(k + 1) = k;
+    multiplicities.Init(1);
+    const Handle(Geom_Curve) curve = new Geom_BSplineCurve(poles, knots, multiplicities, 3, true);
+    return BRepBuilderAPI_MakeEdge(curve);
+}
+
+inline TopoDS_Wire wireOf(const std::vector<TopoDS_Edge>& edges)
+{
+    BRepBuilderAPI_MakeWire wire;
+    for (const TopoDS_Edge& e : edges) wire.Add(e);
+    return wire;
+}
+
+inline TopoDS_Wire polygon(const std::vector<gp_Pnt>& points)
+{
+    BRepBuilderAPI_MakePolygon wire;
+    for (const gp_Pnt& p : points) wire.Add(p);
+    wire.Close();
+    return wire;
+}
+
+inline TopoDS_Wire rectangleWire(double x0, double y0, double x1, double y1)
+{
+    return polygon({{x0, y0, 0}, {x1, y0, 0}, {x1, y1, 0}, {x0, y1, 0}});
+}
+
+/// The part of the xy plane inside the first wire and outside the others. All wires run
+/// counter-clockwise.
+inline TopoDS_Face faceOf(const TopoDS_Wire& outline, const std::vector<TopoDS_Wire>& holes = {})
+{
+    BRepBuilderAPI_MakeFace face(XY, outline);
+    for (const TopoDS_Wire& hole : holes) face.Add(TopoDS::Wire(hole.Reversed()));
+    return face;
+}
+
+/// Puts an INTERNAL vertex on an edge, somewhere between its start (0) and its end (1).
+inline Point3 addVertex(TopoDS_Edge& edge, double fraction)
+{
+    double first, last;
+    const Handle(Geom_Curve) curve = BRep_Tool::Curve(edge, first, last);
+    const double parameter = first + fraction * (last - first);
+    const gp_Pnt p = curve->Value(parameter);
+    const TopoDS_Vertex vertex =
+        TopoDS::Vertex(BRepBuilderAPI_MakeVertex(p).Vertex().Oriented(TopAbs_INTERNAL));
+    edge.Free(true);
+    BRep_Builder builder;
+    builder.Add(edge, vertex);
+    builder.UpdateVertex(vertex, parameter, edge, 1e-7);
+    return {p.X(), p.Y(), p.Z()};
+}
+
+/// A face whose wires are not checked by Open CASCADE.
+inline TopoDS_Face rawFace(const std::vector<TopoDS_Shape>& wires)
+{
+    TopoDS_Face face;
+    BRep_Builder builder;
+    builder.MakeFace(face, new Geom_Plane(XY), 1e-7);
+    for (const TopoDS_Shape& wire : wires) builder.Add(face, wire);
+    return face;
+}
+
+// ---- Properties ----
+
+inline double areaOf(const TopoDS_Face& face)
+{
+    GProp_GProps properties;
+    BRepGProp::SurfaceProperties(face, properties);
+    return std::abs(properties.Mass());
+}
+
+inline Point3 normalOf(const TopoDS_Face& face)
+{
+    gp_Pnt p;
+    gp_Vec du, dv;
+    BRepAdaptor_Surface(face).D1(0, 0, p, du, dv);
+    gp_Vec n = du.Crossed(dv).Normalized();
+    if (face.Orientation() == TopAbs_REVERSED) n.Reverse();
+    return {n.X(), n.Y(), n.Z()};
+}
+
+inline int segmentsOn(const TriMesh& mesh, int edge)
+{
+    return int(std::count_if(mesh.segments.begin(), mesh.segments.end(),
+                             [edge](const Segment& s) { return s.edge == edge; }));
+}
+
+} // namespace adelaide

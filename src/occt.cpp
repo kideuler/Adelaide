@@ -9,6 +9,7 @@
 #include <BRep_Tool.hxx>
 #include <NCollection_Array1.hxx>
 #include <NCollection_IndexedMap.hxx>
+#include <Precision.hxx>
 #include <Standard_Failure.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
@@ -203,9 +204,19 @@ Point3 planeNormal(const TopoDS_Face& face, double h, double tolerance)
 
 /// The edges and vertices of all faces, each of them once.
 struct Domain {
-    ShapeMap edges, vertices; ///< 1-based; they ignore the orientation
-    std::deque<Edge> curves;  ///< of the edges that are in use
-    Point3 normal;            ///< of the first face; if there are several, all are turned that way
+    ShapeMap edges, vertices;   ///< 1-based; they ignore the orientation
+    std::vector<Point3> points; ///< where the vertices are
+    std::deque<Edge> curves;    ///< of the edges that are in use
+    Point3 normal; ///< of the first face; if there are several, all are turned that way
+    gp_Ax2 plane;  ///< through the first vertex
+
+    gp_Vec fromOrigin(const Point3& p) const { return {plane.Location(), gp_Pnt(p.x, p.y, p.z)}; }
+    double height(const Point3& p) const { return fromOrigin(p).Dot(plane.Direction()); }
+    Vec2 flat(const Point3& p) const
+    {
+        const gp_Vec v = fromOrigin(p);
+        return {v.Dot(plane.XDirection()), v.Dot(plane.YDirection())};
+    }
 };
 
 /// `turned[f]` tells to look at face f from its other side.
@@ -215,6 +226,10 @@ Domain collect(const std::vector<TopoDS_Face>& faces, const std::vector<bool>& t
     for (const TopoDS_Face& face : faces) {
         TopExp::MapShapes(face, TopAbs_EDGE, domain.edges);
         TopExp::MapShapes(face, TopAbs_VERTEX, domain.vertices);
+    }
+    for (int i = 1; i <= domain.vertices.Extent(); ++i) {
+        const gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(domain.vertices(i)));
+        domain.points.push_back({p.X(), p.Y(), p.Z()});
     }
 
     // The faces on either side of each edge: 1 for the first, 0 for none.
@@ -264,60 +279,6 @@ Domain collect(const std::vector<TopoDS_Face>& faces, const std::vector<bool>& t
     return domain;
 }
 
-Domain collect(const std::vector<MaterialFace>& faces, double h, double planeTolerance)
-{
-    if (faces.empty()) throw Error(ErrorCode::InvalidInput, "there are no faces");
-    std::vector<TopoDS_Face> shapes;
-    std::vector<bool> turned;
-    Point3 normal;
-    for (const MaterialFace& f : faces) {
-        validate(f.face, h);
-        Point3 n;
-        try {
-            n = planeNormal(f.face, h, planeTolerance);
-        } catch (const Standard_Failure&) {
-            throw Error(ErrorCode::SamplingFailed, "Open CASCADE cannot evaluate the surface");
-        }
-        if (shapes.empty()) normal = n;
-        shapes.push_back(f.face);
-        turned.push_back(n.x * normal.x + n.y * normal.y + n.z * normal.z < 0);
-    }
-    Domain domain = collect(shapes, turned, h);
-    domain.normal = normal;
-    return domain;
-}
-
-/// The 1D mesh, and the piece of a curve that each segment stands for.
-Mesh1D sample(const Domain& domain, double h, const std::vector<int>& halvings,
-              std::vector<Piece>& pieces)
-{
-    Mesh1D mesh;
-    pieces.clear();
-    for (int i = 1; i <= domain.vertices.Extent(); ++i) {
-        const gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(domain.vertices(i)));
-        mesh.points.push_back({p.X(), p.Y(), p.Z()});
-    }
-    for (const Edge& edge : domain.curves) {
-        const int id = edge.segment.edge;
-        const int times = id < int(halvings.size()) ? std::max(halvings[id], 0) : 0;
-        try {
-            cut(edge, h, times, mesh, pieces);
-        } catch (const Standard_Failure&) {
-            throw Error(ErrorCode::SamplingFailed,
-                        "Open CASCADE cannot evaluate edge " + std::to_string(id), {id});
-        }
-    }
-    return mesh;
-}
-
-/// Replaces the numbers of the faces by their matID.
-void nameMaterials(std::vector<Segment>& segments, const std::vector<MaterialFace>& faces)
-{
-    for (Segment& s : segments)
-        for (int* mat : {&s.matLeft, &s.matRight})
-            if (*mat != 0) *mat = faces.at(*mat - 1).matID;
-}
-
 double norm(Vec2 a) { return std::hypot(a.x, a.y); }
 double angle(Vec2 a, Vec2 b) { return std::atan2(cross(a, b), dot(a, b)); }
 
@@ -333,8 +294,22 @@ double turning(const std::function<Vec2(double)>& at, double s, Vec2 p, double t
     return turning(at, s, p, middle, m, x, depth + 1) + turning(at, middle, m, t, q, x, depth + 1);
 }
 
-/// Finds points in a box. This is a k-d tree: the middle entry of a branch divides the others into
-/// two halves, by x and by y in turn.
+/// Finds the place where the curve from p = at(s) to q = at(t) passes x, at no more than about
+/// this distance. Returns how far along the curve it is, or a negative number.
+double findOn(const std::function<Vec2(double)>& at, double s, Vec2 p, double t, Vec2 q, Vec2 x,
+              double distance)
+{
+    if (!(norm(p - x) + norm(q - x) <= 1.25 * (t - s) + 2 * distance)) return -1;
+    const double middle = 0.5 * (s + t);
+    if (t - s < 0.1 * distance || middle == s || middle == t)
+        return norm(p - x) <= distance ? s : -1;
+    const Vec2 m = at(middle);
+    const double found = findOn(at, s, p, middle, m, x, distance);
+    return found >= 0 ? found : findOn(at, middle, m, t, q, x, distance);
+}
+
+/// Finds points near a curve. This is a k-d tree: the middle entry of a branch divides the others
+/// into two halves, by x and by y in turn.
 class PointTree {
 public:
     explicit PointTree(const std::vector<Vec2>& points) : P(points), order_(points.size())
@@ -343,10 +318,16 @@ public:
         build(0, int(order_.size()), &Vec2::x);
     }
 
-    /// Calls test(k) for the points in the box, and for a few others, until it returns true.
+    /// Calls test(k) for all points that a curve of this length from a to b can pass, and for a
+    /// few others, until it returns true.
     template <class Test>
-    bool any(Vec2 lo, Vec2 hi, const Test& test) const
+    bool anyNear(Vec2 a, Vec2 b, double length, const Test& test) const
     {
+        // The curve cannot leave an ellipse with the focal points a and b. This is a box around it.
+        const double c = 1.1 * length,
+                     reach = 0.5 * std::sqrt(std::max(0.0, c * c - dot(b - a, b - a)));
+        const Vec2 lo{std::min(a.x, b.x) - reach, std::min(a.y, b.y) - reach};
+        const Vec2 hi{std::max(a.x, b.x) + reach, std::max(a.y, b.y) + reach};
         return any(0, int(order_.size()), &Vec2::x, lo, hi, test);
     }
 
@@ -378,6 +359,167 @@ private:
     std::vector<int> order_;
 };
 
+std::string nameOf(int edge) { return edge == 0 ? "a vertex" : "edge " + std::to_string(edge); }
+
+/// Tells in terms of the CAD model what is wrong with it.
+Error explain(ErrorCode code, const std::vector<int>& edges, bool severalFaces)
+{
+    const std::string face = severalFaces ? "faces" : "face";
+    std::string what = "the wires of the " + face + " do not enclose a domain";
+    if (code == ErrorCode::Crossing)
+        what = nameOf(edges[0]) + " of the " + face + " crosses or covers " + nameOf(edges[1]);
+    else if (!edges.empty())
+        what += ": the one with edge " + std::to_string(edges[0]) +
+                " runs the wrong way or lies outside the others";
+    what += severalFaces ? " (faces must not overlap, and must share the edges where they touch: "
+                           "see BRepAlgoAPI_BuilderAlgo)"
+                         : " (ShapeFix_Face may help)";
+    return {code == ErrorCode::Crossing ? code : ErrorCode::WrongLoops, what, edges};
+}
+
+/// The part of an edge between two of its vertices.
+struct Span {
+    const Edge* edge;
+    double from, to; ///< along the edge
+};
+
+/// Whether two spans are in the same place with nothing between them. Then a mesh with points on
+/// each of them would be torn apart there. A face between them is all right, however thin it is.
+bool areTorn(const Domain& domain, const Span& a, const Span& b, double touching)
+{
+    const auto onA = [&](double part) {
+        return domain.flat(a.edge->curve.at(a.from + part * (a.to - a.from)));
+    };
+    const auto onB = [&](double along) { return domain.flat(b.edge->curve.at(along)); };
+    if (findOn(onB, b.from, onB(b.from), b.to, onB(b.to), onA(0.5), touching) < 0) return false;
+
+    const double quarter = 0.25 * (b.to - b.from);
+    const Vec2 x = onA(0.25);
+    const bool isSameWay = norm(x - onB(b.from + quarter)) < norm(x - onB(b.to - quarter));
+    const Segment &s = a.edge->segment, &t = b.edge->segment;
+    const int left = isSameWay ? t.matLeft : t.matRight, right = isSameWay ? t.matRight : t.matLeft;
+    return !(left != 0 && left == s.matRight) && !(right != 0 && right == s.matLeft);
+}
+
+/// Joins what is closer than `touching`: such vertices become one, and an edge gets a point where
+/// it passes a vertex. Throws Crossing if two faces touch there without a common edge.
+void connect(Domain& domain, double touching, double planeTolerance, bool severalFaces)
+{
+    std::vector<Vec2> places;
+    for (const Point3& p : domain.points) {
+        if (!(std::abs(domain.height(p)) <= planeTolerance))
+            throw Error(ErrorCode::NotPlanar, severalFaces ? "the faces are not in one plane"
+                                                           : "a vertex is not in the plane");
+        places.push_back(domain.flat(p));
+    }
+    const PointTree tree(places);
+    std::vector<int> first(places.size()); // of the vertices in the same place
+    for (int v = 0; v < int(places.size()); ++v) {
+        first[v] = v;
+        tree.anyNear(places[v], places[v], 2 * touching, [&](int other) {
+            const bool isSame = other < v && norm(places[other] - places[v]) <= touching;
+            if (isSame) first[v] = first[other];
+            return isSame;
+        });
+        domain.points[v] = domain.points[first[v]];
+    }
+
+    std::map<std::pair<int, int>, std::vector<Span>> spans; // by the vertices at the ends
+    for (Edge& edge : domain.curves) {
+        for (auto& stop : edge.stops) stop.second = first[stop.second];
+        const double length = edge.curve.length();
+        if (edge.stops.front().second == edge.stops.back().second && length <= 4 * touching) {
+            edge.stops.resize(1); // all of it is in one place
+            continue;
+        }
+
+        const auto at = [&](double along) { return domain.flat(edge.curve.at(along)); };
+        const Vec2 p = at(0), q = at(length);
+        tree.anyNear(p, q, length, [&](int v) {
+            const auto isHere = [&](const auto& stop) { return stop.second == v; };
+            if (first[v] != v || std::any_of(edge.stops.begin(), edge.stops.end(), isHere))
+                return false;
+            const double along = findOn(at, 0, p, length, q, places[v], touching);
+            if (along >= 0) edge.stops.insert(edge.stops.end() - 1, {along, v});
+            return false; // go on with the others
+        });
+        std::sort(edge.stops.begin() + 1, edge.stops.end() - 1);
+
+        for (std::size_t k = 1; k < edge.stops.size(); ++k) {
+            const Span span{&edge, edge.stops[k - 1].first, edge.stops[k].first};
+            if (span.to - span.from <= 4 * touching) continue;
+            const auto ends = std::minmax(edge.stops[k - 1].second, edge.stops[k].second);
+            std::vector<Span>& others = spans[ends];
+            for (const Span& other : others)
+                if (areTorn(domain, span, other, touching))
+                    throw explain(ErrorCode::Crossing,
+                                  {other.edge->segment.edge, edge.segment.edge}, severalFaces);
+            others.push_back(span);
+        }
+    }
+}
+
+Domain collect(const std::vector<MaterialFace>& faces, double h, double planeTolerance)
+{
+    if (faces.empty()) throw Error(ErrorCode::InvalidInput, "there are no faces");
+    std::vector<TopoDS_Face> shapes;
+    std::vector<bool> turned;
+    Point3 normal;
+    for (const MaterialFace& f : faces) {
+        validate(f.face, h);
+        Point3 n;
+        try {
+            n = planeNormal(f.face, h, planeTolerance);
+        } catch (const Standard_Failure&) {
+            throw Error(ErrorCode::SamplingFailed, "Open CASCADE cannot evaluate the surface");
+        }
+        if (shapes.empty()) normal = n;
+        shapes.push_back(f.face);
+        turned.push_back(n.x * normal.x + n.y * normal.y + n.z * normal.z < 0);
+    }
+    Domain domain = collect(shapes, turned, h);
+    domain.normal = normal;
+    if (domain.points.empty()) return domain;
+    const Point3 o = domain.points[0];
+    domain.plane = gp_Ax2(gp_Pnt(o.x, o.y, o.z), gp_Dir(normal.x, normal.y, normal.z));
+    // Open CASCADE takes what is closer than this for the same place.
+    const double touching = std::min(Precision::Confusion(), 1e-6 * h);
+    try {
+        connect(domain, touching, 2 * planeTolerance * h, faces.size() > 1);
+    } catch (const Standard_Failure&) {
+        throw Error(ErrorCode::SamplingFailed, "Open CASCADE cannot evaluate an edge");
+    }
+    return domain;
+}
+
+/// The 1D mesh, and the piece of a curve that each segment stands for.
+Mesh1D sample(const Domain& domain, double h, const std::vector<int>& halvings,
+              std::vector<Piece>& pieces)
+{
+    Mesh1D mesh;
+    mesh.points = domain.points;
+    pieces.clear();
+    for (const Edge& edge : domain.curves) {
+        const int id = edge.segment.edge;
+        const int times = id < int(halvings.size()) ? std::max(halvings[id], 0) : 0;
+        try {
+            cut(edge, h, times, mesh, pieces);
+        } catch (const Standard_Failure&) {
+            throw Error(ErrorCode::SamplingFailed,
+                        "Open CASCADE cannot evaluate edge " + std::to_string(id), {id});
+        }
+    }
+    return mesh;
+}
+
+/// Replaces the numbers of the faces by their matID.
+void nameMaterials(std::vector<Segment>& segments, const std::vector<MaterialFace>& faces)
+{
+    for (Segment& s : segments)
+        for (int* mat : {&s.matLeft, &s.matRight})
+            if (*mat != 0) *mat = faces.at(*mat - 1).matID;
+}
+
 /// Finds the edges that need more points because something lies between a segment and the curve
 /// that it stands for. That would end up on the wrong side of the edge, and what it belongs to
 /// would cross the segment. Nothing else can go wrong (docs/algorithm.md, section 3.2).
@@ -388,14 +530,8 @@ std::map<int, int> findCoarseEdges(const Mesh1D& mesh, const std::vector<Piece>&
 {
     std::map<int, int> coarse;
     if (pieces.empty()) return coarse;
-    const Point3 o = mesh.points[0], n = domain.normal;
-    const gp_Ax2 plane(gp_Pnt(o.x, o.y, o.z), gp_Dir(n.x, n.y, n.z));
-    const auto flat = [&](const Point3& p) {
-        const gp_Vec v(p.x - o.x, p.y - o.y, p.z - o.z);
-        return Vec2{v.Dot(plane.XDirection()), v.Dot(plane.YDirection())};
-    };
     std::vector<Vec2> points;
-    for (const Point3& p : mesh.points) points.push_back(flat(p));
+    for (const Point3& p : mesh.points) points.push_back(domain.flat(p));
     std::vector<int> edgeAt(points.size(), 0);
     for (const Segment& s : mesh.segments) edgeAt[s.a] = edgeAt[s.b] = s.edge;
     const PointTree tree(points);
@@ -419,7 +555,7 @@ std::map<int, int> findCoarseEdges(const Mesh1D& mesh, const std::vector<Piece>&
         }
         if (curve->isStraight() || coarse.count(s.edge)) continue;
 
-        const auto at = [&, curve = curve](double along) { return flat(curve->at(along)); };
+        const auto at = [&, curve = curve](double along) { return domain.flat(curve->at(along)); };
         const Vec2 m = at(0.5 * (from + to));
         const double chord = norm(d), length = std::max(to - from, norm(m - a) + norm(b - m));
         const auto isBetween = [&, from = from, to = to](Vec2 x) { // twice pi if it is, else 0
@@ -437,33 +573,12 @@ std::map<int, int> findCoarseEdges(const Mesh1D& mesh, const std::vector<Piece>&
             // Too close: the segment takes nine tenths of the space between x and the curve.
             return isBetween(x) || (!strict && isBetween(foot - 9 * height * normal));
         };
-        // As far as a curve of this length can get from the segment.
-        const double reach = 0.5 * std::sqrt(std::max(0.0, 1.21 * length * length - chord * chord));
-        const Vec2 lo{std::min(a.x, b.x) - reach, std::min(a.y, b.y) - reach};
-        const Vec2 hi{std::max(a.x, b.x) + reach, std::max(a.y, b.y) + reach};
-        tree.any(lo, hi, [&](int v) {
+        tree.anyNear(a, b, length, [&](int v) {
             return v != s.a && v != s.b && isCutOff(points[v]) &&
                    coarse.emplace(s.edge, edgeAt[v]).second;
         });
     }
     return coarse;
-}
-
-/// Tells in terms of the CAD model what is wrong with it.
-Error explain(ErrorCode code, const std::vector<int>& edges, bool severalFaces)
-{
-    const std::string face = severalFaces ? "faces" : "face";
-    std::string what = "the wires of the " + face + " do not enclose a domain";
-    if (code == ErrorCode::Crossing)
-        what = "edge " + std::to_string(edges[0]) + " of the " + face + " crosses or covers edge " +
-               std::to_string(edges[1]);
-    else if (!edges.empty())
-        what += ": the one with edge " + std::to_string(edges[0]) +
-                " runs the wrong way or lies outside the others";
-    what += severalFaces ? " (faces must not overlap, and must share the edges where they touch: "
-                           "see BRepAlgoAPI_BuilderAlgo)"
-                         : " (ShapeFix_Face may help)";
-    return {code == ErrorCode::Crossing ? code : ErrorCode::WrongLoops, what, edges};
 }
 
 } // namespace
@@ -513,8 +628,7 @@ TriMesh triangulate(const std::vector<MaterialFace>& faces, double h, const Opti
     if (!coarse.empty()) coarse = findCoarseEdges(boundary, pieces, domain, true);
     for (const auto& [id, other] : coarse)
         throw Error(ErrorCode::Crossing,
-                    "edge " + std::to_string(id) + " crosses or covers " +
-                        (other == 0 ? "a vertex" : "edge " + std::to_string(other)) +
+                    nameOf(id) + " crosses or covers " + nameOf(other) +
                         ", or needs more points to keep clear of it: then use a larger "
                         "maxHalvings or a smaller h",
                     {id, other});
