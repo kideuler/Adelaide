@@ -2,7 +2,7 @@
 
 ![The word Adelaide as a triangle mesh](docs/images/adelaide.svg)
 
-C++17 library that fills a planar domain with nearly equilateral triangles whose edges are about `h` long. The [method](docs/algorithm.md) is an advancing front on a constrained Delaunay triangulation. The domain is
+C++17 library that fills a planar domain with nearly equilateral triangles whose edges are about `h` long. `h` is a number, or a function of the position for [adaptive refinement](#adaptive-refinement). The [method](docs/algorithm.md) is an advancing front on a constrained Delaunay triangulation. The domain is
 
 - a **1D mesh**: points in a plane, joined by segments, or
 - one or more **`TopoDS_Face`s** of Open CASCADE in one plane, whose edges are sampled into a 1D mesh.
@@ -43,6 +43,56 @@ const adelaide::TriMesh mesh = adelaide::triangulate(face, h);
 
 `sampleFace(face, h)` gives only the 1D mesh.
 
+### Size that depends on the position
+
+![A mesh that is fine at a corner, one that is fine at the interfaces, and one that is fine where the error is large](docs/images/sizes.svg)
+
+`h` can be a function wherever it can be a number:
+
+```cpp
+const auto h = [](adelaide::Point3 p) { return 0.01 + 0.2 * std::hypot(p.x - 1, p.y); };
+
+const auto a = adelaide::triangulate(face, h);
+const auto b = adelaide::triangulate(adelaide::splitLongSegments(boundary, h), h);
+```
+
+An edge at the place `p` becomes about `h(p)` long, also on the boundary and on interfaces. The function must be positive in the domain. It may be infinite where any length will do.
+
+It may jump, too. Where it grows too fast, edges get shorter than it says, so that they are only about 30 % longer than their neighbours. This keeps the triangles in good shape, and you can change it:
+
+```cpp
+adelaide::SizeField h = [](adelaide::Point3 p) { return p.x < 1 ? 0.01 : 0.1; };
+h.maxGrowth = 1.1; // 10 %
+```
+
+### Adaptive refinement
+
+`mesh.h` has the size at every point of a mesh. Change it where the mesh is too coarse, and `interpolate` makes the function for the next mesh out of it:
+
+```cpp
+adelaide::TriMesh mesh = adelaide::triangulate(face, 0.1);
+for (int step = 0; step < 10; ++step) {
+    const std::vector<double> error = estimateErrors(mesh); // yours, one for each triangle
+    std::vector<double> h = mesh.h;
+    for (std::size_t t = 0; t < mesh.triangles.size(); ++t)
+        if (error[t] > tolerance)
+            for (const int v : mesh.triangles[t]) h[v] = 0.5 * mesh.h[v];
+    if (h == mesh.h) break; // the error is small enough everywhere
+    mesh = adelaide::triangulate(face, adelaide::interpolate(mesh, h));
+}
+```
+
+[adaptive.cpp](examples/adaptive.cpp) also makes triangles larger where the error is small. `interpolate` takes any values at the points of a mesh, so it can carry your results over to the next mesh as well.
+
+In the same way, a mesh becomes fine at the interfaces between materials only:
+
+```cpp
+std::vector<double> h = mesh.h;
+for (const adelaide::Segment& s : mesh.segments)
+    if (s.w == 0) h[s.a] = h[s.b] = 0.01;
+mesh = adelaide::triangulate(faces, adelaide::interpolate(mesh, h));
+```
+
 ### Materials
 
 ![Meshes with several materials](docs/images/materials.svg)
@@ -79,6 +129,7 @@ The faces must not overlap, and must share the edges where they touch. `BRepAlgo
 | `matID` | The material of each triangle, 0 if you give none |
 | `segments` | The 1D mesh with the new point indices, and the materials on both sides. `w` is 0 on interfaces. `edge` is your number, or for faces the index of the edge in `TopExp::MapShapes` |
 | `source` | For each point its index in the 1D mesh, or -1 for a new one |
+| `h` | For each point the edge length that was wanted there |
 
 ### Options
 
@@ -94,7 +145,7 @@ The first two are for 1D meshes only; a CAD face has a direction.
 
 ### Errors
 
-Every error is an `adelaide::Error` with a message in `what()`, a `code()`, and in `edges()` the edges that it is about.
+Every error is an `adelaide::Error` with a message in `what()`, a `code()`, and in `edges()` the edges that it is about. What your own `h` throws is passed on.
 
 | `ErrorCode` | |
 | --- | --- |
@@ -139,7 +190,7 @@ cd build && ctest
 
 GoogleTest is downloaded if it is not installed.
 
-The [examples](examples) are in `build/examples`. All take `h` as their first argument.
+The [examples](examples) are in `build/examples`. All take `h` as their first argument, except `adaptive`: that takes the error that is allowed.
 
 | Example | Input | Output |
 | --- | --- | --- |
@@ -148,9 +199,10 @@ The [examples](examples) are in `build/examples`. All take `h` as their first ar
 | `interfaces` | Layers and coated fibres: interfaces as lines in a 1D mesh | VTK file with `matID` |
 | `grains` | A polycrystal: a loop around every grain | VTK file with `matID` |
 | `solder` | Overlapping CAD faces, which it cuts and fuses first | VTK file with `matID` |
+| `adaptive` | A square of two materials and a function that rises steeply in it | VTK file for each step |
 
-The last three also check, from the triangles alone, that the mesh conforms to every interface and to the boundary.
+The last four also check, from the triangles alone, that the mesh conforms to every interface and to the boundary.
 
 ## Performance
 
-One million triangles take about 3 seconds on one core. In that mesh, edges are 0.999 ± 0.015 `h` long and 99.4 % of the inner points have six neighbours.
+One million triangles take about 3 seconds on one core, and about three times as long if `h` is a function that varies steeply everywhere. With a constant `h`, edges are 0.999 ± 0.015 `h` long and 99.4 % of the inner points have six neighbours.

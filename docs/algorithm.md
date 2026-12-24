@@ -1,6 +1,6 @@
 # Planar Advancing-Front Delaunay Triangulator
 
-- **Input:** a target edge length `h`, and a 1D mesh (points and segments) or `TopoDS_Face`s of one plane. Every region can have a material id.
+- **Input:** a target edge length `h`, constant or a function of the position, and a 1D mesh (points and segments) or `TopoDS_Face`s of one plane. Every region can have a material id.
 - **Output:** vertices and triangles, counter-clockwise about the normal of the domain. Every triangle has the material id of its region.
 
 ## 1. Approach
@@ -14,6 +14,7 @@ A valid constrained Delaunay triangulation (CDT) covers the domain at every step
 
 ```
 triangulate(faces, h):                              // CAD faces: src/occt.cpp
+    if h is a function: h = limitSizes(h, faces)    // §3.3
     D = collect(faces, h)                           // §3.1, the edges of all faces, each of them once
     halvings[e] = 0 for every edge e                // each one doubles that edge's sample count
     repeat:
@@ -22,9 +23,13 @@ triangulate(faces, h):                              // CAD faces: src/occt.cpp
         halvings[e] += 1 for e in E unless halvings[e] = maxHalvings
     until nothing has changed
     if coarseEdges(B, strict) is not empty: throw Crossing   // a larger maxHalvings or a smaller h may help
-    return triangulate(B, h)
+    return fill(B, h)
 
 triangulate(B, h):                                  // a 1D mesh: src/triangulate.cpp
+    if h is a function: h = limitSizes(h, B)        // §3.3
+    return fill(B, h)
+
+fill(B, h):
     frame = toPlane(B, h)                           // §4, fills P[]
     buildCDT(B.segments)                            // §5, src/cdt.cpp
     carve()                                         // §6, src/cdt.cpp: the domain and its materials
@@ -36,6 +41,8 @@ triangulate(B, h):                                  // a 1D mesh: src/triangulat
 ## 2. Conventions
 
 After §4 everything is 2D. Lengths keep the unit of the input.
+
+If `h` is a function, `h` stands for its value at the place in question, already lowered as in §3.3. Along an edge it is the mean of the two ends, and in a triangle the mean of the three corners.
 
 ```
 vertex v      P[v] position;  v2t[v] some triangle using v
@@ -69,12 +76,15 @@ New triangles reuse the slots of deleted ones, so the triangle array has no gaps
 | `Options::smoothingSweeps` | 3 | smoothing sweeps; more change almost nothing |
 | `Options::maxHalvings` | 5 | how often the pieces of an OCC edge may be halved |
 | `Options::planeTolerance` | 1e-3 | allowed out-of-plane distance, in units of `h` |
-| `touching` | 1e-7, at most 1e-6 `h` | what is closer counts as one place in a CAD model (§3.1). 1e-7 is `Precision::Confusion()` |
-| `tol` | 1e-12 · largest coordinate, at most 1e-3 `h` | the same in a 1D mesh, where it only has to cover rounding errors (§5) |
+| `SizeField::maxGrowth` | 1.3 | how much longer than its neighbours an edge may be, about (§3.3) |
+| `touching` | 1e-7, at most 1e-6 of the smallest `h` at a vertex | what is closer counts as one place in a CAD model (§3.1). 1e-7 is `Precision::Confusion()` |
+| `tol` | 1e-12 · largest coordinate, at most 1e-3 of the smallest `h` on the boundary | the same in a 1D mesh, where it only has to cover rounding errors (§5) |
 
-## 3. Sample the boundary (the only OCC code)
+## 3. Sample the boundary
 
 ### 3.1 Points on the edges
+
+§3.1 and §3.2 are the only OCC code.
 
 ```
 collect(faces, h):
@@ -97,11 +107,14 @@ connect():                                          // "close": closer than touc
 sample(D, h, halvings):
     point i − 1 = position of verts(i)
     for each edge e:
-        L = length of e;  longest = min(h, L/3) if e is closed, else h
+        L = length of e;  longest = L/3 if e is closed, else L
         for each part of e between two of its vertices:
-            n = max(1, ceil(length of the part / longest − 1e-6)) · 2^halvings[e]
-            add n segments of equal arc length, with this edge, w[e], left[e] and right[e]
+            N = ∫ ds / min(h, longest) along the part           // its length in units of h
+            n = max(1, ceil(N − 1e-6)) · 2^halvings[e]
+            add n segments with equal shares of N, with this edge, w[e], left[e] and right[e]
 ```
+
+- **The integral.** If `h` is a constant, the segments have equal arc lengths. For a function, the trapezoidal rule takes steps of `h`/4. `splitLongSegments` cuts the segments of a 1D mesh in the same way. It starts from the same end in whichever direction a segment runs, so a side that two regions use in opposite directions gets the same points twice.
 
 - **Use `ceil`, not `round`.** The guarantees in §7.4 need every segment to be at most `h` long.
 - **Closed edges** get at least three segments of similar length, so that they enclose something.
@@ -144,6 +157,50 @@ x is between s and C if the loop out of C and s winds around it:
 2. *Edges keep their order around a vertex*, by the same kind of argument.
 3. *Every point stays in its region.* Replacing a piece by its chord changes the winding number of a loop around `x` by that of `P + p`, which is 0.
 
+### 3.3 Sizes that grow too fast
+
+Next to a jump of `h`, some triangles would have one short and two long sides. So the mesh uses the largest function that is nowhere above `h` and grows by at most `g = maxGrowth − 1` per unit of length:
+
+    size(x) = min over all places y of the domain: h(y) + g·|x − y|
+
+An edge of length `h` then has a neighbour of length `(1 + g)·h` at most, about.
+
+![A jump of h, taken literally and with the limit](images/growth.svg)
+
+Only those `y` matter from which `h` itself grows faster than that. They are the **sources**, the dots in the picture. Where there are none, `h` is used as it is.
+
+```
+limitSizes(h, domain):                              // src/sizes.cpp
+    triangles = a few that fill the domain
+    sources = []
+    repeat, 10 times at most:
+        found = look(triangles)
+        if found is empty: break
+        sources += found;  drop those that others make superfluous
+    return size(x) = min(h(x), min over the sources y: h(y) + g·|x − y|)
+
+look(triangles):
+    for each triangle: its height on the longest side divides it into two halves;
+        visit both as quadrilaterals, in which one side is only a point
+
+visit(a, b, c, d):
+    swap the pairs of opposite sides if ab and cd are the shorter pair
+    if ab or cd is longer than the size at a corner, or than a tenth of the domain:
+        halve both;  visit the two parts
+    else for each side pq:
+        if size(p) < size(q) and size(q) > 1.05·size(p) + g·|p − q|: p is a source
+```
+
+- **The triangles** are a CDT of the boundary alone (§5, §6), which takes hardly any time. In a CAD face each curved edge first gets 10 segments or more, because `h` may be small between a curve and a chord. If these cross each other, fewer have to do.
+- **Quadrilaterals**, because most of these triangles are long and thin. Halving the longer sides leads to places about as far apart as the points of the mesh will be, in all directions. The look takes 2 to 6 calls of `h` per triangle of the mesh, and the front (§7) two more.
+- **Several passes**, because a source makes the sizes around it smaller. So the next look takes smaller steps there and can find more, for example the rest of a thin line. Mostly the third pass finds nothing.
+- **A tree of boxes** finds the sources that matter for `x`, starting with the smallest `h(y) + g·|x − y|`.
+- **`interpolate`** makes a function that is linear in the triangles of another mesh. Those are the ones to look at then, and that takes no calls at all. Outside of that mesh, `size` is that of the nearest place in it.
+- **Far too small `h`.** The look also adds up how many triangles there will be. At one million, a thousand places all over the domain tell whether it will be more than 10⁹. Then it is an error, not a program that never ends.
+- **`h` is never called outside the domain**, where it may have no value. The one exception is the space between a curved CAD edge and its chords.
+
+What can be missed is a spot that is smaller than the distance between those places, and a jump in the middle of a hole of the other mesh, if the new domain does not have that hole.
+
 ## 4. Project to 2D
 
 ```
@@ -155,7 +212,7 @@ toPlane(B, h):
     require |A| ≥ 1e-12 · max|p − c|²                   // else WrongLoops: nothing is enclosed
     require A · wanted normal ≥ 0, if there is one      // else WrongLoops
     N = A / |A|                                         // the oriented face normal
-    require |(p − c)·N| ≤ planeTolerance · min(h, size) for all points  // else NotPlanar
+    require |(p − c)·N| ≤ planeTolerance · min(h, max|p − c|) for all points   // else NotPlanar
     e = coordinate axis with the smallest |component| in N
     U = normalise(e − (e·N) N)
     V = N × U
@@ -335,7 +392,8 @@ Either way an interface is a segment with `w = 0`. No cavity and no flip crosses
 
 ```
 classify(t):    R = |ab|·|bc|·|ca| / (2·|cross(b − a, c − a)|)
-                t.state = DONE if R ≤ R_LIM·h·(1 + 1e-9) else OPEN
+                t.r = R / h                             // h: the mean of the three corners
+                t.state = DONE if t.r ≤ R_LIM·(1 + 1e-9) else OPEN
 isFront(t, i):  t.state = OPEN and (t.s[i] ≠ NONE or t.n[i].state ≠ OPEN)
 ```
 
@@ -352,9 +410,14 @@ idealPoint(t, i):
     n = (−(B − A).y, (B − A).x) / l                         // unit normal pointing into t
     q = ½·l · dot(A − O, B − O) / cross(A − O, B − O)       // signed distance M → circumcentre of t
     if q ≤ 0: return NONE                                   // O is already the natural apex
-    H = sqrt(max(h² − l²/4, h²/2))                          // apex height for two sides of length h
-    return M + min(H, q)·n
+    H(h) = sqrt(max(h² − l²/4, h²/2))                       // apex height for two sides of length h
+    h1 = mean of h at A and B
+    G = M + min(H(h1), q)·n                                 // a first guess
+    h2 = h at G if G is in the domain, else h1
+    return M + min(H((h1 + h2)/2), q)·n
 ```
+
+The two sides end at the apex, so their `h` depends on where that is. One guess is enough. If `h` is a constant, the guess is the result.
 
 The cap at `q` replaces the classic "connect to a nearby front node" rule. Close to an opposing front the circumcentre is close too, so the step shortens, or the triangle is already DONE.
 
@@ -363,7 +426,7 @@ The cap at `q` replaces the classic "connect to a nearby front node" rule. Close
 ```
 refine():
     classify every triangle
-    Q = max-heap keyed on R;  push every OPEN triangle that has a front edge
+    Q = max-heap keyed on t.r;  push every OPEN triangle that has a front edge
     while Q is not empty:
         t = Q.pop()
         if t's slot holds another triangle now or t.state ≠ OPEN or t has no front edge: continue
@@ -383,7 +446,7 @@ wake(t):                                            // the front has reached t's
     for i in 0..2: if t.s[i] = NONE and t.n[i].state = OPEN: Q.push(t.n[i])
 ```
 
-Duplicate queue entries are harmless. An entry whose `R` is not that of the triangle in the slot is out of date. Taking the largest circumradius first matters: see §10.
+Duplicate queue entries are harmless. An entry whose `r` is not that of the triangle in the slot is out of date. Taking the largest circumradius first matters: see §10. Largest means in units of `h`.
 
 ### 7.4 Why it works
 
@@ -397,6 +460,8 @@ With exact predicates, every segment at most `h` long, and lengths in units of `
 Worse angles come only from segments shorter than `h/2` (short CAD edges, halved edges), sharp corners, and gaps narrower than `h`.
 
 Longer segments are allowed, but then only the validity of the mesh is guaranteed. `splitLongSegments` cuts them.
+
+If `h` is a function, termination follows in the same way from its smallest value. The other statements hold approximately, because sizes a distance of `h` apart differ by no more than a factor of about `maxGrowth`.
 
 ## 8. Optimise
 
@@ -426,6 +491,7 @@ lift(O, U, V):
     matID:     mat of every triangle
     segments:  every segment that is an edge of a triangle, with the materials on both sides
     source:    for every vertex its index in the 1D mesh, or −1
+    h:         for every vertex its size (§3.3)
 ```
 
 ## 10. Tests
@@ -438,6 +504,7 @@ lift(O, U, V):
 - The area of each material is that of its regions.
 - `apex(t, i)` is not inside the circumcircle of `t` for any edge without a segment.
 - `V − E + T = 1 − (number of holes)`.
+- Edges are about as long as `h` says, and `h` does not grow too fast from one end of an edge to the other.
 - Before §8: no OPEN triangle is left, and every edge with an interior vertex is at least `R_LIM·h` long.
 
 **Shapes**
@@ -459,6 +526,9 @@ lift(O, U, V):
 | Faces that touch without a common edge | Crossing (§3.1) |
 | REVERSED face, face with a `TopLoc_Location` | normal direction, placement |
 | Open wire | error in §4 |
+| `h` that grows from a point, a line, a circle, or in waves | edges as long as wanted (§3.1, §7.2) |
+| `h` that jumps, with spots and wavy lines anywhere | sources (§3.3) |
+| Loops of refinement, one fine point in a coarse mesh, another domain than before | `interpolate` (§3.3) |
 
 **Reference numbers** for a plate with two holes, `h` = 1/880 of its length (one core, Release build)
 
@@ -471,12 +541,19 @@ lift(O, U, V):
 | Worst quality | 0.72 after the front, 0.81 after smoothing |
 | Interior vertices with 6 neighbours | 99.4 % (65 % with a FIFO queue, 96 % with the shortest front edge first) |
 
+The same for a unit square and `h = 0.0052 + 0.005·sin(200x)·sin(170y)`, which is far steeper than `maxGrowth` allows
+
+| Quantity | Value |
+| --- | --- |
+| Time | three times as long per triangle; a fifth of that is `splitLongSegments` |
+| Edge length | mean 0.95 `h`, standard deviation 0.10 `h` |
+| Mean quality | 0.971 |
+| Smallest angle | 27° |
+
 ## 11. Extensions
 
-- **Variable size:** with a relative size field `z(x)`, use `R ≤ R_LIM·h·z(centroid)` in `classify` and `h·z(M)` instead of `h` in `idealPoint`. Sample the edges with the same field.
-- **Curvature:** raise `n` on curved edges, for example to one segment per 30° of turning. Shorter segments never break §7.4.
+- **Curvature:** raise `n` on curved edges, for example to one segment per 30° of turning. Shorter segments never break §7.4. If their ends are sources with that size (§3.3), the triangles next to them grow gradually.
 - **Faces in different planes:** keep edge samples and `halvings` in a table for the whole shape, so shared edges get identical points.
-- **Another `h` for each material:** a special case of the variable size, with `z` constant in each region and the smaller value on the interfaces.
 
 ## References
 
