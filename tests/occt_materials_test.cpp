@@ -400,11 +400,11 @@ TEST(Faces, ThinnerThanTheTolerance)
 
 TEST(Faces, SampleFacesGivesTheSameMesh)
 {
-    const Faces faces = flatten({{rectangleFace(0, 0, 2, 1), 1}, {disk(0.7, 0.5, 0.3), 2}});
+    const Faces faces = flatten({{rectangleFace(0, 0, 2, 1), 3}, {disk(0.7, 0.5, 0.3), 5}});
     const Mesh1D boundary = sampleFaces(faces, 0.1);
     for (const Segment& s : boundary.segments) {
         const std::pair<int, int> sides = std::minmax(s.matLeft, s.matRight);
-        EXPECT_EQ(sides, s.w == 0 ? std::pair(1, 2) : std::pair(0, 1));
+        EXPECT_EQ(sides, s.w == 0 ? std::pair(3, 5) : std::pair(0, 3));
     }
     const TriMesh mesh = triangulate(boundary, 0.1), direct = triangulate(faces, 0.1);
     checkConformity(boundary, direct);
@@ -457,6 +457,7 @@ TEST(FacesErrors, CurvesAreNotShared)
                 TopoDS::Face(BRepBuilderAPI_Transform(above, shift, true).Shape());
             const Error e = errorOf({{below, 1}, {moved, 2}}, h);
             EXPECT_EQ(e.code(), ErrorCode::Crossing) << e.what();
+            ASSERT_FALSE(e.edges().empty());
             EXPECT_EQ(e.edges()[0], 1) << e.what();
         }
 }
@@ -472,6 +473,15 @@ TEST(FacesErrors, FacesOverlap)
     EXPECT_EQ(twice.code(), ErrorCode::WrongLoops);
     EXPECT_NE(std::string(twice.what()).find("faces[0] and faces[1]"), std::string::npos)
         << twice.what();
+
+    // A side of the second face is a line inside the first one.
+    const TopoDS_Edge common = line({0.5, 1, 0}, {1.5, 1, 0});
+    Faces faces{
+        {square, 1},
+        {faceOf(wireOf({common, line({1.5, 1, 0}, {1, 1.5, 0}), line({1, 1.5, 0}, {0.5, 1, 0})})),
+         2}};
+    addTo(faces, 1, wireOf({TopoDS::Edge(common.Oriented(TopAbs_INTERNAL))}));
+    EXPECT_EQ(errorOf(faces, 0.3).code(), ErrorCode::WrongLoops);
 }
 
 TEST(FacesErrors, DifferentPlanes)

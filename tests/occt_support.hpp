@@ -90,19 +90,20 @@ inline TopoDS_Face faceOf(const TopoDS_Wire& outline, const std::vector<TopoDS_W
     return face;
 }
 
-/// Puts an INTERNAL vertex on an edge, somewhere between its start (0) and its end (1).
-inline Point3 addVertex(TopoDS_Edge& edge, double fraction)
+/// Puts an INTERNAL vertex on an edge, somewhere between its start (0) and its end (1), or
+/// beside it, if its tolerance is to make up for that.
+inline Point3 addVertex(TopoDS_Edge& edge, double fraction, double beside = 0)
 {
     double first, last;
     const Handle(Geom_Curve) curve = BRep_Tool::Curve(edge, first, last);
     const double parameter = first + fraction * (last - first);
-    const gp_Pnt p = curve->Value(parameter);
+    const gp_Pnt p = curve->Value(parameter).Translated(gp_Vec(0, beside, 0));
     const TopoDS_Vertex vertex =
         TopoDS::Vertex(BRepBuilderAPI_MakeVertex(p).Vertex().Oriented(TopAbs_INTERNAL));
     edge.Free(true);
     BRep_Builder builder;
     builder.Add(edge, vertex);
-    builder.UpdateVertex(vertex, parameter, edge, 1e-7);
+    builder.UpdateVertex(vertex, parameter, edge, std::max(1e-7, 2 * beside));
     return {p.X(), p.Y(), p.Z()};
 }
 

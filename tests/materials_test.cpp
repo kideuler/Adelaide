@@ -214,6 +214,31 @@ TEST(Materials, LayersFarThinnerThanH)
     }
 }
 
+TEST(Materials, TinyDomainFarFromTheOrigin)
+{
+    // Rounding errors grow with the distance, but points that are apart must stay apart: the
+    // layer in the middle is 2.4e-7 thick, a millionth of a millionth of a coordinate is 1e-6.
+    const double far = std::ldexp(1, 20), h = std::ldexp(1, -17), thickness = h / 32;
+    const double top = 2 * h + thickness;
+    Mesh1D boundary;
+    addLoop(boundary, {{0, 0},
+                       {8 * h, 0},
+                       {8 * h, 2 * h},
+                       {8 * h, top},
+                       {8 * h, 4 * h},
+                       {0, 4 * h},
+                       {0, top},
+                       {0, 2 * h}});
+    boundary.segments.push_back({7, 2, 1, 0, 2, 1});
+    boundary.segments.push_back({6, 3, 1, 0, 3, 2});
+    boundary = splitLongSegments(boundary, h);
+    for (Point3& p : boundary.points) p = {p.x + far, p.y - far, 0};
+    const TriMesh mesh = triangulate(boundary, h);
+    checkMesh(boundary, mesh, 32 * h * h, 1);
+    checkConformity(boundary, mesh);
+    EXPECT_EQ(std::count(mesh.matID.begin(), mesh.matID.end(), 2), 16);
+}
+
 TEST(Materials, LinesWithinOneMaterial)
 {
     // An open line does not separate anything. It may name its material or not.

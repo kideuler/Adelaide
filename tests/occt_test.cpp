@@ -10,6 +10,7 @@
 #include <GCPnts_AbscissaPoint.hxx>
 #include <Geom2d_Circle.hxx>
 #include <Geom_BezierCurve.hxx>
+#include <Geom_Line.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS_Shell.hxx>
@@ -242,6 +243,23 @@ TEST(Face, HoleBetweenAnArcAndItsChord)
     checkFace(face, 0.1, 0, 0.02);
 }
 
+TEST(Face, PointBesideAChord)
+{
+    // At h = 0.5 the point would be just inside of a chord, and the triangle between them almost
+    // flat. So a chord must leave some of the space between the point and the curve.
+    const double angle = PI / 13, middle = std::cos(angle), r = middle - 0.05 * (1 - middle);
+    const Point3 p{r * std::cos(angle), r * std::sin(angle)};
+    TopoDS_Face face = faceOf(wireOf({circleEdge(0, 0, 1)}));
+    BRep_Builder().Add(
+        face, BRepBuilderAPI_MakeVertex(gp_Pnt(p.x, p.y, 0)).Vertex().Oriented(TopAbs_INTERNAL));
+    const TriMesh mesh = checkFace(face, 0.5, 1, 0.2);
+    for (const Segment& s : mesh.segments) {
+        const Point3 a = mesh.points[s.a], b = mesh.points[s.b];
+        const double area = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+        EXPECT_GT(area / length(a, b), 0.1 * (1 - r));
+    }
+}
+
 TEST(Face, HoleUnderAWave)
 {
     // The upper side goes up and down again. Its middle lies on the chord between its ends, and
@@ -371,10 +389,11 @@ TEST(Face, InternalEdgesAndVertices)
 
 TEST(Face, InternalVerticesOnEdges)
 {
-    // The segments have to go through them. An edge from (0, 0) to (2, 0) and an arc back.
+    // The segments have to go through them. An edge from (0, 0) to (2, 0) and an arc back. One
+    // vertex is as far from its edge as its tolerance allows.
     TopoDS_Edge straight = line({0, 0, 0}, {2, 0, 0});
     TopoDS_Edge curved = arc({2, 0, 0}, {1, 1, 0}, {0, 0, 0});
-    const Point3 p = addVertex(straight, 0.123), q = addVertex(curved, 0.777);
+    const Point3 p = addVertex(straight, 0.123, 1e-5), q = addVertex(curved, 0.777);
     for (const double h : {10.0, 0.1}) {
         SCOPED_TRACE(h);
         const TriMesh mesh =
@@ -413,6 +432,35 @@ TEST(Face, InternalVertexNearTheStartOfAClosedEdge)
         addVertex(edge, where);
         checkFace(faceOf(wireOf({edge})), 100, 1, 2);
     }
+}
+
+TEST(Face, EdgesShorterThanTheTolerance)
+{
+    // All of such an edge is in one place. It must not leave tiny triangles in the mesh.
+    const TopoDS_Face pinhole =
+        faceOf(rectangleWire(0, 0, 1, 1), {wireOf({circleEdge(0.43, 0.77, 5e-9)})});
+    EXPECT_GT(measure(checkFace(pinhole, 0.1, 1)).minAngle, 20);
+
+    // A square, but the edge at its corner (1, 1) is only 5e-8 long.
+    const auto vertex = [](double x, double y) {
+        return BRepBuilderAPI_MakeVertex(gp_Pnt(x, y, 0)).Vertex();
+    };
+    const TopoDS_Vertex a = vertex(0, 0), b = vertex(1, 0), c = vertex(1, 1 - 5e-8),
+                        d = vertex(1, 1), e = vertex(0, 1);
+    BRep_Builder builder;
+    TopoDS_Edge tiny;
+    builder.MakeEdge(tiny, new Geom_Line(BRep_Tool::Pnt(c), gp_Dir(0, 1, 0)), 1e-7);
+    builder.Add(tiny, c.Oriented(TopAbs_FORWARD));
+    builder.Add(tiny, d.Oriented(TopAbs_REVERSED));
+    builder.Range(tiny, 0, 5e-8);
+    TopoDS_Wire wire;
+    builder.MakeWire(wire);
+    for (const TopoDS_Edge& edge :
+         {TopoDS_Edge(BRepBuilderAPI_MakeEdge(a, b)), TopoDS_Edge(BRepBuilderAPI_MakeEdge(b, c)),
+          tiny, TopoDS_Edge(BRepBuilderAPI_MakeEdge(d, e)),
+          TopoDS_Edge(BRepBuilderAPI_MakeEdge(e, a))})
+        builder.Add(wire, edge);
+    EXPECT_GT(measure(checkFace(rawFace({wire}), 0.1, 1, 1e-7)).minAngle, 20);
 }
 
 TEST(Face, EdgeWithoutA3dCurve)

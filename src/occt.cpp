@@ -541,7 +541,8 @@ std::map<int, int> findCoarseEdges(const Mesh1D& mesh, const std::vector<Piece>&
     for (std::size_t k = 0; k < pieces.size(); ++k) {
         const Segment& s = mesh.segments[k];
         const Vec2 a = points[s.a], b = points[s.b], d = b - a;
-        const auto [curve, from, to] = pieces[k];
+        const EdgeCurve& curve = *pieces[k].curve;
+        const double from = pieces[k].from, to = pieces[k].to;
         if (norm(d) == 0) continue; // two vertices in the same place
 
         // Only one curve between two vertices can be a single segment.
@@ -550,15 +551,15 @@ std::map<int, int> findCoarseEdges(const Mesh1D& mesh, const std::vector<Piece>&
             if (ends.second < ends.first) std::swap(ends.first, ends.second);
             const auto [it, isFirst] = joined.emplace(ends, k);
             const int other = mesh.segments[it->second].edge;
-            if (!isFirst && !curve->isStraight()) coarse.emplace(s.edge, other);
+            if (!isFirst && !curve.isStraight()) coarse.emplace(s.edge, other);
             if (!isFirst && !pieces[it->second].curve->isStraight()) coarse.emplace(other, s.edge);
         }
-        if (curve->isStraight() || coarse.count(s.edge)) continue;
+        if (curve.isStraight() || coarse.count(s.edge)) continue;
 
-        const auto at = [&, curve = curve](double along) { return domain.flat(curve->at(along)); };
+        const auto at = [&](double along) { return domain.flat(curve.at(along)); };
         const Vec2 m = at(0.5 * (from + to));
         const double chord = norm(d), length = std::max(to - from, norm(m - a) + norm(b - m));
-        const auto isBetween = [&, from = from, to = to](Vec2 x) { // twice pi if it is, else 0
+        const auto isBetween = [&](Vec2 x) { // twice pi if it is, else 0
             return std::abs(turning(at, from, a, to, b, x) + angle(b - x, a - x)) > 4;
         };
         const auto isCutOff = [&](Vec2 x) {
