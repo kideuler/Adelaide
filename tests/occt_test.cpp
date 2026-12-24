@@ -1,0 +1,547 @@
+// CAD faces through the public interface. The shapes are those of docs/algorithm.md, section 10,
+// and what else a TopoDS_Face can contain.
+#include "adelaide/occt.hpp"
+#include "support.hpp"
+
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakePolygon.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepBuilderAPI_NurbsConvert.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
+#include <BRepGProp.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeSphere.hxx>
+#include <BRep_Builder.hxx>
+#include <BRep_Tool.hxx>
+#include <GCPnts_AbscissaPoint.hxx>
+#include <GC_MakeArcOfCircle.hxx>
+#include <GProp_GProps.hxx>
+#include <Geom2d_Circle.hxx>
+#include <Geom_BSplineCurve.hxx>
+#include <Geom_Plane.hxx>
+#include <NCollection_Array1.hxx>
+#include <NCollection_IndexedMap.hxx>
+#include <TopExp.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Edge.hxx>
+#include <TopoDS_Shell.hxx>
+#include <TopoDS_Vertex.hxx>
+#include <TopoDS_Wire.hxx>
+#include <gp_Ax2.hxx>
+#include <gp_Circ.hxx>
+#include <gp_Elips.hxx>
+#include <gp_Pln.hxx>
+#include <gp_Trsf.hxx>
+
+using namespace adelaide;
+
+namespace {
+
+using ShapeMap = NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>;
+
+const gp_Pln XY(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1));
+
+// ---- Shapes ----
+
+TopoDS_Edge line(const gp_Pnt& a, const gp_Pnt& b) { return BRepBuilderAPI_MakeEdge(a, b); }
+
+TopoDS_Edge arc(const gp_Pnt& a, const gp_Pnt& middle, const gp_Pnt& b)
+{
+    return BRepBuilderAPI_MakeEdge(Handle(Geom_Curve)(GC_MakeArcOfCircle(a, middle, b).Value()));
+}
+
+/// A whole circle as one edge.
+TopoDS_Edge circleEdge(double x, double y, double r)
+{
+    return BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(gp_Pnt(x, y, 0), gp_Dir(0, 0, 1)), r));
+}
+
+/// One closed edge: a cubic spline with these control points.
+TopoDS_Edge splineEdge(const std::vector<gp_Pnt>& points)
+{
+    const int n = int(points.size());
+    NCollection_Array1<gp_Pnt> poles(1, n);
+    NCollection_Array1<double> knots(1, n + 1);
+    NCollection_Array1<int> multiplicities(1, n + 1);
+    for (int k = 0; k < n; ++k) poles(k + 1) = points[k];
+    for (int k = 0; k <= n; ++k) knots(k + 1) = k;
+    multiplicities.Init(1);
+    const Handle(Geom_Curve) curve = new Geom_BSplineCurve(poles, knots, multiplicities, 3, true);
+    return BRepBuilderAPI_MakeEdge(curve);
+}
+
+TopoDS_Wire wireOf(const std::vector<TopoDS_Edge>& edges)
+{
+    BRepBuilderAPI_MakeWire wire;
+    for (const TopoDS_Edge& e : edges) wire.Add(e);
+    return wire;
+}
+
+TopoDS_Wire polygon(const std::vector<gp_Pnt>& points)
+{
+    BRepBuilderAPI_MakePolygon wire;
+    for (const gp_Pnt& p : points) wire.Add(p);
+    wire.Close();
+    return wire;
+}
+
+TopoDS_Wire rectangleWire(double x0, double y0, double x1, double y1)
+{
+    return polygon({{x0, y0, 0}, {x1, y0, 0}, {x1, y1, 0}, {x0, y1, 0}});
+}
+
+/// The part of the xy plane inside the first wire and outside the others. All wires run
+/// counter-clockwise.
+TopoDS_Face faceOf(const TopoDS_Wire& outline, const std::vector<TopoDS_Wire>& holes = {})
+{
+    BRepBuilderAPI_MakeFace face(XY, outline);
+    for (const TopoDS_Wire& hole : holes) face.Add(TopoDS::Wire(hole.Reversed()));
+    return face;
+}
+
+/// A face whose wires are not checked by Open CASCADE.
+TopoDS_Face rawFace(const std::vector<TopoDS_Shape>& wires)
+{
+    TopoDS_Face face;
+    BRep_Builder builder;
+    builder.MakeFace(face, new Geom_Plane(XY), 1e-7);
+    for (const TopoDS_Shape& wire : wires) builder.Add(face, wire);
+    return face;
+}
+
+// ---- Checks ----
+
+ErrorCode errorOf(const TopoDS_Face& face, double h, const Options& options = {})
+{
+    try {
+        triangulate(face, h, options);
+    } catch (const Error& e) {
+        EXPECT_STRNE(e.what(), "");
+        return e.code();
+    }
+    ADD_FAILURE() << "nothing was thrown";
+    return {};
+}
+
+double areaOf(const TopoDS_Face& face)
+{
+    GProp_GProps properties;
+    BRepGProp::SurfaceProperties(face, properties);
+    return std::abs(properties.Mass());
+}
+
+Point3 normalOf(const TopoDS_Face& face)
+{
+    gp_Pnt p;
+    gp_Vec du, dv;
+    BRepAdaptor_Surface(face).D1(0, 0, p, du, dv);
+    gp_Vec n = du.Crossed(dv).Normalized();
+    if (face.Orientation() == TopAbs_REVERSED) n.Reverse();
+    return {n.X(), n.Y(), n.Z()};
+}
+
+/// Meshes the face and checks everything that does not depend on its shape. The area may differ
+/// by `areaError` from that of the face, because chords replace its curves.
+TriMesh checkFace(const TopoDS_Face& face, double h, int euler, double areaError = 1e-9)
+{
+    SCOPED_TRACE("checkFace");
+    const TriMesh mesh = triangulate(face, h);
+    const Point3 n = normalOf(face);
+    double area = 0; // enclosed by the segments
+    for (const Segment& s : mesh.segments) {
+        const Point3 a = mesh.points[s.a], b = mesh.points[s.b];
+        area += 0.5 * s.w *
+                ((a.y * b.z - a.z * b.y) * n.x + (a.z * b.x - a.x * b.z) * n.y +
+                 (a.x * b.y - a.y * b.x) * n.z);
+        EXPECT_LE(length(a, b), 1.01 * h);
+    }
+    EXPECT_NEAR(area, areaOf(face), areaError);
+    checkMesh(mesh, area, euler, n);
+    return mesh;
+}
+
+int segmentsOn(const TriMesh& mesh, int edge)
+{
+    return int(std::count_if(mesh.segments.begin(), mesh.segments.end(),
+                             [edge](const Segment& s) { return s.edge == edge; }));
+}
+
+// ---- Tests ----
+
+TEST(Face, Rectangle)
+{
+    const TopoDS_Face face = faceOf(rectangleWire(0, 0, 2, 1));
+    for (const double h : {3.0, 0.5, 0.1, 0.03}) {
+        SCOPED_TRACE(h);
+        const TriMesh mesh = checkFace(face, h, 1);
+        checkSource(sampleFace(face, h), mesh);
+        EXPECT_GT(measure(mesh).minAngle, 26);
+        for (int edge = 1; edge <= 4; ++edge)
+            EXPECT_EQ(segmentsOn(mesh, edge), std::ceil((edge % 2 ? 2 : 1) / h - 1e-6));
+    }
+}
+
+TEST(Face, Disk)
+{
+    const TopoDS_Face face = faceOf(wireOf({circleEdge(3, 1, 2)}));
+    for (const double h : {100.0, 2.0, 0.5, 0.1}) {
+        SCOPED_TRACE(h);
+        const TriMesh mesh = checkFace(face, h, 1, h > 5 ? 8 : 0.6 * h * h);
+        const int n = std::max(3, int(std::ceil(4 * PI / h)));
+        ASSERT_EQ(int(mesh.segments.size()), n);
+        for (const Segment& s : mesh.segments) {
+            const Point3 a = mesh.points[s.a];
+            EXPECT_NEAR(length(a, {3, 1, 0}), 2, 1e-12);
+            EXPECT_NEAR(length(a, mesh.points[s.b]), 4 * std::sin(PI / n), 1e-9);
+        }
+        EXPECT_GT(measure(mesh).minAngle, 30);
+    }
+}
+
+TEST(Face, ClosedSpline)
+{
+    std::vector<gp_Pnt> points;
+    for (int k = 0; k < 10; ++k) {
+        const double r = k % 2 ? 1 : 1.6, angle = 2 * PI * k / 10;
+        points.emplace_back(r * std::cos(angle), r * std::sin(angle), 0);
+    }
+    const TopoDS_Face face = faceOf(wireOf({splineEdge(points)}));
+    for (const double h : {0.3, 0.1, 0.03}) {
+        SCOPED_TRACE(h);
+        EXPECT_GT(measure(checkFace(face, h, 1, 3 * h * h)).minAngle, 30);
+    }
+}
+
+TEST(Face, SharpCorners)
+{
+    for (const double degrees : {1.0, 10.0}) {
+        SCOPED_TRACE(degrees);
+        const double y = std::tan(degrees * PI / 180);
+        const TriMesh mesh = checkFace(faceOf(polygon({{0, 0, 0}, {1, 0, 0}, {1, y, 0}})), 0.02, 1);
+        EXPECT_GT(measure(mesh).minAngle, 0.5 * degrees);
+    }
+}
+
+TEST(Face, Holes)
+{
+    const TopoDS_Wire left = wireOf({circleEdge(1, 1, 0.5)}),
+                      right = wireOf({circleEdge(3, 1, 0.7)});
+    const TopoDS_Face face =
+        faceOf(rectangleWire(0, 0, 4, 2), {left, rectangleWire(1.8, 0.3, 2, 1.7), right});
+    EXPECT_GT(measure(checkFace(face, 0.1, 1 - 3, 0.02)).minAngle, 25);
+}
+
+TEST(Face, SamplesAreEvenlySpaced)
+{
+    const gp_Ax2 axes(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1));
+    const std::vector<gp_Pnt> uneven{{0, 0, 0}, {1, 0.1, 0}, {1.1, 0.3, 0}, {4, 3, 0}, {-3, 2, 0}};
+    const std::vector<TopoDS_Edge> edges{
+        circleEdge(0, 0, 5), BRepBuilderAPI_MakeEdge(gp_Elips(axes, 5, 3)),
+        BRepBuilderAPI_MakeEdge(gp_Elips(axes, 5, 0.1)), splineEdge(uneven)};
+    for (const TopoDS_Edge& edge : edges) {
+        const double total = GCPnts_AbscissaPoint::Length(BRepAdaptor_Curve(edge), 1e-6);
+        for (const int n : {3, 7, 100, 5000}) {
+            SCOPED_TRACE(n);
+            const TopoDS_Face face = rawFace({wireOf({edge})});
+            EXPECT_EQ(sampleFace(face, total / (n + 0.3)).segments.size(), std::size_t(n + 1));
+            const Mesh1D mesh = sampleFace(face, total / (n - 0.3));
+            ASSERT_EQ(mesh.segments.size(), std::size_t(n));
+            double sum = 0, longest = 0;
+            for (const Segment& s : mesh.segments) {
+                sum += length(mesh.points[s.a], mesh.points[s.b]);
+                longest = std::max(longest, length(mesh.points[s.a], mesh.points[s.b]));
+            }
+            EXPECT_LT(longest, 1.01 * total / n);
+            if (n >= 100) {
+                EXPECT_NEAR(sum, total, 0.01 * total);
+            }
+        }
+    }
+}
+
+TEST(Face, NeighboursGetTheSamePointsOnTheirCommonEdge)
+{
+    const TopoDS_Shape box = BRepPrimAPI_MakeBox(1.0, 0.7, 0.3).Shape();
+    std::map<const void*, std::vector<std::vector<Point3>>> points; // per edge, once per face
+    int faces = 0;
+    for (TopExp_Explorer it(box, TopAbs_FACE); it.More(); it.Next(), ++faces) {
+        const TopoDS_Face face = TopoDS::Face(it.Current());
+        const TriMesh mesh = checkFace(face, 0.11, 1);
+        ShapeMap edges;
+        TopExp::MapShapes(face, TopAbs_EDGE, edges);
+        for (int id = 1; id <= edges.Extent(); ++id) {
+            std::vector<Point3> all;
+            for (const Segment& s : mesh.segments)
+                if (s.edge == id) all.insert(all.end(), {mesh.points[s.a], mesh.points[s.b]});
+            points[edges(id).TShape().get()].push_back(all);
+        }
+    }
+    EXPECT_EQ(faces, 6);
+    EXPECT_EQ(points.size(), 12u);
+    for (const auto& [edge, sides] : points) {
+        ASSERT_EQ(sides.size(), 2u);
+        ASSERT_EQ(sides[0].size(), sides[1].size());
+        for (std::size_t k = 0; k < sides[0].size(); ++k) {
+            const Point3 p = sides[0][k], q = sides[1][k];
+            EXPECT_TRUE(p.x == q.x && p.y == q.y && p.z == q.z);
+        }
+    }
+}
+
+TEST(Face, NormalFollowsTheOrientation)
+{
+    const TopoDS_Face face =
+        faceOf(rectangleWire(0, 0, 2, 1), {wireOf({circleEdge(0.6, 0.5, 0.3)})});
+    ASSERT_EQ(normalOf(face).z, 1);
+    checkFace(face, 0.1, 0, 0.01);
+
+    const TopoDS_Face reversed = TopoDS::Face(face.Reversed());
+    ASSERT_EQ(normalOf(reversed).z, -1);
+    checkFace(reversed, 0.1, 0, 0.01);
+
+    // INTERNAL faces of a solid count as FORWARD.
+    const TriMesh internal = triangulate(TopoDS::Face(face.Oriented(TopAbs_INTERNAL)), 0.1);
+    EXPECT_EQ(internal.triangles, triangulate(face, 0.1).triangles);
+}
+
+TEST(Face, Placement)
+{
+    const TopoDS_Face face =
+        faceOf(rectangleWire(0, 0, 2, 1), {wireOf({circleEdge(0.6, 0.5, 0.3)})});
+    gp_Trsf turn, shift, mirror;
+    turn.SetRotation(gp_Ax1(gp_Pnt(1, 2, 3), gp_Dir(1, -2, 0.5)), 1.234);
+    shift.SetTranslation(gp_Vec(100, -200, 300));
+    mirror.SetMirror(gp_Ax2(gp_Pnt(1, 1, 1), gp_Dir(3, 1, 2)));
+
+    // As a location that the face shares its geometry with...
+    checkFace(TopoDS::Face(face.Moved(TopLoc_Location(shift * turn))), 0.1, 0, 0.01);
+    checkFace(TopoDS::Face(face.Moved(TopLoc_Location(shift * turn)).Reversed()), 0.1, 0, 0.01);
+    // ... and as new geometry.
+    checkFace(TopoDS::Face(BRepBuilderAPI_Transform(face, mirror, true).Shape()), 0.1, 0, 0.01);
+}
+
+TEST(Face, PlaneAsASplineSurface)
+{
+    const TopoDS_Face face =
+        faceOf(rectangleWire(0, 0, 2, 1), {wireOf({circleEdge(0.6, 0.5, 0.3)})});
+    const TopoDS_Face spline = TopoDS::Face(BRepBuilderAPI_NurbsConvert(face).Shape());
+    ASSERT_EQ(BRepAdaptor_Surface(spline).GetType(), GeomAbs_BSplineSurface);
+    checkFace(spline, 0.1, 0, 0.01);
+    checkFace(TopoDS::Face(spline.Reversed()), 0.1, 0, 0.01);
+}
+
+TEST(Face, LensThatLooksLikeALine)
+{
+    // With one segment per arc nothing is left between them.
+    const TopoDS_Face face = faceOf(
+        wireOf({arc({0, 0, 0}, {1, -0.1, 0}, {2, 0, 0}), arc({2, 0, 0}, {1, 0.1, 0}, {0, 0, 0})}));
+    for (const Segment& s : sampleFace(face, 5).segments) EXPECT_EQ(s.a + s.b, 1);
+    const TriMesh mesh = checkFace(face, 5, 1, 0.1);
+    EXPECT_EQ(mesh.segments.size(), 4u);
+}
+
+TEST(Face, HoleBetweenAnArcAndItsChord)
+{
+    const TopoDS_Face face =
+        faceOf(wireOf({line({-1, 0, 0}, {1, 0, 0}), arc({1, 0, 0}, {0, 1, 0}, {-1, 0, 0})}),
+               {wireOf({circleEdge(0, 0.8, 0.1)})});
+    checkFace(face, 4, 0, 0.6);
+    checkFace(face, 0.1, 0, 0.02);
+}
+
+TEST(Face, SamplesThatTurnTheWrongWay)
+{
+    // Three points on this crescent run clockwise, although the edge runs counter-clockwise.
+    std::vector<gp_Pnt> points;
+    for (int k = 0; k <= 8; ++k)
+        points.emplace_back(-std::sin(PI * k / 8), std::cos(PI * k / 8), 0);
+    for (int k = 7; k >= 1; --k)
+        points.emplace_back(-0.9 * std::sin(PI * k / 8), std::cos(PI * k / 8), 0);
+    const TopoDS_Face face = faceOf(wireOf({splineEdge(points)}));
+    ASSERT_EQ(sampleFace(face, 100).segments.size(), 3u);
+    checkFace(face, 100, 1, 0.2);
+    checkFace(face, 0.02, 1, 0.001);
+}
+
+TEST(Face, SlitToAHole)
+{
+    // One wire: around the square, along the slit, around the hole and back.
+    const TopoDS_Edge slit = line({0, 0, 0}, {0.35, 0.5, 0});
+    const TopoDS_Vertex corner = TopExp::FirstVertex(slit), tip = TopExp::LastVertex(slit);
+    const TopoDS_Vertex b = BRepBuilderAPI_MakeVertex(gp_Pnt(1, 0, 0)),
+                        c = BRepBuilderAPI_MakeVertex(gp_Pnt(1, 1, 0)),
+                        d = BRepBuilderAPI_MakeVertex(gp_Pnt(0, 1, 0));
+    const gp_Circ circle(gp_Ax2(gp_Pnt(0.5, 0.5, 0), gp_Dir(0, 0, 1), gp_Dir(-1, 0, 0)), 0.15);
+    TopoDS_Wire wire;
+    BRep_Builder builder;
+    builder.MakeWire(wire);
+    builder.Add(wire, BRepBuilderAPI_MakeEdge(corner, b).Edge());
+    builder.Add(wire, BRepBuilderAPI_MakeEdge(b, c).Edge());
+    builder.Add(wire, BRepBuilderAPI_MakeEdge(c, d).Edge());
+    builder.Add(wire, BRepBuilderAPI_MakeEdge(d, corner).Edge());
+    builder.Add(wire, slit);
+    builder.Add(wire, BRepBuilderAPI_MakeEdge(circle, tip, tip).Edge().Reversed());
+    builder.Add(wire, slit.Reversed());
+
+    const TopoDS_Face face = rawFace({wire});
+    const TriMesh mesh = checkFace(face, 0.05, 0, 0.002);
+    int lines = 0;
+    for (const Segment& s : mesh.segments) lines += s.w == 0;
+    EXPECT_EQ(lines, std::ceil(std::hypot(0.35, 0.5) / 0.05));
+}
+
+TEST(Face, InternalEdgesAndVertices)
+{
+    TopoDS_Face face = faceOf(rectangleWire(0, 0, 1, 1));
+    BRep_Builder builder;
+    TopoDS_Wire wire;
+    builder.MakeWire(wire);
+    builder.Add(wire, arc({0.2, 0.2, 0}, {0.5, 0.4, 0}, {0.8, 0.2, 0}).Oriented(TopAbs_INTERNAL));
+    builder.Add(face, wire);
+    const gp_Pnt single(0.43, 0.77, 0);
+    builder.Add(face, BRepBuilderAPI_MakeVertex(single).Vertex().Oriented(TopAbs_INTERNAL));
+
+    const TriMesh mesh = checkFace(face, 0.1, 1);
+    int lines = 0, found = 0;
+    for (const Segment& s : mesh.segments) lines += s.w == 0;
+    for (const Point3& p : mesh.points) found += length(p, {0.43, 0.77, 0}) == 0;
+    EXPECT_EQ(lines, 8);
+    EXPECT_EQ(found, 1);
+    EXPECT_GT(measure(mesh).minAngle, 20);
+}
+
+TEST(Face, InternalVerticesOnEdges)
+{
+    // The segments have to go through them. An edge from (0, 0) to (2, 0) and an arc back.
+    TopoDS_Edge straight = line({0, 0, 0}, {2, 0, 0});
+    TopoDS_Edge curved = arc({2, 0, 0}, {1, 1, 0}, {0, 0, 0});
+    BRep_Builder builder;
+    const auto addVertex = [&](TopoDS_Edge& edge, double parameter) {
+        double first, last;
+        const gp_Pnt p =
+            BRep_Tool::Curve(edge, first, last)->Value(first + parameter * (last - first));
+        const TopoDS_Vertex vertex =
+            TopoDS::Vertex(BRepBuilderAPI_MakeVertex(p).Vertex().Oriented(TopAbs_INTERNAL));
+        edge.Free(true);
+        builder.Add(edge, vertex);
+        builder.UpdateVertex(vertex, first + parameter * (last - first), edge, 1e-7);
+        return Point3{p.X(), p.Y(), p.Z()};
+    };
+    const Point3 p = addVertex(straight, 0.123), q = addVertex(curved, 0.777);
+    for (const double h : {10.0, 0.1}) {
+        SCOPED_TRACE(h);
+        const TriMesh mesh =
+            checkFace(rawFace({wireOf({straight, curved})}), h, 1, h > 1 ? 1 : 0.01);
+        int through = 0;
+        for (const Segment& s : mesh.segments)
+            through += length(mesh.points[s.a], p) == 0 || length(mesh.points[s.a], q) == 0;
+        EXPECT_EQ(through, 2);
+    }
+}
+
+TEST(Face, EdgeWithoutA3dCurve)
+{
+    const Handle(Geom_Surface) plane = new Geom_Plane(XY);
+    const Handle(Geom2d_Curve) circle =
+        new Geom2d_Circle(gp_Ax2d(gp_Pnt2d(0, 0), gp_Dir2d(1, 0)), 1);
+    const TopoDS_Edge edge = BRepBuilderAPI_MakeEdge(circle, plane);
+    double first, last;
+    ASSERT_TRUE(BRep_Tool::Curve(edge, first, last).IsNull());
+    checkFace(BRepBuilderAPI_MakeFace(plane, wireOf({edge})), 0.1, 1, 0.01);
+}
+
+TEST(Face, Refinement)
+{
+    const TopoDS_Face face = faceOf(rectangleWire(0, 0, 2, 1));
+    const Mesh1D mesh = sampleFace(face, 0.5, {0, 0, 3, -7}); // of edges 1, 2 and 3
+    int count[5] = {};
+    for (const Segment& s : mesh.segments) ++count[s.edge];
+    EXPECT_EQ(count[1], 4);
+    EXPECT_EQ(count[2], 2 * 8);
+    EXPECT_EQ(count[3], 4);
+    EXPECT_EQ(count[4], 2);
+}
+
+TEST(FaceErrors, WiresAreOpen)
+{
+    const TopoDS_Wire wire = wireOf({line({0, 0, 0}, {1, 0, 0}), line({1, 0, 0}, {1, 1, 0})});
+    EXPECT_EQ(errorOf(rawFace({wire}), 0.1), ErrorCode::OpenBoundary);
+}
+
+TEST(FaceErrors, WiresCross)
+{
+    const TopoDS_Face bowTie = rawFace({polygon({{0, 0, 0}, {1, 1, 0}, {1, 0, 0}, {0, 1.1, 0}})});
+    EXPECT_EQ(errorOf(bowTie, 0.1), ErrorCode::BoundaryConflict);
+    const TopoDS_Face holeOutside =
+        rawFace({rectangleWire(0, 0, 1, 1), rectangleWire(2, 0, 3, 1).Reversed()});
+    EXPECT_EQ(errorOf(holeOutside, 0.1), ErrorCode::BoundaryConflict);
+    Options once;
+    once.maxRetries = 0;
+    const TopoDS_Face lens = faceOf(
+        wireOf({arc({0, 0, 0}, {1, -0.1, 0}, {2, 0, 0}), arc({2, 0, 0}, {1, 0.1, 0}, {0, 0, 0})}));
+    EXPECT_EQ(errorOf(lens, 5, once), ErrorCode::BoundaryConflict);
+}
+
+TEST(FaceErrors, WireRunsClockwise)
+{
+    const TopoDS_Face face = rawFace({rectangleWire(0, 0, 1, 1).Reversed()});
+    EXPECT_EQ(errorOf(face, 0.1), ErrorCode::BoundaryConflict);
+}
+
+TEST(FaceErrors, SurfaceIsCurved)
+{
+    // Half a sphere, whose boundary lies in a plane.
+    const TopoDS_Shell dome = BRepPrimAPI_MakeSphere(1.0, 0.0, PI / 2, 2 * PI).Shell();
+    int curved = 0, flat = 0;
+    for (TopExp_Explorer it(dome, TopAbs_FACE); it.More(); it.Next()) {
+        const TopoDS_Face face = TopoDS::Face(it.Current());
+        if (BRepAdaptor_Surface(face).GetType() == GeomAbs_Sphere) {
+            EXPECT_EQ(errorOf(face, 0.1), ErrorCode::NotPlanar);
+            ++curved;
+        } else if (areaOf(face) > 0) {
+            checkFace(face, 0.1, 1, 0.01);
+            ++flat;
+        }
+    }
+    EXPECT_EQ(curved, 1);
+    EXPECT_EQ(flat, 1);
+}
+
+TEST(FaceErrors, InputIsUseless)
+{
+    const TopoDS_Face face = faceOf(rectangleWire(0, 0, 1, 1));
+    for (const double h : {0.0, -1.0, 1e-9, std::nan("")})
+        EXPECT_EQ(errorOf(face, h), ErrorCode::InvalidInput) << h;
+    EXPECT_EQ(errorOf(TopoDS_Face(), 0.1), ErrorCode::InvalidInput);
+    EXPECT_EQ(errorOf(rawFace({}), 0.1), ErrorCode::InvalidInput);
+    TopoDS_Face noSurface;
+    BRep_Builder().MakeFace(noSurface);
+    EXPECT_EQ(errorOf(noSurface, 0.1), ErrorCode::InvalidInput);
+}
+
+TEST(FaceErrors, EdgeHasNoCurve)
+{
+    BRep_Builder builder;
+    TopoDS_Edge empty;
+    builder.MakeEdge(empty);
+    builder.Add(empty, BRepBuilderAPI_MakeVertex(gp_Pnt(0, 0, 0)).Vertex());
+    builder.Add(empty, BRepBuilderAPI_MakeVertex(gp_Pnt(1, 0, 0)).Vertex().Reversed());
+    TopoDS_Wire wire;
+    builder.MakeWire(wire);
+    builder.Add(wire, empty);
+    try {
+        triangulate(rawFace({wire}), 0.1);
+        FAIL();
+    } catch (const Error& e) {
+        EXPECT_EQ(e.code(), ErrorCode::SamplingFailed);
+        EXPECT_EQ(e.edges(), std::vector<int>{1});
+    }
+}
+
+} // namespace

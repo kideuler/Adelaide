@@ -1,0 +1,109 @@
+// Adelaide: planar triangle meshes by an advancing-front Delaunay method.
+//
+// Start from a 1D mesh with the functions below, or from a CAD face with adelaide/occt.hpp.
+// The method is described in docs/algorithm.md.
+#pragma once
+
+#include <array>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace adelaide {
+
+struct Point3 {
+    double x = 0, y = 0, z = 0;
+};
+
+/// One piece of a 1D mesh. It runs from point a to point b.
+struct Segment {
+    int a = 0, b = 0;
+    /// Free for the caller, for example the id of the curve that the segment was sampled from.
+    int edge = 0;
+    /// 1: the domain is on the left of a -> b. -1: it is on the right.
+    /// 0: it is on both sides; the segment is only a line that the triangles must follow.
+    int w = 1;
+};
+
+/// The boundary of the domain: points in one plane, joined by segments that form closed loops.
+///
+/// Points and segments can be in any order. Seen from the side the normal points to, the outer
+/// loop runs counter-clockwise and holes run clockwise. If your segments have no such direction,
+/// use Interior::EvenOdd. A point without segments becomes a vertex if it is inside the domain.
+struct Mesh1D {
+    std::vector<Point3> points;
+    std::vector<Segment> segments;
+};
+
+struct TriMesh {
+    /// First the points of the 1D mesh in their old order, unchanged, then the new ones.
+    std::vector<Point3> points;
+    /// Counter-clockwise about the normal.
+    std::vector<std::array<int, 3>> triangles;
+    /// The segments of the 1D mesh, renumbered to match `points`. Each is an edge of a triangle.
+    std::vector<Segment> segments;
+    /// For every point its index in the 1D mesh, or -1 if it is new. Points of the 1D mesh that
+    /// no triangle uses (duplicates, points outside) are left out of `points`.
+    std::vector<int> source;
+};
+
+/// How the domain follows from the segments of a 1D mesh.
+enum class Interior {
+    /// From the direction of the segments, see Segment::w. The normal follows from it too.
+    Left,
+    /// Directions are ignored: a region is inside if an odd number of loops encloses it. Without
+    /// Options::normal the normal points up (+z), or for a vertical plane towards +y, or +x if
+    /// the plane is x = const.
+    EvenOdd,
+};
+
+struct Options {
+    /// CAD faces ignore this and the next option: their edges and surface have a direction.
+    Interior interior = Interior::Left;
+    /// The side of the plane that the triangles are to face, if you want to choose or check it.
+    /// With Interior::Left, loops that run the wrong way about this normal are an error.
+    Point3 normal;
+    /// Smoothing passes over the new points. 0 turns smoothing off.
+    int smoothingSweeps = 3;
+    /// How far a point may be from the plane, in units of h.
+    double planeTolerance = 1e-3;
+    /// For CAD faces: how often edges are sampled more finely when their chords cross.
+    int maxRetries = 5;
+};
+
+enum class ErrorCode {
+    InvalidInput,     ///< h is not positive, an index is out of range, a coordinate is not finite.
+    OpenBoundary,     ///< The segments do not form closed loops, or change direction on the way.
+    NotPlanar,        ///< A point is too far from the plane.
+    BoundaryConflict, ///< Segments cross or overlap, or a loop runs the wrong way.
+    SamplingFailed,   ///< Open CASCADE could not sample an edge.
+};
+
+/// Everything the library throws, apart from std::bad_alloc.
+class Error : public std::runtime_error {
+public:
+    Error(ErrorCode code, const std::string& message, std::vector<int> edges = {})
+        : std::runtime_error(message), code_(code), edges_(std::move(edges))
+    {}
+
+    ErrorCode code() const noexcept { return code_; }
+    /// For BoundaryConflict and SamplingFailed: Segment::edge of the segments involved, without
+    /// repetition.
+    const std::vector<int>& edges() const noexcept { return edges_; }
+
+private:
+    ErrorCode code_;
+    std::vector<int> edges_;
+};
+
+/// Fills a 1D mesh with triangles whose edges are about h long.
+///
+/// The segments are kept as they are. For good triangles they should be at most h long and not
+/// much shorter; see splitLongSegments for a boundary that is still too coarse.
+TriMesh triangulate(const Mesh1D& boundary, double h, const Options& options = {});
+
+/// Cuts every segment that is longer than h into equal pieces of at most h. The old points keep
+/// their indices.
+Mesh1D splitLongSegments(const Mesh1D& boundary, double h);
+
+} // namespace adelaide

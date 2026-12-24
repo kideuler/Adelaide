@@ -1,0 +1,14 @@
+@PACKAGE_INIT@
+
+set(ADELAIDE_WITH_OCCT @ADELAIDE_WITH_OCCT@)
+if(ADELAIDE_WITH_OCCT)
+    include(CMakeFindDependencyMacro)
+    find_dependency(OpenCASCADE)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/AdelaideTargets.cmake")
+
+if(ADELAIDE_WITH_OCCT)
+    # The targets of Open CASCADE 7 do not know their headers.
+    target_include_directories(Adelaide::adelaide SYSTEM INTERFACE ${OpenCASCADE_INCLUDE_DIR})
+endif()
