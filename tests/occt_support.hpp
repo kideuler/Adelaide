@@ -61,6 +61,23 @@ inline TopoDS_Edge splineEdge(const std::vector<gp_Pnt>& points)
     return BRepBuilderAPI_MakeEdge(curve);
 }
 
+/// Straight lines from point to point, but one edge: a spline of degree 1.
+inline TopoDS_Edge polylineEdge(const std::vector<gp_Pnt>& points)
+{
+    const int n = int(points.size());
+    NCollection_Array1<gp_Pnt> poles(1, n);
+    NCollection_Array1<double> knots(1, n);
+    NCollection_Array1<int> multiplicities(1, n);
+    multiplicities.Init(1);
+    multiplicities(1) = multiplicities(n) = 2;
+    for (int k = 1; k <= n; ++k) {
+        poles(k) = points[k - 1];
+        knots(k) = k;
+    }
+    const Handle(Geom_Curve) curve = new Geom_BSplineCurve(poles, knots, multiplicities, 1);
+    return BRepBuilderAPI_MakeEdge(curve);
+}
+
 inline TopoDS_Wire wireOf(const std::vector<TopoDS_Edge>& edges)
 {
     BRepBuilderAPI_MakeWire wire;

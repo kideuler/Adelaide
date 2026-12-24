@@ -309,6 +309,33 @@ TEST(Faces, VertexNearAnInterface)
     }
 }
 
+TEST(Faces, ZigzagInterface)
+{
+    // One edge with corners. The mesh must follow it exactly. (Open CASCADE itself is not exact
+    // for the area of these faces.)
+    const std::vector<gp_Pnt> corners{{0, 0.5, 0},    {0.45, 0.85, 0}, {0.8, 0.3, 0},
+                                      {1.3, 0.75, 0}, {1.45, 0.25, 0}, {2, 0.55, 0}};
+    const TopoDS_Edge zigzag = polylineEdge(corners);
+    const TopoDS_Face below =
+        faceOf(wireOf({line({0, 0, 0}, {2, 0, 0}), line({2, 0, 0}, corners.back()), zigzag,
+                       line(corners.front(), {0, 0, 0})}));
+    const Faces faces = flatten({{rectangleFace(0, 0, 2, 1), 2}, {below, 1}});
+    ASSERT_EQ(faces.size(), 2u);
+    for (const double h : {3.0, 0.21, 0.05}) {
+        SCOPED_TRACE(h);
+        const TriMesh mesh = checkFaces(faces, h, 1, 0.2);
+        EXPECT_NEAR(areas(mesh).at(1), 1.0625, 1e-9);
+        EXPECT_NEAR(areas(mesh).at(2), 0.9375, 1e-9);
+        for (const gp_Pnt& c : corners) {
+            const auto isThere = [&](const Segment& s) {
+                return s.w == 0 && (length(mesh.points[s.a], {c.X(), c.Y(), 0}) < 1e-12 ||
+                                    length(mesh.points[s.b], {c.X(), c.Y(), 0}) < 1e-12);
+            };
+            EXPECT_TRUE(std::any_of(mesh.segments.begin(), mesh.segments.end(), isThere));
+        }
+    }
+}
+
 TEST(Faces, LinesInsideAFace)
 {
     // INTERNAL edges stay in the mesh, with the same material on both sides.

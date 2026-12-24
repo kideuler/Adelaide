@@ -85,6 +85,7 @@ collect(faces, h):
         REVERSED:  right[e] = f                     // the same
         INTERNAL:  left[e] = right[e] = f           // unless e is on the boundary of a face
     w[e] = 1 if only left[e] is a face, −1 if only right[e] is one, 0 if both are
+    add the corners inside each edge to verts and to the vertices of that edge
     connect()
 
 connect():                                          // "close": closer than touching, in the plane
@@ -104,6 +105,7 @@ sample(D, h, halvings):
 
 - **Use `ceil`, not `round`.** The guarantees in §7.4 need every segment to be at most `h` long.
 - **Closed edges** get at least three segments of similar length, so that they enclose something.
+- **Corners inside an edge**, such as those of a polyline, are not cut off. A corner is where a curve turns by more than 20° at once and where the way over it is a detour of more than 0.003 `h`. So neither a polygon with many sides that stands for a circle nor a curve that trembles gets more points than `h` asks for.
 - **Arc length** comes from a table of points on the curve, dense enough that no chord is longer than 1.002 `h`. `GCPnts_UniformAbscissa` gives the same points but can take a second for one long spline.
 - **Edge order is irrelevant.** The result is an unordered set of segments, so `BRepTools_WireExplorer` is not needed.
 - **Versions.** The code compiles unchanged on OCCT 7.6.3 and 8.0.2. Each header has the name of its class.
@@ -111,7 +113,7 @@ sample(D, h, halvings):
 - **An edge between two faces is sampled once.** The triangles on both sides use the same segments, so the mesh conforms to the interface.
 - **`left` and `right` are the numbers of the faces.** They take the place of `matLeft` and `matRight` until the mesh is finished, then the material ids of the faces replace them. So nothing goes unnoticed because two faces are made of the same material.
 
-**Faces that touch must share the edge.** If each has its own, the two edges are sampled one by one, and the mesh can be torn between them: one chord on this side and two on the other leave a thin hole, although nothing crosses. `connect` finds such places. A stretch in which two edges run together ends where one of them ends (unless one of the curves turns away without a vertex, which is rare), and that vertex is then a vertex of both. So the stretch is a part of both edges, between the same two vertices. `BRepAlgoAPI_BuilderAlgo` makes faces share their edges.
+**Faces that touch must share the edge.** If each has its own, the two edges are sampled one by one, and the mesh can be torn between them: one chord on this side and two on the other leave a thin hole, although nothing crosses. `connect` finds such places. A stretch in which two edges run together ends where one of them ends, and that vertex is then a vertex of both. So the stretch is a part of both edges, between the same two vertices. (If a curve turns away where it has no vertex, their chords cross, and that is an error too.) `BRepAlgoAPI_BuilderAlgo` makes faces share their edges.
 
 ### 3.2 Chords that cross
 
@@ -451,6 +453,7 @@ lift(O, U, V):
 | Small hole between a coarse arc and its chord, or under a wave | a point between a chord and its curve (§3.2) |
 | Circles and arcs that touch | the same in a cusp, with a thin domain and with a thin hole |
 | Hole tied to the outline by a slit edge, INTERNAL edges and vertices | segments with `w = 0` |
+| Polylines that are one edge | corners inside an edge (§3.1) |
 | Layers, overlapping disks, coatings of 1/1000 of the radius, a shaft that touches its bearing | interfaces, points where three materials meet (§6) |
 | Regions that differ by rounding errors, or have different points on a common side | `tol` (§5) |
 | Faces that touch without a common edge | Crossing (§3.1) |

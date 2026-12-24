@@ -17,6 +17,8 @@
 #include <gp_Elips.hxx>
 #include <gp_Trsf.hxx>
 
+#include <random>
+
 using namespace adelaide;
 
 namespace {
@@ -472,6 +474,59 @@ TEST(Face, EdgeWithoutA3dCurve)
     double first, last;
     ASSERT_TRUE(BRep_Tool::Curve(edge, first, last).IsNull());
     checkFace(BRepBuilderAPI_MakeFace(plane, wireOf({edge})), 0.1, 1, 0.01);
+}
+
+// Open CASCADE itself is not exact for the area of these faces.
+TEST(Face, CornersInsideAnEdge)
+{
+    // An L as one closed edge. No corner may be cut off, however large h is.
+    const std::vector<gp_Pnt> corners{{0, 0, 0}, {2, 0, 0}, {2, 1, 0}, {1, 1, 0},
+                                      {1, 2, 0}, {0, 2, 0}, {0, 0, 0}};
+    const TopoDS_Face face = faceOf(wireOf({polylineEdge(corners)}));
+    for (const double h : {10.0, 0.3, 0.07}) {
+        SCOPED_TRACE(h);
+        const TriMesh mesh = checkFace(face, h, 1, 0.1);
+        EXPECT_NEAR(areas(mesh).at(0), 3, 1e-9);
+        EXPECT_GE(mesh.segments.size(), 6u);
+        EXPECT_LE(mesh.segments.size(), 6 + 8 / h);
+    }
+}
+
+TEST(Face, CornerBesideTheEndOfAnEdge)
+{
+    // Open CASCADE can cut a polyline just beside its corner. That must not give a tiny triangle.
+    const gp_Pnt a(0, 0, 0), b(1, 0, 0), c(1, 1, 0);
+    for (const double distance : {1e-8, 6e-8, 1e-6, 1e-4}) {
+        SCOPED_TRACE(distance);
+        const gp_Pnt beside(1, distance, 0);
+        const TopoDS_Face face =
+            faceOf(wireOf({polylineEdge({a, b, beside}), line(beside, c), line(c, a)}));
+        for (const double h : {0.3, 0.05})
+            EXPECT_GT(measure(checkFace(face, h, 1, 0.1)).minAngle, 20);
+    }
+}
+
+TEST(Face, PolygonsThatStandForSmoothCurves)
+{
+    // They get as many points as h asks for, not one for each side. One polygon has 100 sides,
+    // the other one trembles by a thousandth of h.
+    const double h = 0.2;
+    std::mt19937 random(3);
+    std::uniform_real_distribution<double> error(-1e-3 * h, 1e-3 * h);
+    for (const int n : {100, 10000}) {
+        SCOPED_TRACE(n);
+        std::vector<gp_Pnt> points;
+        for (const Point3& p : circle(0, 0, 1, n)) {
+            const double dx = n > 100 ? error(random) : 0, dy = n > 100 ? error(random) : 0;
+            points.emplace_back(p.x + dx, p.y + dy, 0);
+        }
+        points.push_back(points.front());
+        const TopoDS_Edge edge = polylineEdge(points);
+        const double along = GCPnts_AbscissaPoint::Length(BRepAdaptor_Curve(edge));
+        const TriMesh mesh = checkFace(faceOf(wireOf({edge})), h, 1, 0.5);
+        EXPECT_EQ(mesh.segments.size(), std::ceil(along / h));
+        EXPECT_NEAR(areas(mesh).at(0), PI, 0.03);
+    }
 }
 
 TEST(Face, Refinement)

@@ -38,8 +38,9 @@ TriMesh triangulate(const std::vector<MaterialFace>& faces, double h, const Opti
 /// Turns the edges of a face into a 1D mesh with segments at most h long.
 ///
 /// The points start with the vertices of the face: vertex i of TopExp::MapShapes(face,
-/// TopAbs_VERTEX, map) is point i - 1. The direction in which a face uses an edge does not matter
-/// for the points on it, so faces that share an edge get the same ones.
+/// TopAbs_VERTEX, map) is point i - 1. A corner in the middle of an edge, as in a polyline, gets a
+/// point too. The direction in which a face uses an edge does not matter for the points on it, so
+/// faces that share an edge get the same ones.
 /// halvings[e], if there, tells how often to halve the pieces of edge e.
 Mesh1D sampleFace(const TopoDS_Face& face, double h, const std::vector<int>& halvings = {});
 

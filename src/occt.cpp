@@ -48,25 +48,48 @@ public:
         NCollection_Array1<double> knots(1, curve_.NbIntervals(GeomAbs_CN) + 1);
         curve_.Intervals(knots, GeomAbs_CN);
         gp_Pnt last = curve_.Value(u_[0]);
+        std::vector<std::size_t> joints; // entries of the table where a smooth part starts
         for (int i = 2; i <= knots.Upper(); ++i) {
             const double u = i < knots.Upper() ? knots(i) : curve_.LastParameter();
             if (u <= u_.back()) continue;
+            joints.push_back(u_.size() - 1);
             const gp_Pnt p = curve_.Value(u);
             add(last, u, p, 0);
             last = p;
         }
+        for (const std::size_t k : joints)
+            if (k > 0 && isCorner(k)) corners_.push_back(s_[k]);
     }
 
     bool isStraight() const { return curve_.GetType() == GeomAbs_Line; }
     double length() const { return s_.back(); }
+    /// How far along the curve its corners are. A polyline has some, for example.
+    const std::vector<double>& corners() const { return corners_; }
     double lengthUpTo(double parameter) const { return interpolate(u_, s_, parameter); }
     Point3 at(double length) const
     {
-        const gp_Pnt p = curve_.Value(interpolate(s_, u_, length));
+        const gp_Pnt p = curve_.Value(parameterAt(length));
         return {p.X(), p.Y(), p.Z()};
     }
 
 private:
+    double parameterAt(double length) const { return interpolate(s_, u_, length); }
+
+    /// Whether entry k of the table is a corner. The curve must turn there by more than 20 degrees
+    /// at once, and the way over the corner must be a detour that matters for this h. So a curve
+    /// that only trembles has no corners, and there is none right beside the end of an edge.
+    bool isCorner(std::size_t k) const
+    {
+        const double u = u_[k];
+        const gp_Pnt p = curve_.Value(u);
+        const gp_Vec in(curve_.Value(u - 1e-3 * (u - u_[k - 1])), p),
+            out(p, curve_.Value(u + 1e-3 * (u_[k + 1] - u)));
+        if (std::atan2(in.CrossMagnitude(out), in.Dot(out)) < 0.35) return false;
+        const gp_Pnt a = curve_.Value(parameterAt(s_[k] - 0.1 * h_)),
+                     b = curve_.Value(parameterAt(s_[k] + 0.1 * h_));
+        return a.Distance(p) + p.Distance(b) - a.Distance(b) > 0.003 * h_;
+    }
+
     /// Extends the table to parameter u in steps so small that the curve is almost straight, and
     /// that its speed hardly changes: between two entries the length is wrong by |a - b| / 8.
     void add(const gp_Pnt& first, double u, const gp_Pnt& last, int depth)
@@ -99,16 +122,20 @@ private:
     BRepAdaptor_Curve curve_;
     double h_;
     std::vector<double> u_, s_; // parameters, and the length of the curve up to there
+    std::vector<double> corners_;
 };
 
 /// An edge of the domain, ready to be cut into segments.
 struct Edge {
     EdgeCurve curve;
     Segment segment; ///< what all of them have in common
-    /// How far along the edge the vertices are.
+    /// The points that the segments must go through: how far along the edge they are, and their
+    /// numbers. These are the vertices of the edge and the corners of its curve.
     std::vector<std::pair<double, int>> stops;
 
-    Edge(const TopoDS_Edge& edge, const Segment& like, double h, const ShapeMap& vertices)
+    /// Adds the corners to `points`, which has the `vertices` already.
+    Edge(const TopoDS_Edge& edge, const Segment& like, double h, const ShapeMap& vertices,
+         std::vector<Point3>& points)
         : curve(edge, h), segment(like)
     {
         int first = -1, last = -1;
@@ -123,6 +150,10 @@ struct Edge {
         if (first < 0 || last < 0)
             throw Error(ErrorCode::SamplingFailed,
                         "edge " + std::to_string(segment.edge) + " has no end", {segment.edge});
+        for (const double corner : curve.corners()) {
+            stops.emplace_back(corner, int(points.size()));
+            points.push_back(curve.at(corner));
+        }
         std::sort(stops.begin(), stops.end());
         stops.emplace(stops.begin(), 0, first);
         stops.emplace_back(curve.length(), last);
@@ -205,7 +236,7 @@ Point3 planeNormal(const TopoDS_Face& face, double h, double tolerance)
 /// The edges and vertices of all faces, each of them once.
 struct Domain {
     ShapeMap edges, vertices;   ///< 1-based; they ignore the orientation
-    std::vector<Point3> points; ///< where the vertices are
+    std::vector<Point3> points; ///< the vertices, then the corners in the middle of an edge
     std::deque<Edge> curves;    ///< of the edges that are in use
     Point3 normal; ///< of the first face; if there are several, all are turned that way
     gp_Ax2 plane;  ///< through the first vertex
@@ -270,7 +301,7 @@ Domain collect(const std::vector<TopoDS_Face>& faces, const std::vector<bool>& t
         // Until the end, the "material" next to it is the number of the face.
         const Segment segment{0, 0, id, (left[id] != 0) - (right[id] != 0), left[id], right[id]};
         try {
-            domain.curves.emplace_back(edge, segment, h, domain.vertices);
+            domain.curves.emplace_back(edge, segment, h, domain.vertices, domain.points);
         } catch (const Standard_Failure&) {
             throw Error(ErrorCode::SamplingFailed,
                         "Open CASCADE cannot evaluate edge " + std::to_string(id), {id});
@@ -546,7 +577,7 @@ std::map<int, int> findCoarseEdges(const Mesh1D& mesh, const std::vector<Piece>&
         if (norm(d) == 0) continue; // two vertices in the same place
 
         // Only one curve between two vertices can be a single segment.
-        if (std::max(s.a, s.b) < domain.vertices.Extent()) {
+        if (std::max(s.a, s.b) < int(domain.points.size())) {
             std::pair<Place, Place> ends({a.x, a.y}, {b.x, b.y});
             if (ends.second < ends.first) std::swap(ends.first, ends.second);
             const auto [it, isFirst] = joined.emplace(ends, k);
