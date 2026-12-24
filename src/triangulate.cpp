@@ -1,6 +1,6 @@
 // 1D mesh in, triangles out: projection to the plane and back (docs/algorithm.md, sections 4
 // and 9) around the steps in cdt.hpp, front.hpp and smooth.hpp.
-#include "adelaide/adelaide.hpp"
+#include "triangulate.hpp"
 #include "cdt.hpp"
 #include "front.hpp"
 #include "smooth.hpp"
@@ -9,27 +9,15 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <tuple>
 
 namespace adelaide {
 namespace {
 
-using detail::NONE;
-using detail::Vec2;
+using namespace detail; // vector arithmetic
 
-Point3 operator+(Point3 a, Point3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
-Point3 operator-(Point3 a, Point3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
-Point3 operator*(double s, Point3 a) { return {s * a.x, s * a.y, s * a.z}; }
-double dot(Point3 a, Point3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-double norm(Point3 a) { return std::sqrt(dot(a, a)); }
 Point3 unit(Point3 a) { return {a.x / norm(a), a.y / norm(a), a.z / norm(a)}; } // exact for axes
-Point3 cross(Point3 a, Point3 b)
-{
-    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
-}
-
-/// The predicates are exact for coordinates between 1e-42 and 1e60. This is well within that.
-constexpr double HUGE_LENGTH = 1e30;
 
 bool before(Point3 a, Point3 b) { return std::tie(a.x, a.y, a.z) < std::tie(b.x, b.y, b.z); }
 
@@ -41,10 +29,9 @@ std::string describe(const Mesh1D& mesh, int k)
     return text;
 }
 
-void validate(const Mesh1D& mesh, double h)
+void validate(const Mesh1D& mesh)
 {
     const auto fail = [](const std::string& what) { throw Error(ErrorCode::InvalidInput, what); };
-    if (!(h >= 1 / HUGE_LENGTH && h <= HUGE_LENGTH)) fail("h must be positive and finite");
     if (mesh.segments.empty()) fail("the 1D mesh has no segments");
     const int n = int(mesh.points.size());
     for (int k = 0; k < n; ++k) {
@@ -119,8 +106,9 @@ struct Frame {
     Point3 lift(Vec2 p) const { return o + (p.x * u + p.y * v); }
 };
 
-Frame fitPlane(const Mesh1D& mesh, const std::vector<Segment>& segments, double h,
-               const Options& options)
+/// `h` is the size at each point.
+Frame fitPlane(const Mesh1D& mesh, const std::vector<Segment>& segments,
+               const std::vector<double>& h, const Options& options)
 {
     const std::vector<Point3>& points = mesh.points;
     const auto fail = [](const std::string& what) { throw Error(ErrorCode::WrongLoops, what); };
@@ -151,9 +139,9 @@ Frame fitPlane(const Mesh1D& mesh, const std::vector<Segment>& segments, double 
     if (norm(area) <= 1e-12 * dot(far, far)) fail("the boundary encloses no area");
 
     const Point3 n = unit(area);
-    const double tolerance = options.planeTolerance * std::min(h, norm(far));
     for (std::size_t k = 0; k < points.size(); ++k)
-        if (!(std::abs(dot(points[k] - start - middle, n)) <= tolerance))
+        if (!(std::abs(dot(points[k] - start - middle, n)) <=
+              options.planeTolerance * std::min(h[k], norm(far))))
             throw Error(ErrorCode::NotPlanar, describe(mesh, int(k)) + " is not in the plane");
 
     // Start from the axis that is farthest from the normal.
@@ -165,16 +153,32 @@ Frame fitPlane(const Mesh1D& mesh, const std::vector<Segment>& segments, double 
     return {dot(start + middle, n) * n, u, cross(n, u)};
 }
 
-} // namespace
+/// A domain in its plane. The mesh has the points of the boundary only.
+struct Domain {
+    Frame frame;
+    Cdt mesh;
+};
 
-TriMesh triangulate(const Mesh1D& boundary, double h, const Options& options)
+Domain enclose(const Mesh1D& boundary, const Sizes& sizes, const Options& options)
 {
-    validate(boundary, h);
+    validate(boundary);
+    // A point without segments may be outside, where nobody has to know the size.
+    std::vector<double> h(boundary.points.size(), 0);
+    double least = HUGE_LENGTH, most = 0;
+    for (const Segment& s : boundary.segments)
+        for (const int k : {s.a, s.b}) {
+            if (h[k] == 0) h[k] = sizes(boundary.points[k]);
+            least = std::min(least, h[k]);
+            most = std::max(most, h[k]);
+        }
+    for (double& size : h)
+        if (size == 0) size = most;
+
     // Points that are closer than this to each other differ by rounding errors.
     double tolerance = 0;
     for (const Point3& p : boundary.points)
         tolerance = std::max({tolerance, std::abs(p.x), std::abs(p.y), std::abs(p.z)});
-    tolerance = std::min(1e-12 * tolerance, 1e-3 * h);
+    tolerance = std::min(1e-12 * tolerance, 1e-3 * least);
 
     std::vector<Segment> segments = weld(boundary, tolerance);
     requireClosedLoops(boundary, segments, options.interior);
@@ -183,14 +187,82 @@ TriMesh triangulate(const Mesh1D& boundary, double h, const Options& options)
     std::vector<Vec2> points;
     points.reserve(boundary.points.size());
     for (const Point3& p : boundary.points) points.push_back(frame.project(p));
-    detail::Cdt mesh(std::move(points), std::move(segments), tolerance);
+    Cdt mesh(std::move(points), std::move(segments), tolerance);
     mesh.carve(options.interior);
+    return {frame, std::move(mesh)};
+}
 
-    double area = 0;
-    for (const detail::Triangle& t : mesh.T)
-        area += 0.5 * cross(mesh.P[t.v[1]] - mesh.P[t.v[0]], mesh.P[t.v[2]] - mesh.P[t.v[0]]);
-    // An equilateral triangle has area 0.43.
-    const double expected = double(mesh.T.size()) + 2.4 * area / h / h;
+/// Cuts the segments into pieces that are as long as they are to be.
+Mesh1D split(const Mesh1D& boundary, const Sizes& sizes)
+{
+    Mesh1D out{boundary.points, {}};
+    for (const Segment& s : boundary.segments) {
+        // A line that is used in both directions must get the same points twice.
+        Point3 p = boundary.points[s.a], q = boundary.points[s.b];
+        const bool backward = before(q, p);
+        if (backward) std::swap(p, q);
+
+        const double length = norm(q - p);
+        const std::vector<double> ends =
+            sizes.isUniform()
+                ? divide(0, 1, sizes(p) / length)
+                : divide(0, 1, [&](double t) { return sizes(p + t * (q - p)) / length; });
+        if (ends.empty()) throw Error(ErrorCode::InvalidInput, "h is too small for this boundary");
+        const int n = int(ends.size());
+        Segment piece = s;
+        for (int k = 1; k < n; ++k) {
+            piece.b = int(out.points.size());
+            out.points.push_back(p + ends[(backward ? n - k : k) - 1] * (q - p));
+            out.segments.push_back(piece);
+            piece.a = piece.b;
+        }
+        piece.b = s.b;
+        out.segments.push_back(piece);
+    }
+    return out;
+}
+
+/// h as it can be used in this domain, see Sizes.
+Sizes limitSizes(const Mesh1D& boundary, const SizeField& h, const Options& options)
+{
+    const Sizes wanted(h);
+    if (wanted.isUniform()) return wanted;
+    std::vector<std::array<Point3, 3>> triangles;
+    try {
+        triangles = trianglesIn(boundary, wanted, options);
+    } catch (const Error&) {
+        return wanted; // What is wrong with the boundary shows when it is to be triangulated.
+    }
+    return Sizes(h, triangles);
+}
+
+} // namespace
+
+std::vector<std::array<Point3, 3>> detail::trianglesIn(const Mesh1D& boundary, const Sizes& sizes,
+                                                       const Options& options)
+{
+    const Domain domain = enclose(boundary, sizes, options);
+    std::vector<std::array<Point3, 3>> triangles;
+    for (const Triangle& t : domain.mesh.T)
+        triangles.push_back(
+            {boundary.points[t.v[0]], boundary.points[t.v[1]], boundary.points[t.v[2]]});
+    return triangles;
+}
+
+TriMesh detail::triangulate(const Mesh1D& boundary, const Sizes& sizes, const Options& options)
+{
+    Domain domain = enclose(boundary, sizes, options);
+    const Frame& frame = domain.frame;
+    Cdt& mesh = domain.mesh;
+    const auto sizeAt = [&](Vec2 p) { return sizes(frame.lift(p)); };
+
+    double expected = double(mesh.T.size()) + sizes.expectedTriangles();
+    if (sizes.isUniform()) {
+        double area = 0;
+        for (const Triangle& t : mesh.T)
+            area += 0.5 * cross(mesh.P[t.v[1]] - mesh.P[t.v[0]], mesh.P[t.v[2]] - mesh.P[t.v[0]]);
+        expected += countTriangles(area, sizeAt({}));
+    }
     if (expected > 1e9)
         throw Error(ErrorCode::InvalidInput, "h is too small: the mesh would have about " +
                                                  std::to_string(std::int64_t(expected)) +
@@ -198,9 +270,9 @@ TriMesh triangulate(const Mesh1D& boundary, double h, const Options& options)
     mesh.T.reserve(std::size_t(expected));
     mesh.P.reserve(mesh.P.size() + std::size_t(expected / 2));
 
-    detail::Front(mesh, h).run();
+    Front(mesh, sizeAt).run();
     const int first = int(boundary.points.size());
-    detail::smooth(mesh, first, options.smoothingSweeps);
+    smooth(mesh, first, options.smoothingSweeps);
 
     TriMesh out;
     std::vector<int> index(mesh.P.size(), NONE);
@@ -209,11 +281,12 @@ TriMesh triangulate(const Mesh1D& boundary, double h, const Options& options)
         index[v] = int(out.points.size());
         out.points.push_back(v < first ? boundary.points[v] : frame.lift(mesh.P[v]));
         out.source.push_back(v < first ? v : -1);
+        out.h.push_back(sizes(out.points.back()));
     }
     std::vector<bool> used(mesh.S.size(), false);
     out.triangles.reserve(mesh.T.size());
     out.matID.reserve(mesh.T.size());
-    for (const detail::Triangle& t : mesh.T) {
+    for (const Triangle& t : mesh.T) {
         out.triangles.push_back({index[t.v[0]], index[t.v[1]], index[t.v[2]]});
         out.matID.push_back(t.mat);
         for (const int s : t.s)
@@ -228,30 +301,19 @@ TriMesh triangulate(const Mesh1D& boundary, double h, const Options& options)
     return out;
 }
 
-Mesh1D splitLongSegments(const Mesh1D& boundary, double h)
+TriMesh triangulate(const Mesh1D& boundary, const SizeField& h, const Options& options)
 {
-    validate(boundary, h);
-    Mesh1D out{boundary.points, {}};
-    for (const Segment& s : boundary.segments) {
-        // A line that is used in both directions must get the same points twice.
-        Point3 p = boundary.points[s.a], q = boundary.points[s.b];
-        const bool backward = before(q, p);
-        if (backward) std::swap(p, q);
+    return detail::triangulate(boundary, limitSizes(boundary, h, options), options);
+}
 
-        const double pieces = std::max(1.0, std::ceil(norm(q - p) / h - 1e-6));
-        if (pieces > 1e7) throw Error(ErrorCode::InvalidInput, "h is too small for this boundary");
-        const int n = int(pieces);
-        Segment piece = s;
-        for (int k = 1; k < n; ++k) {
-            piece.b = int(out.points.size());
-            out.points.push_back(p + double(backward ? n - k : k) / n * (q - p));
-            out.segments.push_back(piece);
-            piece.a = piece.b;
-        }
-        piece.b = s.b;
-        out.segments.push_back(piece);
-    }
-    return out;
+Mesh1D splitLongSegments(const Mesh1D& boundary, const SizeField& h)
+{
+    validate(boundary);
+    // How long a segment may be also depends on how small the triangles near it are.
+    Options options;
+    options.interior = Interior::EvenOdd; // so the direction of the segments does not matter
+    options.planeTolerance = std::numeric_limits<double>::infinity();
+    return split(boundary, limitSizes(boundary, h, options));
 }
 
 } // namespace adelaide

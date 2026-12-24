@@ -10,7 +10,9 @@
 #include <GCPnts_AbscissaPoint.hxx>
 #include <Geom2d_Circle.hxx>
 #include <Geom_BezierCurve.hxx>
+#include <Geom_BezierSurface.hxx>
 #include <Geom_Line.hxx>
+#include <NCollection_Array2.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS_Shell.hxx>
@@ -28,7 +30,7 @@ const TopoDS_Wire LENS =
 
 // ---- Checks ----
 
-ErrorCode errorOf(const TopoDS_Face& face, double h, const Options& options = {})
+ErrorCode errorOf(const TopoDS_Face& face, const SizeField& h, const Options& options = {})
 {
     try {
         triangulate(face, h, options);
@@ -42,7 +44,7 @@ ErrorCode errorOf(const TopoDS_Face& face, double h, const Options& options = {}
 
 /// Meshes the face and checks everything that does not depend on its shape. The area may differ
 /// by `areaError` from that of the face, because chords replace its curves.
-TriMesh checkFace(const TopoDS_Face& face, double h, int euler, double areaError = 1e-9)
+TriMesh checkFace(const TopoDS_Face& face, const SizeField& h, int euler, double areaError = 1e-9)
 {
     SCOPED_TRACE("checkFace");
     const TriMesh mesh = triangulate(face, h);
@@ -53,7 +55,7 @@ TriMesh checkFace(const TopoDS_Face& face, double h, int euler, double areaError
         area += 0.5 * s.w *
                 ((a.y * b.z - a.z * b.y) * n.x + (a.z * b.x - a.x * b.z) * n.y +
                  (a.x * b.y - a.y * b.x) * n.z);
-        EXPECT_LE(length(a, b), 1.01 * h);
+        EXPECT_LE(length(a, b), 1.01 * std::max(mesh.h[s.a], mesh.h[s.b]));
     }
     EXPECT_NEAR(area, areaOf(face), areaError);
     checkMesh(mesh, area, euler, n);
@@ -153,14 +155,14 @@ TEST(Face, SamplesAreEvenlySpaced)
     }
 }
 
-TEST(Face, NeighboursGetTheSamePointsOnTheirCommonEdge)
+void checkCommonEdges(const SizeField& h)
 {
     const TopoDS_Shape box = BRepPrimAPI_MakeBox(1.0, 0.7, 0.3).Shape();
     std::map<const void*, std::vector<std::vector<Point3>>> points; // per edge, once per face
     int faces = 0;
     for (TopExp_Explorer it(box, TopAbs_FACE); it.More(); it.Next(), ++faces) {
         const TopoDS_Face face = TopoDS::Face(it.Current());
-        const TriMesh mesh = checkFace(face, 0.11, 1);
+        const TriMesh mesh = checkFace(face, h, 1);
         ShapeMap edges;
         TopExp::MapShapes(face, TopAbs_EDGE, edges);
         for (int id = 1; id <= edges.Extent(); ++id) {
@@ -178,6 +180,89 @@ TEST(Face, NeighboursGetTheSamePointsOnTheirCommonEdge)
         for (std::size_t k = 0; k < sides[0].size(); ++k) {
             const Point3 p = sides[0][k], q = sides[1][k];
             EXPECT_TRUE(p.x == q.x && p.y == q.y && p.z == q.z);
+        }
+    }
+}
+
+TEST(Face, NeighboursGetTheSamePointsOnTheirCommonEdge)
+{
+    checkCommonEdges(0.11);
+    checkCommonEdges([](Point3 p) { return 0.05 + 0.1 * (p.x + p.y - p.z); });
+}
+
+TEST(Face, EdgesFollowAFunction)
+{
+    // Straight, round and closed edges.
+    const TopoDS_Face face =
+        faceOf(wireOf({line({0, 0, 0}, {3, 0, 0}), arc({3, 0, 0}, {3.5, 1, 0}, {3, 2, 0}),
+                       line({3, 2, 0}, {0, 2, 0}), line({0, 2, 0}, {0, 0, 0})}),
+               {wireOf({circleEdge(1, 1, 0.4)})});
+    const auto h = [](Point3 p) {
+        return 0.02 + 0.15 * std::abs(std::hypot(p.x - 1, p.y - 1) - 0.4);
+    };
+    const TriMesh mesh = checkFace(face, h, 0, 0.02);
+    checkSizes(mesh, 0.3);
+    for (std::size_t v = 0; v < mesh.points.size(); ++v) EXPECT_EQ(mesh.h[v], h(mesh.points[v]));
+}
+
+TEST(Face, ClosedEdgeFollowsAFunction)
+{
+    const auto h = [](Point3 p) { return 0.17 - 0.15 * p.x; };
+    const Mesh1D mesh = sampleFace(faceOf(wireOf({circleEdge(0, 0, 1)})), h);
+    EXPECT_EQ(mesh.segments.size(), 79u); // the integral of ds / h is 2 pi / 0.08
+    for (const Segment& s : mesh.segments) {
+        const Point3 p = mesh.points[s.a], q = mesh.points[s.b];
+        EXPECT_NEAR(length(p, q) / h({(p.x + q.x) / 2, 0}), 0.98, 0.03);
+    }
+}
+
+TEST(Face, FunctionThatJumpsOnAnEdge)
+{
+    // The places at which h is asked for on the edge are at most a tenth of its length apart.
+    const TopoDS_Face face = faceOf(wireOf({circleEdge(0, 0, 1)}));
+    for (const double angle : {0.0, 1.0, 2.0, 3.0, 4.0, 5.0}) {
+        SCOPED_TRACE(angle);
+        const auto h = [angle](Point3 p) {
+            return std::hypot(p.x - std::cos(angle), p.y - std::sin(angle)) < 0.35 ? 0.03 : 0.4;
+        };
+        const TriMesh mesh = checkFace(face, h, 1, 0.1);
+        checkSizes(mesh, 0.3);
+        checkSource(sampleFace(face, h), mesh);
+        EXPECT_EQ(*std::min_element(mesh.h.begin(), mesh.h.end()), 0.03);
+    }
+}
+
+TEST(Face, FinePlaceBehindAChord)
+{
+    // Where any length will do, three segments are enough for a circle. They would cut it off.
+    const TopoDS_Face face = faceOf(wireOf({circleEdge(0, 0, 1)}));
+    for (const double angle : {1.0, 3.0, 5.0}) {
+        SCOPED_TRACE(angle);
+        const auto h = [angle](Point3 p) {
+            const double x = 0.75 * std::cos(angle), y = 0.75 * std::sin(angle);
+            return std::hypot(p.x - x, p.y - y) < 0.2 ? 0.03 : HUGE_VAL;
+        };
+        const TriMesh mesh = checkFace(face, h, 1, 0.1);
+        checkGrowth(mesh, 0.3);
+        EXPECT_EQ(*std::min_element(mesh.h.begin(), mesh.h.end()), 0.03);
+    }
+}
+
+TEST(Face, GrowthIsLimitedBesideAThinGap)
+{
+    // The hole nearly touches the outline. Now and then the segments that show what is inside
+    // cross each other there, although those of the mesh do not.
+    for (int k = 18; k < 60; ++k) {
+        SCOPED_TRACE(k);
+        const double x = std::cos(0.1 * k), y = std::sin(0.1 * k);
+        const TopoDS_Face face = faceOf(wireOf({circleEdge(0, 0, 1)}),
+                                        {wireOf({circleEdge(0.5 * x, 0.5 * y, 0.499995)})});
+        const auto h = [&](Point3 p) { return p.x * x + p.y * y < -0.5 ? 0.05 : 3.0; };
+        try {
+            const TriMesh mesh = triangulate(face, h);
+            EXPECT_LT(*std::max_element(mesh.h.begin(), mesh.h.end()), 1);
+        } catch (const Error& e) { // those of the mesh do so for some other k
+            EXPECT_EQ(e.code(), ErrorCode::Crossing);
         }
     }
 }
@@ -278,7 +363,9 @@ TEST(Face, HoleUnderAWave)
     for (const double y : {0.1, 0.4})
         for (const double h : {9.0, 4.0, 1.0, 0.2}) {
             SCOPED_TRACE(testing::Message() << "y " << y << ", h " << h);
-            checkFace(faceOf(outline, {wireOf({circleEdge(0.9, y, 0.2)})}), h, 0, 0.4);
+            const TopoDS_Face face = faceOf(outline, {wireOf({circleEdge(0.9, y, 0.2)})});
+            checkFace(face, h, 0, 0.4);
+            checkFace(face, [h](Point3 p) { return h * (1 + 0.1 * p.x); }, 0, 0.4);
         }
 }
 
@@ -465,6 +552,22 @@ TEST(Face, EdgesShorterThanTheTolerance)
     EXPECT_GT(measure(checkFace(rawFace({wire}), 0.1, 1, 1e-7)).minAngle, 20);
 }
 
+TEST(Face, TinyModel)
+{
+    // What is closer than 1e-7 is usually the same place, but not if h is that small. A vertex
+    // beside an edge:
+    TopoDS_Face face = faceOf(rectangleWire(0, 0, 1e-5, 1e-5));
+    BRep_Builder().Add(
+        face, BRepBuilderAPI_MakeVertex(gp_Pnt(4e-6, 8e-8, 0)).Vertex().Oriented(TopAbs_INTERNAL));
+    const TriMesh mesh = triangulate(face, 1e-6);
+    checkMesh(mesh, 1e-10, 1);
+    EXPECT_EQ(segmentsOn(mesh, 1), 10);
+    int found = 0;
+    for (const Point3& p : mesh.points) found += length(p, {4e-6, 8e-8, 0}) == 0;
+    EXPECT_EQ(found, 1);
+    for (const Segment& s : mesh.segments) EXPECT_NE(mesh.points[s.a].y, 8e-8);
+}
+
 TEST(Face, EdgeWithoutA3dCurve)
 {
     const Handle(Geom_Surface) plane = new Geom_Plane(XY);
@@ -490,6 +593,10 @@ TEST(Face, CornersInsideAnEdge)
         EXPECT_GE(mesh.segments.size(), 6u);
         EXPECT_LE(mesh.segments.size(), 6 + 8 / h);
     }
+    const TriMesh mesh =
+        checkFace(face, [](Point3 p) { return 0.02 + 0.2 * std::hypot(p.x - 1, p.y - 1); }, 1, 0.1);
+    EXPECT_NEAR(areas(mesh).at(0), 3, 1e-9);
+    checkSizes(mesh, 0.3);
 }
 
 TEST(Face, CornerBesideTheEndOfAnEdge)
@@ -585,6 +692,21 @@ TEST(FaceErrors, SurfaceIsCurved)
     EXPECT_EQ(flat, 1);
 }
 
+TEST(FaceErrors, SurfaceIsCurvedWhereEdgesAreSmall)
+{
+    // A square that is 2e-5 high in the middle. That is nothing for long edges.
+    NCollection_Array2<gp_Pnt> poles(1, 3, 1, 3);
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            poles(i + 1, j + 1) = gp_Pnt(0.5 * i, 0.5 * j, i == 1 && j == 1 ? 8e-5 : 0);
+    const TopoDS_Face face =
+        BRepBuilderAPI_MakeFace(Handle(Geom_Surface)(new Geom_BezierSurface(poles)), 1e-7);
+    checkFace(face, 0.1, 1, 1e-6);
+    for (const Point3 corner : {Point3{0, 0}, Point3{1, 0}, Point3{1, 1}, Point3{0, 1}})
+        EXPECT_EQ(errorOf(face, [=](Point3 p) { return 0.01 + 0.2 * length(p, corner); }),
+                  ErrorCode::NotPlanar);
+}
+
 TEST(FaceErrors, InputIsUseless)
 {
     const TopoDS_Edge spline =
@@ -598,6 +720,18 @@ TEST(FaceErrors, InputIsUseless)
     TopoDS_Face noSurface;
     BRep_Builder().MakeFace(noSurface);
     EXPECT_EQ(errorOf(noSurface, 0.1), ErrorCode::InvalidInput);
+}
+
+TEST(FaceErrors, FunctionIsNotASize)
+{
+    const TopoDS_Face face = faceOf(wireOf({circleEdge(0, 0, 1)}));
+    const auto wrongInside = [](Point3 p) { return std::hypot(p.x, p.y) < 0.4 ? -1 : 0.1; };
+    EXPECT_EQ(errorOf(face, wrongInside), ErrorCode::InvalidInput);
+    EXPECT_EQ(errorOf(face, [](Point3) { return std::nan(""); }), ErrorCode::InvalidInput);
+    EXPECT_EQ(errorOf(face, [](Point3) { return 7e-5; }), ErrorCode::InvalidInput); // 10^9
+    const auto broken = [](Point3) -> double { throw std::out_of_range("no data here"); };
+    EXPECT_THROW(triangulate(face, broken), std::out_of_range);
+    EXPECT_THROW(sampleFace(face, broken), std::out_of_range);
 }
 
 TEST(FaceErrors, EdgeHasNoCurve)

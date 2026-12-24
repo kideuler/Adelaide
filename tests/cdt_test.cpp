@@ -248,6 +248,32 @@ TEST(Cdt, InsertRefusesAPointBehindASegment)
     EXPECT_DOUBLE_EQ(area(mesh), 7);
 }
 
+TEST(Cdt, LocateStopsAtSegments)
+{
+    // Two rooms with a wall between them.
+    std::vector<Vec2> points{{0, 0}, {4, 0}, {10, 0}, {10, 10}, {6, 10}, {0, 10}};
+    std::mt19937 random(8);
+    std::uniform_real_distribution<double> u(0.1, 9.9);
+    for (int k = 0; k < 100; ++k) points.push_back({u(random), u(random)});
+    std::vector<Segment> segments = ring(6);
+    segments.push_back({1, 4, 0, 0});
+    Cdt mesh(points, segments);
+    mesh.carve(Interior::Left);
+    const auto isLeft = [&](Vec2 p) { return orient({4, 0}, {6, 10}, p) > 0; };
+    for (int t = 0; t < int(mesh.T.size()); ++t) {
+        const auto [a, b, c] = mesh.T[t].v;
+        const bool from = isLeft(1.0 / 3 * (mesh.P[a] + mesh.P[b] + mesh.P[c]));
+        const Vec2 x{u(random), u(random)};
+        const int found = mesh.locate(x, t);
+        ASSERT_EQ(found != NONE, from == isLeft(x));
+        if (found == NONE) continue;
+        for (int i = 0; i < 3; ++i) {
+            const auto& v = mesh.T[found].v;
+            ASSERT_GE(orient(mesh.P[v[next(i)]], mesh.P[v[prev(i)]], x), 0);
+        }
+    }
+}
+
 TEST(Cdt, RestoreDelaunayRepairsMovedVertices)
 {
     std::vector<Vec2> points{{0, 0}, {10, 0}, {10, 10}, {0, 10}};

@@ -52,6 +52,9 @@ public:
     /// Flips edges until the triangulation is Delaunay again after vertices have moved.
     void restoreDelaunay();
 
+    /// The triangle that x is in, or NONE if a segment is on the way there from triangle t.
+    int locate(Vec2 x, int t) const;
+
     /// The edge between a and b, in either direction.
     Side findEdge(int a, int b) const;
 
@@ -71,7 +74,6 @@ private:
     };
 
     int insert(Vec2 x, int seed, int id);
-    int locate(Vec2 x, int t) const;
     void recover(int s);
     void setSegment(Side e, int s);
     void mergeSegments(int old, int s);

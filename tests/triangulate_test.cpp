@@ -401,6 +401,16 @@ TEST(TriangulateErrors, InvalidInput)
     bad = good;
     bad.segments[0].w = 2;
     EXPECT_EQ(errorOf(bad, 0.5), ErrorCode::InvalidInput);
+
+    const auto smaller = [](Point3 p) { return 0.1 + 0.1 * p.x; };
+    for (const SizeField& h : {SizeField(0.1), SizeField(smaller)}) {
+        bad = good;
+        bad.segments[2].b = 1000000;
+        EXPECT_THROW(splitLongSegments(bad, h), Error);
+        bad = good;
+        bad.points[1].y = nan;
+        EXPECT_THROW(splitLongSegments(bad, h), Error);
+    }
 }
 
 TEST(TriangulateErrors, OpenBoundary)

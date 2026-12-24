@@ -5,8 +5,11 @@
 #pragma once
 
 #include <array>
+#include <functional>
+#include <memory>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -61,6 +64,65 @@ struct TriMesh {
     /// For every point its index in the 1D mesh, or -1 if it is new. Points of the 1D mesh that
     /// no triangle uses (duplicates, points outside) are left out of `points`.
     std::vector<int> source;
+    /// The edge length that was wanted at every point: h, lowered where it grows too fast. To
+    /// refine the mesh, make this smaller where you need it and see `interpolate`.
+    std::vector<double> h;
+};
+
+namespace detail {
+class MeshFunction;
+class Sizes;
+} // namespace detail
+
+/// A function of the position, made by `interpolate`.
+class Interpolation {
+public:
+    double operator()(Point3 p) const;
+
+private:
+    friend class SizeField;
+    friend Interpolation interpolate(const TriMesh& mesh, const std::vector<double>& values);
+    Interpolation() = default;
+    std::shared_ptr<const detail::MeshFunction> mesh_;
+};
+
+/// The function that has these values at the points of the mesh and is linear in its triangles.
+/// Outside the mesh it has the value at the nearest place in the mesh. Use it as the h of the next
+/// mesh, or to carry results over to that mesh. It does not refer to `mesh` later on.
+Interpolation interpolate(const TriMesh& mesh, const std::vector<double>& values);
+
+/// The wanted length of the edges, h: a number, or a function of the position.
+/// Both turn into a SizeField by themselves:
+///
+///     triangulate(boundary, 0.1);
+///     triangulate(boundary, [](Point3 p) { return 0.01 + 0.2 * p.x; });
+///     triangulate(boundary, interpolate(mesh, sizes)); // sizes at the points of another mesh
+///
+/// The function must be positive in the domain, and may be infinite where any length will do. It is
+/// called some 10 times per triangle, and never for a place outside the domain. The places that it
+/// is asked for are up to h apart, but no more than a tenth of the domain. So a spot in which h is
+/// much smaller than around it can be missed if it is tiny: let h grow with the distance from there
+/// instead of jumping.
+class SizeField {
+public:
+    SizeField(double h) : number_(h) {}
+    SizeField(Interpolation h) : function_(h), mesh_(std::move(h.mesh_)) {}
+    template <class Function,
+              class = std::enable_if_t<!std::is_same_v<Function, SizeField> &&
+                                       std::is_invocable_r_v<double, Function&, Point3>>>
+    SizeField(Function h) : function_(std::move(h))
+    {}
+
+    /// How much longer than its neighbours an edge may be, about. Where the function grows faster,
+    /// the edges are shorter than it says. This keeps the triangles in good shape. Infinity turns
+    /// it off.
+    double maxGrowth = 1.3;
+
+private:
+    friend class detail::Sizes;
+    std::function<double(Point3)> function_; // empty if h is a number
+    std::shared_ptr<const detail::MeshFunction> mesh_;
+    double number_ = 0;
 };
 
 /// How the domain follows from the segments of a 1D mesh.
@@ -89,7 +151,7 @@ struct Options {
 };
 
 enum class ErrorCode {
-    InvalidInput,   ///< h is not positive or far too small, or an index or a coordinate is wrong.
+    InvalidInput,   ///< h is not positive or far too small, or an index or another number is wrong.
     OpenBoundary,   ///< The segments do not form closed loops, or change direction on the way.
     NotPlanar,      ///< A point is too far from the plane.
     Crossing,       ///< Segments cross or overlap, or CAD faces touch without a common edge.
@@ -98,7 +160,7 @@ enum class ErrorCode {
     WrongMaterials, ///< No segments separate two materials, or one is given for the outside.
 };
 
-/// Everything the library throws, apart from std::bad_alloc.
+/// Everything the library throws, apart from std::bad_alloc and what your own h throws.
 class Error : public std::runtime_error {
 public:
     Error(ErrorCode code, const std::string& message, std::vector<int> edges = {})
@@ -119,10 +181,10 @@ private:
 ///
 /// The segments are kept as they are. For good triangles they should be at most h long and not
 /// much shorter; see splitLongSegments for a boundary that is still too coarse.
-TriMesh triangulate(const Mesh1D& boundary, double h, const Options& options = {});
+TriMesh triangulate(const Mesh1D& boundary, const SizeField& h, const Options& options = {});
 
-/// Cuts every segment that is longer than h into equal pieces of at most h. The old points keep
-/// their indices.
-Mesh1D splitLongSegments(const Mesh1D& boundary, double h);
+/// Cuts every segment that is longer than h into pieces of at most h. The old points keep their
+/// indices.
+Mesh1D splitLongSegments(const Mesh1D& boundary, const SizeField& h);
 
 } // namespace adelaide

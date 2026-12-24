@@ -222,6 +222,41 @@ inline void checkConformity(const Mesh1D& boundary, const TriMesh& mesh)
     }
 }
 
+/// mesh.h must not grow with more than this slope.
+inline void checkGrowth(const TriMesh& mesh, double slope)
+{
+    SCOPED_TRACE("checkGrowth");
+    ASSERT_EQ(mesh.h.size(), mesh.points.size());
+    for (const auto& t : mesh.triangles)
+        for (int i = 0; i < 3; ++i) {
+            const int a = t[i], b = t[(i + 1) % 3];
+            const double edge = length(mesh.points[a], mesh.points[b]);
+            const double least = std::min(mesh.h[a], mesh.h[b]);
+            // The nearest place that was looked at may be one step farther away.
+            EXPECT_LE(std::max(mesh.h[a], mesh.h[b]), 1.1 * least + slope * (edge + least));
+        }
+}
+
+/// The edges must be about as long as mesh.h, and that must not grow with more than this slope.
+inline void checkSizes(const TriMesh& mesh, double slope)
+{
+    checkGrowth(mesh, slope);
+    SCOPED_TRACE("checkSizes");
+    double sum = 0;
+    for (const auto& t : mesh.triangles)
+        for (int i = 0; i < 3; ++i) {
+            const int a = t[i], b = t[(i + 1) % 3];
+            const double edge = length(mesh.points[a], mesh.points[b]);
+            const double least = std::min(mesh.h[a], mesh.h[b]);
+            const double most = std::max(mesh.h[a], mesh.h[b]);
+            EXPECT_GT(edge, 0.4 * most);
+            EXPECT_LT(edge, 1.7 * least + 0.5 * slope * edge);
+            sum += edge / (0.5 * (least + most));
+        }
+    EXPECT_NEAR(sum / (3 * double(mesh.triangles.size())), 0.96, 0.05);
+    EXPECT_GT(measure(mesh).minAngle, 25);
+}
+
 // ---- Checks on the triangulation behind it ----
 
 namespace detail {

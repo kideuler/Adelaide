@@ -105,6 +105,27 @@ TEST(Front, AngleBoundHoldsBeforeSmoothing)
     }
 }
 
+TEST(Front, SizeDependsOnThePosition)
+{
+    // The boundary is fine enough everywhere.
+    const auto h = [](Vec2 p) { return 1 + 0.2 * p.x; };
+    Cdt mesh = start(plateWithHoles());
+    Front front(mesh, h);
+    front.run();
+    EXPECT_EQ(defects(mesh), "");
+    Cdt uniform = start(plateWithHoles());
+    Front(uniform, 1).run();
+    EXPECT_LT(mesh.T.size(), uniform.T.size() / 2);
+    for (int t = 0; t < int(mesh.T.size()); ++t) {
+        ASSERT_EQ(front.state(t), State::Done);
+        const auto [v, w, z] = mesh.T[t].v;
+        const Vec2 a = mesh.P[v], b = mesh.P[w], c = mesh.P[z];
+        const double lengths = std::sqrt(dot(b - a, b - a) * dot(c - b, c - b) * dot(a - c, a - c));
+        const double radius = lengths / (2 * cross(b - a, c - a));
+        ASSERT_LE(radius, R_LIM * (h(a) + h(b) + h(c)) / 3 * (1 + 1e-8));
+    }
+}
+
 TEST(Front, NarrowStripIsFrozen)
 {
     // Height 0.1, with the points of the upper side shifted by half a segment: every triangle is

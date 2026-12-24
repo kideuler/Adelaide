@@ -81,7 +81,7 @@ Faces separate(Faces faces)
 
 // ---- Checks ----
 
-Error errorOf(const Faces& faces, double h, const Options& options = {})
+Error errorOf(const Faces& faces, const SizeField& h, const Options& options = {})
 {
     try {
         triangulate(faces, h, options);
@@ -94,7 +94,7 @@ Error errorOf(const Faces& faces, double h, const Options& options = {})
 
 /// Meshes the faces and checks that the mesh follows every edge, with the right material on
 /// either side. Chords replace the curves, so areas may differ by `areaError`.
-TriMesh checkFaces(const Faces& faces, double h, int euler, double areaError = 1e-9)
+TriMesh checkFaces(const Faces& faces, const SizeField& h, int euler, double areaError = 1e-9)
 {
     SCOPED_TRACE("checkFaces");
     const TriMesh mesh = triangulate(faces, h);
@@ -425,18 +425,36 @@ TEST(Faces, ThinnerThanTheTolerance)
     }
 }
 
+double fineAtTheDisk(Point3 p)
+{
+    return 0.01 + 0.2 * std::abs(std::hypot(p.x - 0.7, p.y - 0.5) - 0.3);
+}
+
+TEST(Faces, EdgesFollowAFunction)
+{
+    const Faces faces = flatten({{rectangleFace(0, 0, 2, 1), 3}, {disk(0.7, 0.5, 0.3), 5}});
+    const TriMesh mesh = checkFaces(faces, fineAtTheDisk, 1, 1e-4);
+    checkSizes(mesh, 0.3);
+    EXPECT_LT(mesh.triangles.size(), triangulate(faces, 0.01).triangles.size() / 5);
+}
+
 TEST(Faces, SampleFacesGivesTheSameMesh)
 {
     const Faces faces = flatten({{rectangleFace(0, 0, 2, 1), 3}, {disk(0.7, 0.5, 0.3), 5}});
-    const Mesh1D boundary = sampleFaces(faces, 0.1);
-    for (const Segment& s : boundary.segments) {
-        const std::pair<int, int> sides = std::minmax(s.matLeft, s.matRight);
-        EXPECT_EQ(sides, s.w == 0 ? std::pair(3, 5) : std::pair(0, 3));
+    for (const SizeField& h : {SizeField(0.1), SizeField(fineAtTheDisk)}) {
+        const Mesh1D boundary = sampleFaces(faces, h);
+        for (const Segment& s : boundary.segments) {
+            const std::pair<int, int> sides = std::minmax(s.matLeft, s.matRight);
+            EXPECT_EQ(sides, s.w == 0 ? std::pair(3, 5) : std::pair(0, 3));
+        }
+        const TriMesh mesh = triangulate(boundary, h), direct = triangulate(faces, h);
+        checkConformity(boundary, direct);
+        EXPECT_EQ(mesh.triangles, direct.triangles);
+        EXPECT_EQ(mesh.matID, direct.matID);
     }
-    const TriMesh mesh = triangulate(boundary, 0.1), direct = triangulate(faces, 0.1);
-    checkConformity(boundary, direct);
-    EXPECT_EQ(mesh.triangles, direct.triangles);
-    EXPECT_EQ(mesh.matID, direct.matID);
+    // Here the edges get more points than h asks for, because of what is beside them.
+    const auto jump = [](Point3 p) { return p.x < 0.7 ? 0.02 : 0.2; };
+    checkConformity(sampleFaces(faces, jump), triangulate(faces, jump));
 }
 
 TEST(FacesErrors, EdgesAreNotShared)

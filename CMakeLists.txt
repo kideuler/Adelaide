@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(Adelaide VERSION 0.2.0 LANGUAGES CXX)
+project(Adelaide VERSION 0.3.0 LANGUAGES CXX)
 
 if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
     set(ADELAIDE_TOP_LEVEL ON)
@@ -21,6 +21,7 @@ add_library(adelaide
     src/cdt.cpp
     src/front.cpp
     src/predicates.cpp
+    src/sizes.cpp
     src/smooth.cpp
     src/triangulate.cpp)
 add_library(Adelaide::adelaide ALIAS adelaide)

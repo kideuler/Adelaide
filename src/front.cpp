@@ -7,9 +7,11 @@
 
 namespace adelaide::detail {
 
-Front::Front(Cdt& mesh, double h)
-    : mesh_(mesh), h_(h), state_(mesh.T.size()), radius_(mesh.T.size())
+Front::Front(Cdt& mesh, std::function<double(Vec2)> h)
+    : mesh_(mesh), h_(std::move(h)), state_(mesh.T.size()), radius_(mesh.T.size())
 {
+    for (std::size_t v = 0; v < mesh_.P.size(); ++v)
+        size_.push_back(mesh_.v2t[v] == NONE ? 0 : h_(mesh_.P[v])); // maybe outside
     for (int t = 0; t < int(mesh_.T.size()); ++t) classify(t);
     for (int t = 0; t < int(mesh_.T.size()); ++t) enqueueIfFront(t);
 }
@@ -19,8 +21,10 @@ void Front::classify(int t)
     const Triangle& tri = mesh_.T[t];
     const Vec2 a = mesh_.P[tri.v[0]], b = mesh_.P[tri.v[1]], c = mesh_.P[tri.v[2]];
     const Vec2 ab = b - a, bc = c - b, ca = a - c;
-    radius_[t] = std::sqrt(dot(ab, ab) * dot(bc, bc) * dot(ca, ca)) / (2 * std::abs(cross(ab, bc)));
-    state_[t] = radius_[t] <= R_LIM * (1 + 1e-9) * h_ ? State::Done : State::Open;
+    const double radius =
+        std::sqrt(dot(ab, ab) * dot(bc, bc) * dot(ca, ca)) / (2 * std::abs(cross(ab, bc)));
+    radius_[t] = radius / ((size_[tri.v[0]] + size_[tri.v[1]] + size_[tri.v[2]]) / 3);
+    state_[t] = radius_[t] <= R_LIM * (1 + 1e-9) ? State::Done : State::Open;
 }
 
 bool Front::isFront(int t, int i) const
@@ -50,14 +54,22 @@ void Front::wake(int t)
 bool Front::idealPoint(int t, int i, Vec2& x) const
 {
     const Triangle& tri = mesh_.T[t];
-    const Vec2 a = mesh_.P[tri.v[next(i)]], b = mesh_.P[tri.v[prev(i)]], o = mesh_.P[tri.v[i]];
+    const int start = tri.v[next(i)], end = tri.v[prev(i)];
+    const Vec2 a = mesh_.P[start], b = mesh_.P[end], o = mesh_.P[tri.v[i]];
     const Vec2 ab = b - a;
     const double l = std::sqrt(dot(ab, ab));
     const double q = 0.5 * l * dot(a - o, b - o) / cross(a - o, b - o); // midpoint to circumcentre
     if (!(q > 0)) return false;
-    // Both new sides have length h.
-    const double height = std::sqrt(std::max(h_ * h_ - l * l / 4, h_ * h_ / 2));
-    x = 0.5 * (a + b) + (std::min(height, q) / l) * Vec2{-ab.y, ab.x};
+    const Vec2 middle = 0.5 * (a + b), normal = 1 / l * Vec2{-ab.y, ab.x};
+    const auto height = [&](double h) { // of a triangle on this edge whose other sides are h long
+        return std::min(std::sqrt(std::max(h * h - l * l / 4, h * h / 2)), q);
+    };
+    // The h of those sides is the mean of that on the edge and that at the apex, which is not
+    // known until it is placed.
+    const double onEdge = 0.5 * (size_[start] + size_[end]);
+    const Vec2 guess = middle + height(onEdge) * normal;
+    const double atApex = mesh_.locate(guess, t) == NONE ? onEdge : h_(guess); // maybe outside
+    x = middle + height(0.5 * (onEdge + atApex)) * normal;
     return true;
 }
 
@@ -93,11 +105,13 @@ bool Front::step()
             t = candidate;
     }
 
-    if (advance(t) == NONE) {
+    const int v = advance(t);
+    if (v == NONE) {
         state_[t] = State::Frozen;
         wake(t);
         return true;
     }
+    size_.push_back(h_(mesh_.P[v]));
     state_.resize(mesh_.T.size());
     radius_.resize(mesh_.T.size());
     for (const int u : mesh_.created()) classify(u);

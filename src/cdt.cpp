@@ -184,6 +184,7 @@ int Cdt::locate(Vec2 x, int t) const
     for (int i = 0; i < 3; ++i) {
         const Triangle& tri = T[t];
         if (orient(P[tri.v[next(i)]], P[tri.v[prev(i)]], x) < 0) {
+            if (tri.s[i] != NONE) return NONE;
             t = tri.n[i];
             i = -1;
         }
