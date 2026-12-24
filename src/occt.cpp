@@ -1,4 +1,4 @@
-// CAD face in, triangles out (docs/algorithm.md, sections 1 and 3). The only file that needs
+// CAD faces in, triangles out (docs/algorithm.md, sections 1 and 3). The only file that needs
 // Open CASCADE.
 #include "adelaide/occt.hpp"
 #include "predicates.hpp"
@@ -24,7 +24,10 @@
 
 #include <algorithm>
 #include <cmath>
-#include <set>
+#include <deque>
+#include <functional>
+#include <map>
+#include <numeric>
 
 namespace adelaide {
 namespace {
@@ -33,30 +36,34 @@ using detail::Vec2;
 using ShapeMap = NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>;
 
 constexpr double MAX_PIECES = 1e7; // of one edge
-constexpr int INNER = 6;           // points of the curve that are compared with a chord
 
-/// The length of the curve of an edge as a function of its parameter, and the other way round.
+/// The curve of an edge, measured along its length.
 /// (GCPnts_UniformAbscissa cuts a curve too, but can take a second for one long spline.)
-class ArcLength {
+class EdgeCurve {
 public:
-    ArcLength(const BRepAdaptor_Curve& curve, double h)
-        : curve_(curve), h_(h), u_{curve.FirstParameter()}, s_{0}
+    EdgeCurve(const TopoDS_Edge& edge, double h)
+        : curve_(edge), h_(h), u_{curve_.FirstParameter()}, s_{0}
     {
-        NCollection_Array1<double> knots(1, curve.NbIntervals(GeomAbs_CN) + 1);
-        curve.Intervals(knots, GeomAbs_CN);
-        gp_Pnt last = curve.Value(u_[0]);
+        NCollection_Array1<double> knots(1, curve_.NbIntervals(GeomAbs_CN) + 1);
+        curve_.Intervals(knots, GeomAbs_CN);
+        gp_Pnt last = curve_.Value(u_[0]);
         for (int i = 2; i <= knots.Upper(); ++i) {
-            const double u = i < knots.Upper() ? knots(i) : curve.LastParameter();
+            const double u = i < knots.Upper() ? knots(i) : curve_.LastParameter();
             if (u <= u_.back()) continue;
-            const gp_Pnt p = curve.Value(u);
+            const gp_Pnt p = curve_.Value(u);
             add(last, u, p, 0);
             last = p;
         }
     }
 
-    double total() const { return s_.back(); }
-    double upTo(double parameter) const { return interpolate(u_, s_, parameter); }
-    double parameter(double length) const { return interpolate(s_, u_, length); }
+    bool isStraight() const { return curve_.GetType() == GeomAbs_Line; }
+    double length() const { return s_.back(); }
+    double lengthUpTo(double parameter) const { return interpolate(u_, s_, parameter); }
+    Point3 at(double length) const
+    {
+        const gp_Pnt p = curve_.Value(interpolate(s_, u_, length));
+        return {p.X(), p.Y(), p.Z()};
+    }
 
 private:
     /// Extends the table to parameter u in steps so small that the curve is almost straight, and
@@ -66,8 +73,9 @@ private:
         const double uMiddle = 0.5 * (u_.back() + u);
         const gp_Pnt middle = curve_.Value(uMiddle);
         const double a = first.Distance(middle), b = middle.Distance(last);
+        const bool isUneven = std::abs(a - b) > std::min(0.004 * h_, 0.1 * (a + b));
         const bool coarse = a + b > 1e-4 * h_ && a + b < MAX_PIECES * h_ &&
-                            (std::abs(a - b) > 0.004 * h_ || a + b > 1.0001 * first.Distance(last));
+                            (isUneven || a + b > 1.0001 * first.Distance(last));
         if (depth < 3 || (coarse && depth < 20)) {
             add(first, uMiddle, middle, depth + 1);
             add(middle, u, last, depth + 1);
@@ -87,61 +95,73 @@ private:
         return y[k - 1] + (y[k] - y[k - 1]) * (at - x[k - 1]) / (x[k] - x[k - 1]);
     }
 
-    const BRepAdaptor_Curve& curve_;
+    BRepAdaptor_Curve curve_;
     double h_;
     std::vector<double> u_, s_; // parameters, and the length of the curve up to there
 };
 
-/// Adds the points and segments of an edge to the mesh. If there is a list `inner`, it gets INNER
-/// points of the curve for every segment, evenly spaced between its ends.
-void sampleEdge(const TopoDS_Edge& edge, int id, int w, double h, int halvings,
-                const ShapeMap& vertices, Mesh1D& mesh, std::vector<Point3>* inner)
-{
-    const BRepAdaptor_Curve curve(edge);
-    const ArcLength length(curve, h);
+/// An edge of the domain, ready to be cut into segments.
+struct Edge {
+    EdgeCurve curve;
+    Segment segment; ///< what all of them have in common
+    /// How far along the edge the vertices are.
+    std::vector<std::pair<double, int>> stops;
 
-    int first = -1, last = -1;
-    std::vector<std::pair<double, int>> stops; // the vertices, and how far along the edge they are
-    for (TopoDS_Iterator it(edge); it.More(); it.Next()) {
-        const TopoDS_Vertex vertex = TopoDS::Vertex(it.Value());
-        const int index = vertices.FindIndex(vertex) - 1;
-        if (vertex.Orientation() == TopAbs_FORWARD) first = index;
-        if (vertex.Orientation() == TopAbs_REVERSED) last = index;
-        if (vertex.Orientation() == TopAbs_INTERNAL)
-            stops.emplace_back(length.upTo(BRep_Tool::Parameter(vertex, edge)), index);
+    Edge(const TopoDS_Edge& edge, const Segment& like, double h, const ShapeMap& vertices)
+        : curve(edge, h), segment(like)
+    {
+        int first = -1, last = -1;
+        for (TopoDS_Iterator it(edge); it.More(); it.Next()) {
+            const TopoDS_Vertex vertex = TopoDS::Vertex(it.Value());
+            const int index = vertices.FindIndex(vertex) - 1;
+            if (vertex.Orientation() == TopAbs_FORWARD) first = index;
+            if (vertex.Orientation() == TopAbs_REVERSED) last = index;
+            if (vertex.Orientation() == TopAbs_INTERNAL)
+                stops.emplace_back(curve.lengthUpTo(BRep_Tool::Parameter(vertex, edge)), index);
+        }
+        if (first < 0 || last < 0)
+            throw Error(ErrorCode::SamplingFailed,
+                        "edge " + std::to_string(segment.edge) + " has no end", {segment.edge});
+        std::sort(stops.begin(), stops.end());
+        stops.emplace(stops.begin(), 0, first);
+        stops.emplace_back(curve.length(), last);
     }
-    if (first < 0 || last < 0)
-        throw Error(ErrorCode::SamplingFailed, "edge " + std::to_string(id) + " has no end", {id});
-    std::sort(stops.begin(), stops.end());
-    stops.emplace(stops.begin(), 0, first);
-    stops.emplace_back(length.total(), last);
+};
 
+/// The part of a curve that a segment replaces by a straight line.
+struct Piece {
+    const EdgeCurve* curve;
+    double from, to; ///< along the curve
+};
+
+/// Adds the points and segments of an edge to the mesh, and what they stand for to `pieces`.
+void cut(const Edge& edge, double h, int halvings, Mesh1D& mesh, std::vector<Piece>& pieces)
+{
     // No segment may be longer than h, and a closed edge has to become a triangle at least.
-    const double longest = first == last ? std::min(h, length.total() / 3) : h;
-    for (std::size_t k = 1; k < stops.size(); ++k) {
-        const double start = stops[k - 1].first, end = stops[k].first;
-        double pieces = 1;
+    const bool isClosed = edge.stops.front().second == edge.stops.back().second;
+    const double longest = isClosed ? std::min(h, edge.curve.length() / 3) : h;
+    Segment segment = edge.segment;
+    for (std::size_t k = 1; k < edge.stops.size(); ++k) {
+        const double start = edge.stops[k - 1].first, end = edge.stops[k].first;
+        double n = 1;
         if (end > start)
-            pieces = std::ldexp(std::max(1.0, std::ceil((end - start) / longest - 1e-6)), halvings);
-        if (!(pieces <= MAX_PIECES))
-            throw Error(ErrorCode::InvalidInput, "h is too small for edge " + std::to_string(id),
-                        {id});
+            n = std::ldexp(std::max(1.0, std::ceil((end - start) / longest - 1e-6)), halvings);
+        if (!(n <= MAX_PIECES))
+            throw Error(ErrorCode::InvalidInput,
+                        "h is too small for edge " + std::to_string(segment.edge), {segment.edge});
 
-        const auto at = [&](double i) {
-            const gp_Pnt p = curve.Value(length.parameter(start + (end - start) * i / pieces));
-            return Point3{p.X(), p.Y(), p.Z()};
-        };
-        int from = stops[k - 1].second;
-        for (int i = 1; i <= int(pieces); ++i) {
-            int to = stops[k].second;
-            if (i < int(pieces)) {
-                to = int(mesh.points.size());
-                mesh.points.push_back(at(i));
+        segment.a = edge.stops[k - 1].second;
+        for (int i = 1; i <= int(n); ++i) {
+            const double from = start + (end - start) * (i - 1) / n,
+                         to = start + (end - start) * i / n;
+            segment.b = edge.stops[k].second;
+            if (i < int(n)) {
+                segment.b = int(mesh.points.size());
+                mesh.points.push_back(edge.curve.at(to));
             }
-            mesh.segments.push_back({from, to, id, w});
-            for (int j = 1; inner && j <= INNER; ++j)
-                inner->push_back(at(i - double(j) / (INNER + 1)));
-            from = to;
+            mesh.segments.push_back(segment);
+            pieces.push_back({&edge.curve, from, to});
+            segment.a = segment.b;
         }
     }
 }
@@ -152,48 +172,6 @@ void validate(const TopoDS_Face& face, double h)
         throw Error(ErrorCode::InvalidInput, "h must be positive and finite");
     if (face.IsNull() || BRep_Tool::Surface(face).IsNull())
         throw Error(ErrorCode::InvalidInput, "the face has no surface");
-}
-
-/// sampleFace. `inner` is optional, see sampleEdge.
-Mesh1D sample(const TopoDS_Face& face, double h, const std::vector<int>& halvings,
-              std::vector<Point3>* inner)
-{
-    validate(face, h);
-    ShapeMap edges, vertices; // 1-based; they ignore the orientation
-    TopExp::MapShapes(face, TopAbs_EDGE, edges);
-    TopExp::MapShapes(face, TopAbs_VERTEX, vertices);
-
-    Mesh1D mesh;
-    for (int i = 1; i <= vertices.Extent(); ++i) {
-        const gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(vertices(i)));
-        mesh.points.push_back({p.X(), p.Y(), p.Z()});
-    }
-
-    // An edge that is used in both directions (a slit) ends up with w = 0, like an INTERNAL one.
-    std::vector<int> w(edges.Extent() + 1, 0);
-    std::vector<bool> used(edges.Extent() + 1, false);
-    // A face that is INTERNAL in its solid must not pass that on to its edges.
-    const bool isReversed = face.Orientation() == TopAbs_REVERSED;
-    const TopoDS_Shape oriented = face.Oriented(isReversed ? TopAbs_REVERSED : TopAbs_FORWARD);
-    for (TopExp_Explorer it(oriented, TopAbs_EDGE); it.More(); it.Next()) {
-        const int id = edges.FindIndex(it.Current());
-        if (it.Current().Orientation() == TopAbs_FORWARD) ++w[id];
-        if (it.Current().Orientation() == TopAbs_REVERSED) --w[id];
-        if (it.Current().Orientation() != TopAbs_EXTERNAL) used[id] = true;
-    }
-
-    for (int id = 1; id <= edges.Extent(); ++id) {
-        const TopoDS_Edge edge = TopoDS::Edge(edges(id).Oriented(TopAbs_FORWARD));
-        if (!used[id] || BRep_Tool::Degenerated(edge)) continue;
-        const int times = id < int(halvings.size()) ? std::max(halvings[id], 0) : 0;
-        try {
-            sampleEdge(edge, id, w[id], h, times, vertices, mesh, inner);
-        } catch (const Standard_Failure&) {
-            throw Error(ErrorCode::SamplingFailed,
-                        "Open CASCADE cannot evaluate edge " + std::to_string(id), {id});
-        }
-    }
-    return mesh;
 }
 
 /// The normal of a planar face. Throws NotPlanar if its surface is curved.
@@ -223,159 +201,337 @@ Point3 planeNormal(const TopoDS_Face& face, double h, double tolerance)
     return {normal.X(), normal.Y(), normal.Z()};
 }
 
-/// A segment of the 1D mesh, seen in the plane of the face.
-struct Chord {
-    Vec2 a, b;
-    int edge, w;
-    double left = 0, right = 0; ///< how far the curve goes to its left and to its right
-
-    double bulge() const { return std::max(left, right); }
+/// The edges and vertices of all faces, each of them once.
+struct Domain {
+    ShapeMap edges, vertices; ///< 1-based; they ignore the orientation
+    std::deque<Edge> curves;  ///< of the edges that are in use
+    Point3 normal;            ///< of the first face; if there are several, all are turned that way
 };
 
-std::vector<Chord> chordsOf(const TopoDS_Face& face, double h, const Point3& normal,
-                            const std::vector<int>& halvings)
+/// `turned[f]` tells to look at face f from its other side.
+Domain collect(const std::vector<TopoDS_Face>& faces, const std::vector<bool>& turned, double h)
 {
-    std::vector<Point3> inner;
-    const Mesh1D mesh = sample(face, h, halvings, &inner);
-    const gp_Ax2 plane(gp_Pnt(0, 0, 0), gp_Dir(normal.x, normal.y, normal.z));
+    Domain domain;
+    for (const TopoDS_Face& face : faces) {
+        TopExp::MapShapes(face, TopAbs_EDGE, domain.edges);
+        TopExp::MapShapes(face, TopAbs_VERTEX, domain.vertices);
+    }
+
+    // The faces on either side of each edge: 1 for the first, 0 for none.
+    std::vector<int> left(domain.edges.Extent() + 1, 0), right = left;
+    std::vector<std::pair<int, int>> lines; // INTERNAL edges, and their faces
+    for (int f = 1; f <= int(faces.size()); ++f) {
+        const TopoDS_Face& face = faces[f - 1];
+        const auto take = [&](int& side, int id) {
+            if (side != 0)
+                throw Error(ErrorCode::WrongLoops,
+                            side == f
+                                ? "a face uses edge " + std::to_string(id) + " twice"
+                                : "faces[" + std::to_string(side - 1) + "] and faces[" +
+                                      std::to_string(f - 1) + "] are on the same side of edge " +
+                                      std::to_string(id) + ", so they overlap",
+                            {id});
+            side = f;
+        };
+        // A face that is INTERNAL in its solid must not pass that on to its edges.
+        const bool isReversed = (face.Orientation() == TopAbs_REVERSED) != turned[f - 1];
+        const TopoDS_Shape oriented = face.Oriented(isReversed ? TopAbs_REVERSED : TopAbs_FORWARD);
+        for (TopExp_Explorer it(oriented, TopAbs_EDGE); it.More(); it.Next()) {
+            const TopoDS_Edge edge = TopoDS::Edge(it.Current());
+            const int id = domain.edges.FindIndex(edge);
+            if (BRep_Tool::Degenerated(edge)) continue;
+            if (edge.Orientation() == TopAbs_FORWARD) take(left[id], id);
+            if (edge.Orientation() == TopAbs_REVERSED) take(right[id], id);
+            if (edge.Orientation() == TopAbs_INTERNAL) lines.emplace_back(id, f);
+        }
+    }
+    for (const auto& [id, f] : lines)
+        if (left[id] == 0 && right[id] == 0) left[id] = right[id] = f;
+
+    for (int id = 1; id <= domain.edges.Extent(); ++id) {
+        if (left[id] == 0 && right[id] == 0) continue; // degenerated or EXTERNAL
+        const TopoDS_Edge edge = TopoDS::Edge(domain.edges(id).Oriented(TopAbs_FORWARD));
+        // An edge with a face on both sides is a line inside the domain, like an INTERNAL one.
+        // Until the end, the "material" next to it is the number of the face.
+        const Segment segment{0, 0, id, (left[id] != 0) - (right[id] != 0), left[id], right[id]};
+        try {
+            domain.curves.emplace_back(edge, segment, h, domain.vertices);
+        } catch (const Standard_Failure&) {
+            throw Error(ErrorCode::SamplingFailed,
+                        "Open CASCADE cannot evaluate edge " + std::to_string(id), {id});
+        }
+    }
+    return domain;
+}
+
+Domain collect(const std::vector<MaterialFace>& faces, double h, double planeTolerance)
+{
+    if (faces.empty()) throw Error(ErrorCode::InvalidInput, "there are no faces");
+    std::vector<TopoDS_Face> shapes;
+    std::vector<bool> turned;
+    Point3 normal;
+    for (const MaterialFace& f : faces) {
+        validate(f.face, h);
+        Point3 n;
+        try {
+            n = planeNormal(f.face, h, planeTolerance);
+        } catch (const Standard_Failure&) {
+            throw Error(ErrorCode::SamplingFailed, "Open CASCADE cannot evaluate the surface");
+        }
+        if (shapes.empty()) normal = n;
+        shapes.push_back(f.face);
+        turned.push_back(n.x * normal.x + n.y * normal.y + n.z * normal.z < 0);
+    }
+    Domain domain = collect(shapes, turned, h);
+    domain.normal = normal;
+    return domain;
+}
+
+/// The 1D mesh, and the piece of a curve that each segment stands for.
+Mesh1D sample(const Domain& domain, double h, const std::vector<int>& halvings,
+              std::vector<Piece>& pieces)
+{
+    Mesh1D mesh;
+    pieces.clear();
+    for (int i = 1; i <= domain.vertices.Extent(); ++i) {
+        const gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(domain.vertices(i)));
+        mesh.points.push_back({p.X(), p.Y(), p.Z()});
+    }
+    for (const Edge& edge : domain.curves) {
+        const int id = edge.segment.edge;
+        const int times = id < int(halvings.size()) ? std::max(halvings[id], 0) : 0;
+        try {
+            cut(edge, h, times, mesh, pieces);
+        } catch (const Standard_Failure&) {
+            throw Error(ErrorCode::SamplingFailed,
+                        "Open CASCADE cannot evaluate edge " + std::to_string(id), {id});
+        }
+    }
+    return mesh;
+}
+
+/// Replaces the numbers of the faces by their matID.
+void nameMaterials(std::vector<Segment>& segments, const std::vector<MaterialFace>& faces)
+{
+    for (Segment& s : segments)
+        for (int* mat : {&s.matLeft, &s.matRight})
+            if (*mat != 0) *mat = faces.at(*mat - 1).matID;
+}
+
+double norm(Vec2 a) { return std::hypot(a.x, a.y); }
+double angle(Vec2 a, Vec2 b) { return std::atan2(cross(a, b), dot(a, b)); }
+
+/// The angle through which a point is seen to move from x while it follows a curve from
+/// p = at(s) to q = at(t), where s and t are lengths along the curve.
+double turning(const std::function<Vec2(double)>& at, double s, Vec2 p, double t, Vec2 q, Vec2 x,
+               int depth = 0)
+{
+    const bool isFar = norm(p - x) + norm(q - x) > 1.25 * (t - s); // so it cannot go around x
+    if (isFar || depth == 20) return angle(p - x, q - x);
+    const double middle = 0.5 * (s + t);
+    const Vec2 m = at(middle);
+    return turning(at, s, p, middle, m, x, depth + 1) + turning(at, middle, m, t, q, x, depth + 1);
+}
+
+/// Finds points in a box. This is a k-d tree: the middle entry of a branch divides the others into
+/// two halves, by x and by y in turn.
+class PointTree {
+public:
+    explicit PointTree(const std::vector<Vec2>& points) : P(points), order_(points.size())
+    {
+        std::iota(order_.begin(), order_.end(), 0);
+        build(0, int(order_.size()), &Vec2::x);
+    }
+
+    /// Calls test(k) for the points in the box, and for a few others, until it returns true.
+    template <class Test>
+    bool any(Vec2 lo, Vec2 hi, const Test& test) const
+    {
+        return any(0, int(order_.size()), &Vec2::x, lo, hi, test);
+    }
+
+private:
+    using Axis = double Vec2::*;
+    static Axis other(Axis axis) { return axis == &Vec2::x ? &Vec2::y : &Vec2::x; }
+
+    void build(int from, int to, Axis axis)
+    {
+        if (to - from < 2) return;
+        const int middle = (from + to) / 2;
+        std::nth_element(order_.begin() + from, order_.begin() + middle, order_.begin() + to,
+                         [&](int j, int k) { return P[j].*axis < P[k].*axis; });
+        build(from, middle, other(axis));
+        build(middle + 1, to, other(axis));
+    }
+
+    template <class Test>
+    bool any(int from, int to, Axis axis, Vec2 lo, Vec2 hi, const Test& test) const
+    {
+        if (from == to) return false;
+        const int middle = (from + to) / 2, k = order_[middle];
+        return test(k) ||
+               (P[k].*axis >= lo.*axis && any(from, middle, other(axis), lo, hi, test)) ||
+               (P[k].*axis <= hi.*axis && any(middle + 1, to, other(axis), lo, hi, test));
+    }
+
+    const std::vector<Vec2>& P;
+    std::vector<int> order_;
+};
+
+/// Finds the edges that need more points because something lies between a segment and the curve
+/// that it stands for. That would end up on the wrong side of the edge, and what it belongs to
+/// would cross the segment. Nothing else can go wrong (docs/algorithm.md, section 3.2).
+/// Returns with each such edge another one that is in its way, or 0 if that is a single point.
+/// Unless `strict`, this includes edges that something would come far too close to.
+std::map<int, int> findCoarseEdges(const Mesh1D& mesh, const std::vector<Piece>& pieces,
+                                   const Domain& domain, bool strict)
+{
+    std::map<int, int> coarse;
+    if (pieces.empty()) return coarse;
+    const Point3 o = mesh.points[0], n = domain.normal;
+    const gp_Ax2 plane(gp_Pnt(o.x, o.y, o.z), gp_Dir(n.x, n.y, n.z));
     const auto flat = [&](const Point3& p) {
-        const gp_Vec v(p.x, p.y, p.z);
+        const gp_Vec v(p.x - o.x, p.y - o.y, p.z - o.z);
         return Vec2{v.Dot(plane.XDirection()), v.Dot(plane.YDirection())};
     };
-    std::vector<Chord> chords;
-    for (std::size_t k = 0; k < mesh.segments.size(); ++k) {
+    std::vector<Vec2> points;
+    for (const Point3& p : mesh.points) points.push_back(flat(p));
+    std::vector<int> edgeAt(points.size(), 0);
+    for (const Segment& s : mesh.segments) edgeAt[s.a] = edgeAt[s.b] = s.edge;
+    const PointTree tree(points);
+
+    using Place = std::pair<double, double>;
+    std::map<std::pair<Place, Place>, std::size_t> joined; // two vertices: the piece between them
+    for (std::size_t k = 0; k < pieces.size(); ++k) {
         const Segment& s = mesh.segments[k];
-        Chord c{flat(mesh.points[s.a]), flat(mesh.points[s.b]), s.edge, s.w};
-        const Vec2 d = c.b - c.a;
-        const double length = std::max(std::hypot(d.x, d.y), 1e-9 * h);
-        for (int j = 0; j < INNER; ++j) {
-            const double height = cross(d, flat(inner[INNER * k + j]) - c.a) / length;
-            c.left = std::max(c.left, height);
-            c.right = std::max(c.right, -height);
-        }
-        chords.push_back(c);
-    }
-    return chords;
-}
+        const Vec2 a = points[s.a], b = points[s.b], d = b - a;
+        const auto [curve, from, to] = pieces[k];
+        if (norm(d) == 0) continue; // two vertices in the same place
 
-/// Chords cross where only a thin strip separates two curves. Tells if that strip is a part of the
-/// domain. Otherwise it is a hole, or a gap in the outline.
-bool domainIsThin(const Chord& p, const Chord& q, double h, const std::vector<Chord>& boundary)
-{
-    if (p.w == 0 || q.w == 0) return true; // a line inside the domain
-    const Vec2 e = p.b - p.a, f = q.b - q.a;
-    double t = cross(q.a - p.a, f) / cross(e, f); // they cross at p.a + t * e
-    if (!(t > 0 && t < 1)) {                      // or have a part in common
-        const auto fraction = [&](Vec2 x) {
-            return std::clamp(dot(x - p.a, e) / dot(e, e), 0.0, 1.0);
+        // Only one curve between two vertices can be a single segment.
+        if (std::max(s.a, s.b) < domain.vertices.Extent()) {
+            std::pair<Place, Place> ends({a.x, a.y}, {b.x, b.y});
+            if (ends.second < ends.first) std::swap(ends.first, ends.second);
+            const auto [it, isFirst] = joined.emplace(ends, k);
+            const int other = mesh.segments[it->second].edge;
+            if (!isFirst && !curve->isStraight()) coarse.emplace(s.edge, other);
+            if (!isFirst && !pieces[it->second].curve->isStraight()) coarse.emplace(other, s.edge);
+        }
+        if (curve->isStraight() || coarse.count(s.edge)) continue;
+
+        const auto at = [&, curve = curve](double along) { return flat(curve->at(along)); };
+        const Vec2 m = at(0.5 * (from + to));
+        const double chord = norm(d), length = std::max(to - from, norm(m - a) + norm(b - m));
+        const auto isBetween = [&, from = from, to = to](Vec2 x) { // twice pi if it is, else 0
+            return std::abs(turning(at, from, a, to, b, x) + angle(b - x, a - x)) > 4;
         };
-        t = 0.5 * (fraction(q.a) + fraction(q.b));
+        const auto isCutOff = [&](Vec2 x) {
+            const double toA = norm(x - a), toB = norm(x - b);
+            if (toA + toB > 1.1 * length || std::min(toA, toB) < 1e-6 * length) return false;
+            if (chord < 1e-9 * length) return isBetween(x);
+            const Vec2 normal = 1 / chord * Vec2{-d.y, d.x};
+            const double height = dot(x - a, normal), least = 1e-9 * length;
+            const Vec2 foot = x - height * normal;
+            if (std::abs(height) <= least) // on the segment
+                return isBetween(foot + least * normal) || isBetween(foot - least * normal);
+            // Too close: the segment takes nine tenths of the space between x and the curve.
+            return isBetween(x) || (!strict && isBetween(foot - 9 * height * normal));
+        };
+        // As far as a curve of this length can get from the segment.
+        const double reach = 0.5 * std::sqrt(std::max(0.0, 1.21 * length * length - chord * chord));
+        const Vec2 lo{std::min(a.x, b.x) - reach, std::min(a.y, b.y) - reach};
+        const Vec2 hi{std::max(a.x, b.x) + reach, std::max(a.y, b.y) + reach};
+        tree.any(lo, hi, [&](int v) {
+            return v != s.a && v != s.b && isCutOff(points[v]) &&
+                   coarse.emplace(s.edge, edgeAt[v]).second;
+        });
     }
-    // A point next to it, on the domain's side of p, but not of q. If the domain is thin, this
-    // is beyond the domain; if a hole is thin, it is beyond the hole.
-    const auto inwards = [](const Chord& c, Vec2 d) {
-        return double(c.w) / std::hypot(d.x, d.y) * Vec2{-d.y, d.x};
-    };
-    const Vec2 x = p.a + t * e + 1e-6 * h * (inwards(p, e) - inwards(q, f));
-    int wind = 0;
-    for (const Chord& c : boundary) {
-        const double side = cross(c.b - c.a, x - c.a);
-        if (c.a.y <= x.y && c.b.y > x.y && side > 0) wind += c.w;
-        if (c.b.y <= x.y && c.a.y > x.y && side < 0) wind -= c.w;
-    }
-    return wind <= 0;
+    return coarse;
 }
 
-/// Chords can be in conflict where the curves are not. This finds the edges that need more
-/// points. Returns false if more points cannot help.
-/// The conflict names segments by their index.
-bool refine(const TopoDS_Face& face, double h, const Error& conflict, const Options& options,
-            std::vector<int>& halvings)
+/// Tells in terms of the CAD model what is wrong with it.
+Error explain(ErrorCode code, const std::vector<int>& edges, bool severalFaces)
 {
-    const std::vector<Chord> chords = chordsOf(face, h, options.normal, halvings);
-    const auto isStraight = [h](const Chord& c) { return c.bulge() < 1e-9 * h; };
-    std::set<int> edges;
-    if (conflict.code() == ErrorCode::Crossing) {
-        std::set<std::pair<int, int>> seen;
-        for (std::size_t k = 0; k < conflict.edges().size(); k += 2) {
-            const Chord &p = chords[conflict.edges()[k]], &q = chords[conflict.edges()[k + 1]];
-            if (!seen.emplace(p.edge, q.edge).second) continue;
-            // The chord that cuts into the thin strip between the two curves is to blame, whether
-            // the strip is a part of the domain or a hole. The other one is on the far side of its
-            // curve: with more points it would come even closer.
-            const bool thinDomain = domainIsThin(p, q, h, chords);
-            const auto blame = [&](const Chord& c) {
-                if (isStraight(c)) return -HUGE_VAL;
-                if (c.w == 0) return c.bulge();
-                const bool stripIsLeft = (c.w > 0) == thinDomain;
-                const double beyond = stripIsLeft ? c.right : c.left;
-                return beyond > 0 ? beyond : -c.bulge();
-            };
-            const Chord& worse = blame(p) >= blame(q) ? p : q;
-            if (isStraight(worse)) return false;
-            edges.insert(worse.edge);
-        }
-    } else {
-        double worst = 0;
-        for (const Chord& c : chords) worst = std::max(worst, c.bulge());
-        for (const Chord& c : chords) // halving divides the bulge by 4
-            if (!isStraight(c) && c.bulge() > worst / 4) edges.insert(c.edge);
-    }
-    for (const int id : edges)
-        if (++halvings[id] > options.maxHalvings) return false;
-    return !edges.empty();
-}
-
-/// The conflict in terms of the edges of the face.
-Error explain(const Error& conflict, const Mesh1D& boundary)
-{
-    std::vector<int> ids;
-    for (const int i : conflict.edges()) ids.push_back(boundary.segments[i].edge);
-    std::string what = "the wires of the face do not enclose a domain";
-    if (conflict.code() == ErrorCode::Crossing)
-        what = "edge " + std::to_string(ids[0]) + " of the face crosses or covers edge " +
-               std::to_string(ids[1]);
-    else if (!ids.empty())
-        what += ": the one with edge " + std::to_string(ids[0]) +
+    const std::string face = severalFaces ? "faces" : "face";
+    std::string what = "the wires of the " + face + " do not enclose a domain";
+    if (code == ErrorCode::Crossing)
+        what = "edge " + std::to_string(edges[0]) + " of the " + face + " crosses or covers edge " +
+               std::to_string(edges[1]);
+    else if (!edges.empty())
+        what += ": the one with edge " + std::to_string(edges[0]) +
                 " runs the wrong way or lies outside the others";
-    return {conflict.code(), what + " (ShapeFix_Face or a larger maxHalvings may help)",
-            std::move(ids)};
+    what += severalFaces ? " (faces must not overlap, and must share the edges where they touch: "
+                           "see BRepAlgoAPI_BuilderAlgo)"
+                         : " (ShapeFix_Face may help)";
+    return {code == ErrorCode::Crossing ? code : ErrorCode::WrongLoops, what, edges};
 }
 
 } // namespace
 
 Mesh1D sampleFace(const TopoDS_Face& face, double h, const std::vector<int>& halvings)
 {
-    return sample(face, h, halvings, nullptr);
+    validate(face, h);
+    std::vector<Piece> pieces;
+    const Domain domain = collect({face}, {false}, h);
+    Mesh1D mesh = sample(domain, h, halvings, pieces);
+    nameMaterials(mesh.segments, {{face, 0}});
+    return mesh;
+}
+
+Mesh1D sampleFaces(const std::vector<MaterialFace>& faces, double h,
+                   const std::vector<int>& halvings)
+{
+    std::vector<Piece> pieces;
+    const Domain domain = collect(faces, h, Options().planeTolerance);
+    Mesh1D mesh = sample(domain, h, halvings, pieces);
+    nameMaterials(mesh.segments, faces);
+    return mesh;
 }
 
 TriMesh triangulate(const TopoDS_Face& face, double h, const Options& options)
 {
-    validate(face, h);
+    return triangulate(std::vector<MaterialFace>{{face, 0}}, h, options);
+}
+
+TriMesh triangulate(const std::vector<MaterialFace>& faces, double h, const Options& options)
+{
+    const Domain domain = collect(faces, h, options.planeTolerance);
+    std::vector<int> halvings(domain.edges.Extent() + 1, 0);
+    std::vector<Piece> pieces;
+    Mesh1D boundary;
+    std::map<int, int> coarse;
+    for (bool isDone = false; !isDone;) {
+        boundary = sample(domain, h, halvings, pieces);
+        coarse = findCoarseEdges(boundary, pieces, domain, false);
+        isDone = true;
+        for (const auto& [id, other] : coarse)
+            if (halvings[id] < options.maxHalvings) {
+                ++halvings[id];
+                isDone = false;
+            }
+    }
+    if (!coarse.empty()) coarse = findCoarseEdges(boundary, pieces, domain, true);
+    for (const auto& [id, other] : coarse)
+        throw Error(ErrorCode::Crossing,
+                    "edge " + std::to_string(id) + " crosses or covers " +
+                        (other == 0 ? "a vertex" : "edge " + std::to_string(other)) +
+                        ", or needs more points to keep clear of it: then use a larger "
+                        "maxHalvings or a smaller h",
+                    {id, other});
+
     Options directed = options;
     directed.interior = Interior::Left;
+    directed.normal = domain.normal;
     try {
-        directed.normal = planeNormal(face, h, options.planeTolerance);
-    } catch (const Standard_Failure&) {
-        throw Error(ErrorCode::SamplingFailed, "Open CASCADE cannot evaluate the surface");
-    }
-
-    ShapeMap edges;
-    TopExp::MapShapes(face, TopAbs_EDGE, edges);
-    std::vector<int> halvings(edges.Extent() + 1, 0);
-    for (;;) {
-        const Mesh1D boundary = sampleFace(face, h, halvings);
-        Mesh1D numbered = boundary; // here the edge of a segment is its own index
-        for (std::size_t i = 0; i < numbered.segments.size(); ++i)
-            numbered.segments[i].edge = int(i);
-        try {
-            TriMesh mesh = triangulate(numbered, h, directed);
-            for (Segment& s : mesh.segments) s.edge = boundary.segments[s.edge].edge;
-            return mesh;
-        } catch (const Error& e) {
-            if (e.code() != ErrorCode::Crossing && e.code() != ErrorCode::WrongLoops) throw;
-            if (!refine(face, h, e, directed, halvings)) throw explain(e, boundary);
-        }
+        TriMesh mesh = triangulate(boundary, h, directed);
+        nameMaterials(mesh.segments, faces);
+        for (int& mat : mesh.matID) mat = faces.at(mat - 1).matID;
+        return mesh;
+    } catch (const Error& e) {
+        if (e.code() != ErrorCode::Crossing && e.code() != ErrorCode::WrongLoops &&
+            e.code() != ErrorCode::WrongMaterials)
+            throw;
+        throw explain(e.code(), e.edges(), faces.size() > 1);
     }
 }
 

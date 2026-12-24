@@ -5,7 +5,15 @@
 
 #include <TopoDS_Face.hxx>
 
+#include <vector>
+
 namespace adelaide {
+
+/// A planar face and the material that it is made of.
+struct MaterialFace {
+    TopoDS_Face face;
+    int matID = 0;
+};
 
 /// Fills a planar face with triangles whose edges are about h long. They are counter-clockwise
 /// about the face normal, so a REVERSED face gives reversed triangles.
@@ -15,6 +23,16 @@ namespace adelaide {
 /// the edge in TopExp::MapShapes(face, TopAbs_EDGE, map).
 TriMesh triangulate(const TopoDS_Face& face, double h, const Options& options = {});
 
+/// Fills several faces of one plane with one mesh, in which every triangle has the matID of its
+/// face. Faces can touch each other, fill each other's holes, or lie apart.
+///
+/// Where two faces touch they must share the edge, as they do after BRepAlgoAPI_BuilderAlgo. It
+/// is sampled once, so the triangles on both sides have the same points. The triangles are
+/// counter-clockwise about the normal of the first face, whichever way the others are turned.
+/// Segment::edge is the index in one map for all faces: call TopExp::MapShapes(face,
+/// TopAbs_EDGE, map) for one after the other.
+TriMesh triangulate(const std::vector<MaterialFace>& faces, double h, const Options& options = {});
+
 /// Turns the edges of a face into a 1D mesh with segments at most h long.
 ///
 /// The points start with the vertices of the face: vertex i of TopExp::MapShapes(face,
@@ -22,5 +40,10 @@ TriMesh triangulate(const TopoDS_Face& face, double h, const Options& options = 
 /// for the points on it, so faces that share an edge get the same ones.
 /// halvings[e], if there, tells how often to halve the pieces of edge e.
 Mesh1D sampleFace(const TopoDS_Face& face, double h, const std::vector<int>& halvings = {});
+
+/// The same for several faces of one plane, with their matID on both sides of the segments. The
+/// maps are filled with the shapes of one face after the other.
+Mesh1D sampleFaces(const std::vector<MaterialFace>& faces, double h,
+                   const std::vector<int>& halvings = {});
 
 } // namespace adelaide

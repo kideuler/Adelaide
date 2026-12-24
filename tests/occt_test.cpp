@@ -363,9 +363,9 @@ TEST(Face, LensThatLooksLikeALine)
     for (const Segment& s : sampleFace(face, 5).segments) EXPECT_EQ(s.a + s.b, 1);
     EXPECT_EQ(checkFace(face, 5, 1, 0.1).segments.size(), 4u);
 
-    // As a hole it only needs one point on one of the arcs, and the straight edges need none.
+    // It needs the same as a hole, and the straight edges need nothing.
     const TopoDS_Face around = faceOf(rectangleWire(-1, -1, 3, 1), {LENS});
-    EXPECT_EQ(checkFace(around, 5, 0, 0.2).segments.size(), 4u + 3u);
+    EXPECT_EQ(checkFace(around, 5, 0, 0.1).segments.size(), 4u + 4u);
 }
 
 TEST(Face, HoleBetweenAnArcAndItsChord)
@@ -586,9 +586,9 @@ TEST(FaceErrors, WiresCross)
     const TopoDS_Face holeOutside =
         rawFace({rectangleWire(0, 0, 1, 1), rectangleWire(2, 0, 3, 1).Reversed()});
     EXPECT_EQ(errorOf(holeOutside, 0.1), ErrorCode::WrongLoops);
-    Options once;
+    Options once; // then the two arcs become the same line
     once.maxHalvings = 0;
-    EXPECT_EQ(errorOf(faceOf(LENS), 5, once), ErrorCode::WrongLoops);
+    EXPECT_EQ(errorOf(faceOf(LENS), 5, once), ErrorCode::Crossing);
     EXPECT_EQ(errorOf(faceOf(rectangleWire(-1, -1, 3, 1), {LENS}), 5, once), ErrorCode::Crossing);
 }
 
