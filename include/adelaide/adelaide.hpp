@@ -24,6 +24,8 @@ struct Segment {
     /// 1: the domain is on the left of a -> b. -1: it is on the right.
     /// 0: it is on both sides; the segment is only a line that the triangles must follow.
     int w = 1;
+    /// The matID on the left and on the right of a -> b, or 0 where you do not give one.
+    int matLeft = 0, matRight = 0;
 };
 
 /// The boundary of the domain: points in one plane, joined by segments that form closed loops.
@@ -32,6 +34,13 @@ struct Segment {
 /// loop runs counter-clockwise and holes run clockwise. If your segments have no such direction,
 /// use Interior::EvenOdd. Points in exactly the same place count as one. A point without segments
 /// becomes a vertex if it is inside the domain.
+///
+/// Segments divide the domain into regions. To mesh several materials, let the segments between
+/// them name the matID on either side. Two ways to do that:
+/// - Interfaces are lines inside the domain: w = 0, with matLeft and matRight.
+/// - Every region has its own loops with w = 1 and matLeft. A side that two regions share is then
+///   used twice, in opposite directions, with the same points and the same `edge`.
+/// It is enough if one segment of a region names its material.
 struct Mesh1D {
     std::vector<Point3> points;
     std::vector<Segment> segments;
@@ -42,7 +51,10 @@ struct TriMesh {
     std::vector<Point3> points;
     /// Counter-clockwise about the normal.
     std::vector<std::array<int, 3>> triangles;
+    /// The material of every triangle, 0 if none is given for its region.
+    std::vector<int> matID;
     /// The segments of the 1D mesh, renumbered to match `points`. Each is an edge of a triangle.
+    /// matLeft and matRight are those of the triangles on either side, 0 outside the domain.
     std::vector<Segment> segments;
     /// For every point its index in the 1D mesh, or -1 if it is new. Points of the 1D mesh that
     /// no triangle uses (duplicates, points outside) are left out of `points`.
@@ -81,6 +93,7 @@ enum class ErrorCode {
     Crossing,       ///< Segments cross or overlap.
     WrongLoops,     ///< The loops do not enclose a domain, for example if one runs the wrong way.
     SamplingFailed, ///< Open CASCADE could not evaluate an edge or the surface.
+    WrongMaterials, ///< No segments separate two materials, or one is given for the outside.
 };
 
 /// Everything the library throws, apart from std::bad_alloc.

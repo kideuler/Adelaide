@@ -5,6 +5,7 @@
 #include "predicates.hpp"
 
 #include <array>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -20,6 +21,7 @@ struct Triangle {
     std::array<int, 3> v{NONE, NONE, NONE}; ///< vertices, counter-clockwise
     std::array<int, 3> n{NONE, NONE, NONE}; ///< neighbour across edge i
     std::array<int, 3> s{NONE, NONE, NONE}; ///< segment on edge i
+    int mat = 0;                            ///< material, the same up to the next segments
 };
 
 /// Edge i of triangle t.
@@ -35,8 +37,9 @@ public:
     /// Throws Crossing if segments cross, or if segments of different edges overlap.
     Cdt(std::vector<Vec2> points, std::vector<Segment> segments);
 
-    /// Deletes the triangles outside the domain.
-    /// Throws WrongLoops if the loops do not enclose a domain.
+    /// Deletes the triangles outside the domain and gives the others their material.
+    /// Throws WrongLoops if the loops do not enclose a domain, and WrongMaterials if the segments
+    /// around a region name different ones.
     void carve(Interior rule);
 
     /// Adds a point inside the circumcircle of triangle `seed` and returns its vertex.
@@ -71,10 +74,13 @@ private:
     int locate(Vec2 x, int t) const;
     void recover(int s);
     void setSegment(Side e, int s);
+    void mergeSegments(int old, int s);
+    void spreadMaterials(const std::vector<int>& wind);
     void flip(int t, int i);
     void lawson(std::vector<Edge>& stack);
     Edge edge(int t, int i) const { return {t, i, T[t].v[next(i)], T[t].v[prev(i)]}; }
     double inCircumcircle(int t, Vec2 x) const;
+    std::string name(int s) const;
     [[noreturn]] void reportCrossings() const;
 
     std::vector<std::pair<int, int>> crossings_; // pairs of segments

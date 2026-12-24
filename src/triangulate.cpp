@@ -201,14 +201,18 @@ TriMesh triangulate(const Mesh1D& boundary, double h, const Options& options)
     }
     std::vector<bool> used(mesh.S.size(), false);
     out.triangles.reserve(mesh.T.size());
+    out.matID.reserve(mesh.T.size());
     for (const detail::Triangle& t : mesh.T) {
         out.triangles.push_back({index[t.v[0]], index[t.v[1]], index[t.v[2]]});
+        out.matID.push_back(t.mat);
         for (const int s : t.s)
             if (s != NONE) used[s] = true;
     }
     for (std::size_t s = 0; s < mesh.S.size(); ++s) {
-        const Segment& seg = mesh.S[s];
-        if (used[s]) out.segments.push_back({index[seg.a], index[seg.b], seg.edge, seg.w});
+        if (!used[s]) continue;
+        out.segments.push_back(mesh.S[s]);
+        out.segments.back().a = index[mesh.S[s].a];
+        out.segments.back().b = index[mesh.S[s].b];
     }
     return out;
 }
@@ -226,14 +230,15 @@ Mesh1D splitLongSegments(const Mesh1D& boundary, double h)
         const double pieces = std::max(1.0, std::ceil(norm(q - p) / h - 1e-6));
         if (pieces > 1e7) throw Error(ErrorCode::InvalidInput, "h is too small for this boundary");
         const int n = int(pieces);
-        int last = s.a;
+        Segment piece = s;
         for (int k = 1; k < n; ++k) {
+            piece.b = int(out.points.size());
             out.points.push_back(p + double(backward ? n - k : k) / n * (q - p));
-            const int added = int(out.points.size()) - 1;
-            out.segments.push_back({last, added, s.edge, s.w});
-            last = added;
+            out.segments.push_back(piece);
+            piece.a = piece.b;
         }
-        out.segments.push_back({last, s.b, s.edge, s.w});
+        piece.b = s.b;
+        out.segments.push_back(piece);
     }
     return out;
 }

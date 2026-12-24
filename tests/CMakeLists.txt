@@ -17,6 +17,7 @@ include(GoogleTest)
 add_executable(adelaide_tests
     cdt_test.cpp
     front_test.cpp
+    materials_test.cpp
     predicates_test.cpp
     triangulate_test.cpp)
 target_include_directories(adelaide_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)

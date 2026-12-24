@@ -53,6 +53,16 @@ inline std::vector<Point3> circle(double x, double y, double r, int n, double ph
 
 inline double polygonArea(int n, double r) { return 0.5 * n * r * r * std::sin(2 * PI / n); }
 
+/// Joins the points by a line inside the domain, with these materials on either side.
+inline void addInterface(Mesh1D& mesh, const std::vector<Point3>& points, int matLeft, int matRight,
+                         bool closed = false, int edge = 1)
+{
+    const int first = int(mesh.points.size()), n = int(points.size());
+    mesh.points.insert(mesh.points.end(), points.begin(), points.end());
+    for (int k = 0; k + 1 < n + closed; ++k)
+        mesh.segments.push_back({first + k, first + (k + 1) % n, edge, 0, matLeft, matRight});
+}
+
 /// Closed loops whose long sides are cut into pieces of at most h.
 inline Mesh1D loops(const std::vector<std::vector<Point3>>& all, double h)
 {
@@ -83,6 +93,20 @@ inline Quality measure(const TriMesh& mesh)
     return q;
 }
 
+/// The area that each material covers.
+inline std::map<int, double> areas(const TriMesh& mesh)
+{
+    std::map<int, double> sum;
+    for (std::size_t t = 0; t < mesh.triangles.size(); ++t) {
+        const auto [i, j, k] = mesh.triangles[t];
+        const Point3 a = mesh.points[i], b = mesh.points[j], c = mesh.points[k];
+        const Point3 u{b.x - a.x, b.y - a.y, b.z - a.z}, v{c.x - a.x, c.y - a.y, c.z - a.z};
+        sum[mesh.matID.at(t)] +=
+            0.5 * std::hypot(u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x);
+    }
+    return sum;
+}
+
 /// Everything that must hold for any mesh. `euler` is V - E + T: 1 per part, minus 1 per hole.
 inline void checkMesh(const TriMesh& mesh, double area, int euler, Point3 normal = {0, 0, 1})
 {
@@ -90,10 +114,11 @@ inline void checkMesh(const TriMesh& mesh, double area, int euler, Point3 normal
     ASSERT_FALSE(mesh.triangles.empty());
 
     // Triangles face the normal and add up to the domain.
-    std::map<std::pair<int, int>, int> directed;
+    std::map<std::pair<int, int>, int> triangleAt; // the one on the left of each directed edge
     std::set<int> used;
     double sum = 0;
-    for (const auto& t : mesh.triangles) {
+    for (std::size_t k = 0; k < mesh.triangles.size(); ++k) {
+        const std::array<int, 3>& t = mesh.triangles[k];
         const Point3 a = mesh.points.at(t[0]), b = mesh.points.at(t[1]), c = mesh.points.at(t[2]);
         const Point3 u{b.x - a.x, b.y - a.y, b.z - a.z}, v{c.x - a.x, c.y - a.y, c.z - a.z};
         const double signedArea =
@@ -103,32 +128,37 @@ inline void checkMesh(const TriMesh& mesh, double area, int euler, Point3 normal
         sum += signedArea;
         for (int i = 0; i < 3; ++i) {
             used.insert(t[i]);
-            ++directed[{t[i], t[(i + 1) % 3]}];
+            ASSERT_TRUE(triangleAt.emplace(std::pair(t[i], t[(i + 1) % 3]), int(k)).second)
+                << "edge " << t[i] << "-" << t[(i + 1) % 3] << " is used twice";
         }
     }
     EXPECT_NEAR(sum, area, 1e-9 * area);
     EXPECT_EQ(used.size(), mesh.points.size()) << "there are unused points";
 
     // Every edge has two triangles, or one if it is on the boundary, and then it is a segment.
+    // Only at a segment can the material change.
+    ASSERT_EQ(mesh.matID.size(), mesh.triangles.size());
     std::map<std::pair<int, int>, int> segments; // -> |w|
     for (const Segment& s : mesh.segments)
         ASSERT_TRUE(segments.emplace(std::minmax(s.a, s.b), std::abs(s.w)).second);
     int edges = 0;
-    for (const auto& [e, count] : directed) {
-        ASSERT_EQ(count, 1) << "edge " << e.first << "-" << e.second << " is used twice";
-        const bool twoSided = directed.count({e.second, e.first}) > 0;
-        if (e.first < e.second || !twoSided) ++edges;
-        if (!twoSided) {
-            const auto s = segments.find(std::minmax(e.first, e.second));
+    for (const auto& [e, t] : triangleAt) {
+        const auto other = triangleAt.find({e.second, e.first});
+        const auto s = segments.find(std::minmax(e.first, e.second));
+        if (e.first < e.second || other == triangleAt.end()) ++edges;
+        if (other == triangleAt.end()) {
             ASSERT_TRUE(s != segments.end() && s->second == 1) << "the boundary has a gap";
+        } else if (s == segments.end()) {
+            ASSERT_EQ(mesh.matID[t], mesh.matID[other->second]) << "an interface has a gap";
         }
     }
     for (const Segment& s : mesh.segments) {
-        const int sides = int(directed.count({s.a, s.b}) + directed.count({s.b, s.a}));
-        ASSERT_EQ(sides, s.w == 0 ? 2 : 1) << "segment " << s.a << "-" << s.b;
-        if (s.w != 0) {
-            ASSERT_EQ(directed.count({s.a, s.b}), s.w == 1 ? 1u : 0u) << "wrong side";
-        }
+        const auto left = triangleAt.find({s.a, s.b}), right = triangleAt.find({s.b, s.a});
+        const bool isLeft = left != triangleAt.end(), isRight = right != triangleAt.end();
+        ASSERT_EQ(isLeft, s.w >= 0) << "segment " << s.a << "-" << s.b;
+        ASSERT_EQ(isRight, s.w <= 0) << "segment " << s.a << "-" << s.b;
+        ASSERT_EQ(s.matLeft, isLeft ? mesh.matID[left->second] : 0);
+        ASSERT_EQ(s.matRight, isRight ? mesh.matID[right->second] : 0);
     }
     EXPECT_EQ(int(mesh.points.size()) - edges + int(mesh.triangles.size()), euler);
 }
@@ -156,6 +186,42 @@ inline void checkMesh(const Mesh1D& boundary, const TriMesh& mesh, double area, 
     checkMesh(mesh, area, euler, normal);
 }
 
+/// Every segment of the 1D mesh is an edge of the mesh, with the materials that it names on
+/// either side. Not for a 1D mesh in which a point lies on a segment: that one is split.
+inline void checkConformity(const Mesh1D& boundary, const TriMesh& mesh)
+{
+    SCOPED_TRACE("checkConformity");
+    const auto key = [](Point3 p) { return std::array<double, 3>{p.x, p.y, p.z}; };
+    std::map<std::array<double, 3>, int> pointAt;
+    for (std::size_t v = 0; v < mesh.points.size(); ++v)
+        ASSERT_TRUE(pointAt.emplace(key(mesh.points[v]), int(v)).second);
+    std::map<std::pair<int, int>, int> matAt; // on the left of each directed edge
+    for (std::size_t t = 0; t < mesh.triangles.size(); ++t)
+        for (int i = 0; i < 3; ++i)
+            matAt[{mesh.triangles[t][i], mesh.triangles[t][(i + 1) % 3]}] = mesh.matID.at(t);
+
+    for (const Segment& s : boundary.segments) {
+        const auto a = pointAt.find(key(boundary.points[s.a]));
+        const auto b = pointAt.find(key(boundary.points[s.b]));
+        ASSERT_TRUE(a != pointAt.end() && b != pointAt.end()) << "a point is missing";
+        const auto left = matAt.find({a->second, b->second});
+        const auto right = matAt.find({b->second, a->second});
+        ASSERT_TRUE(left != matAt.end() || right != matAt.end()) << "a segment is not an edge";
+        if (s.w >= 0) {
+            ASSERT_NE(left, matAt.end());
+        }
+        if (s.w <= 0) {
+            ASSERT_NE(right, matAt.end());
+        }
+        if (s.matLeft != 0) {
+            ASSERT_EQ(left->second, s.matLeft);
+        }
+        if (s.matRight != 0) {
+            ASSERT_EQ(right->second, s.matRight);
+        }
+    }
+}
+
 // ---- Checks on the triangulation behind it ----
 
 namespace detail {
@@ -179,6 +245,7 @@ inline std::string defects(const Cdt& m)
                 if (other.v[next(j)] == b && other.v[prev(j)] == a) back = j;
             if (back < 0 || other.n[back] != t) return "neighbours disagree" + here;
             if (other.s[back] != s) return "segment on one side only" + here;
+            if (s == NONE && other.mat != tri.mat) return "material without an end" + here;
             if (s == NONE && incircle(p, q, r, m.P[other.v[back]]) > 0)
                 return "not Delaunay" + here;
         }

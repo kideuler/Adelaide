@@ -154,6 +154,7 @@ int Cdt::insert(Vec2 x, int seed, int id)
         v2t.push_back(NONE);
     }
 
+    const int mat = T[seed].mat; // of the whole cavity: there is no segment in it
     // The rim has two edges more than the cavity had triangles: reuse those and add two.
     cavity_.push_back(int(T.size()));
     cavity_.push_back(int(T.size()) + 1);
@@ -161,7 +162,7 @@ int Cdt::insert(Vec2 x, int seed, int id)
     for (std::size_t k = 0; k < rim_.size(); ++k) {
         const auto [a, b, u, s] = rim_[k];
         const int t = cavity_[k];
-        T[t] = {{a, b, id}, {NONE, NONE, u}, {NONE, NONE, s}};
+        T[t] = {{a, b, id}, {NONE, NONE, u}, {NONE, NONE, s}, mat};
         if (u != NONE)
             for (int i = 0; i < 3; ++i)
                 if (T[u].v[next(i)] == b && T[u].v[prev(i)] == a) T[u].n[i] = t;
@@ -215,6 +216,25 @@ void Cdt::setSegment(Side e, int s)
         if (T[u].v[next(i)] == b && T[u].n[i] == e.t) T[u].s[i] = s;
 }
 
+/// Segment s joins the same points as segment `old`.
+void Cdt::mergeSegments(int old, int s)
+{
+    Segment& into = S[old];
+    const Segment& from = S[s];
+    const bool same = into.a == from.a; // the same direction
+    into.w += same ? from.w : -from.w;
+    const auto merge = [&](int& mat, int other) {
+        if (mat != 0 && other != 0 && mat != other)
+            throw Error(ErrorCode::WrongMaterials,
+                        name(old) + " has both material " + std::to_string(mat) + " and " +
+                            std::to_string(other) + " on one side",
+                        {into.edge});
+        if (mat == 0) mat = other;
+    };
+    merge(into.matLeft, same ? from.matLeft : from.matRight);
+    merge(into.matRight, same ? from.matRight : from.matLeft);
+}
+
 // Sloan's method: flip the edges that cross the segment until none is left. A segment that crosses
 // an earlier one is noted and left out.
 void Cdt::recover(int s)
@@ -227,7 +247,7 @@ void Cdt::recover(int s)
         if (old == NONE) {
             setSegment(e, s);
         } else if (S[old].edge == S[s].edge) { // an edge that is used twice, such as a slit
-            S[old].w += S[old].a == a ? S[s].w : -S[s].w;
+            mergeSegments(old, s);
         } else {
             crossings_.emplace_back(old, s);
         }
@@ -235,7 +255,8 @@ void Cdt::recover(int s)
     }
 
     const auto split = [&](int m) { // vertex m lies on the segment
-        S.push_back({m, b, S[s].edge, S[s].w});
+        S.push_back(S[s]);
+        S.back().a = m;
         S[s].b = m;
         recover(s);
     };
@@ -318,8 +339,8 @@ void Cdt::flip(int t, int i)
 
     const int bd = opp.n[j], dc = opp.n[next(j)];       // the neighbours beyond b-d and d-c
     const int ab = old.n[prev(i)], ca = old.n[next(i)]; // the neighbours beyond a-b and c-a
-    T[t] = {{a, b, d}, {bd, u, ab}, {opp.s[j], NONE, old.s[prev(i)]}};
-    T[u] = {{a, d, c}, {dc, ca, t}, {opp.s[next(j)], old.s[next(i)], NONE}};
+    T[t] = {{a, b, d}, {bd, u, ab}, {opp.s[j], NONE, old.s[prev(i)]}, old.mat};
+    T[u] = {{a, d, c}, {dc, ca, t}, {opp.s[next(j)], old.s[next(i)], NONE}, old.mat};
     if (bd != NONE) std::replace(T[bd].n.begin(), T[bd].n.end(), u, t);
     if (ca != NONE) std::replace(T[ca].n.begin(), T[ca].n.end(), t, u);
     v2t[a] = v2t[b] = v2t[d] = t;
@@ -380,13 +401,16 @@ void Cdt::carve(Interior rule)
             }
             if (wind[u] != 0 && wind[u] != 1)
                 throw Error(ErrorCode::WrongLoops,
-                            "the loops do not enclose a domain: near points " +
-                                std::to_string(S[s].a) + " and " + std::to_string(S[s].b) +
-                                " one runs the wrong way or lies outside the others",
+                            "the loops do not enclose a domain: " + name(s) +
+                                (wind[u] < 0 ? " runs the wrong way or lies outside the others"
+                                             : " runs the same way as a loop around it (with w = 0 "
+                                               "it would be an interface)"),
                             {S[s].edge});
             stack.push_back(u);
         }
     }
+
+    spreadMaterials(wind);
 
     std::vector<int> kept(T.size(), NONE); // new index of each triangle
     int count = 0;
@@ -400,17 +424,69 @@ void Cdt::carve(Interior rule)
         for (int i = 0; i < 3; ++i) {
             if (tri.n[i] != NONE) tri.n[i] = kept[tri.n[i]];
             v2t[tri.v[i]] = t;
-            if (rule == Interior::EvenOdd && tri.s[i] != NONE) { // now the direction is known
-                Segment& s = S[tri.s[i]];
-                s = s.w & 1 ? Segment{tri.v[next(i)], tri.v[prev(i)], s.edge, 1}
-                            : Segment{s.a, s.b, s.edge, 0};
+            if (tri.s[i] == NONE) continue;
+            Segment& s = S[tri.s[i]];
+            if (rule == Interior::EvenOdd) { // now the direction is known
+                if (s.w & 1)
+                    s = {tri.v[next(i)], tri.v[prev(i)], s.edge, 1};
+                else
+                    s.w = 0;
             }
+            (s.a == tri.v[next(i)] ? s.matLeft : s.matRight) = tri.mat;
         }
         T[t] = tri;
     }
     T.resize(count);
     P.resize(super);
     v2t.resize(super);
+}
+
+/// Every region between the segments is made of the material that they name.
+void Cdt::spreadMaterials(const std::vector<int>& wind)
+{
+    std::vector<bool> seen(T.size(), false);
+    std::vector<int> region;
+    for (int first = 0; first < int(T.size()); ++first) {
+        if (seen[first]) continue;
+        seen[first] = true;
+        region.assign(1, first);
+        int mat = 0, source = NONE; // and a segment that names it
+        for (std::size_t k = 0; k < region.size(); ++k) {
+            const Triangle& t = T[region[k]];
+            for (int i = 0; i < 3; ++i) {
+                const int u = t.n[i], s = t.s[i];
+                if (s == NONE) {
+                    if (u != NONE && !seen[u]) {
+                        seen[u] = true;
+                        region.push_back(u);
+                    }
+                    continue;
+                }
+                const int named = S[s].a == t.v[next(i)] ? S[s].matLeft : S[s].matRight;
+                if (named == 0 || named == mat) continue;
+                if (wind[first] == 0)
+                    throw Error(ErrorCode::WrongMaterials,
+                                name(s) + " has material " + std::to_string(named) +
+                                    " on a side that is outside the domain",
+                                {S[s].edge});
+                if (mat != 0)
+                    throw Error(ErrorCode::WrongMaterials,
+                                "no segments separate material " + std::to_string(mat) + " at " +
+                                    name(source) + " from material " + std::to_string(named) +
+                                    " at " + name(s),
+                                {S[source].edge, S[s].edge});
+                mat = named;
+                source = s;
+            }
+        }
+        for (const int t : region) T[t].mat = mat;
+    }
+}
+
+std::string Cdt::name(int s) const
+{
+    return "segment " + std::to_string(S[s].a) + "-" + std::to_string(S[s].b) + " (edge " +
+           std::to_string(S[s].edge) + ")";
 }
 
 void Cdt::reportCrossings() const
@@ -420,10 +496,6 @@ void Cdt::reportCrossings() const
         edges.push_back(S[s1].edge);
         edges.push_back(S[s2].edge);
     }
-    const auto name = [&](int s) {
-        return "segment " + std::to_string(S[s].a) + "-" + std::to_string(S[s].b) + " (edge " +
-               std::to_string(S[s].edge) + ")";
-    };
     std::string what =
         name(crossings_[0].first) + " crosses or covers " + name(crossings_[0].second);
     if (crossings_.size() > 1)
