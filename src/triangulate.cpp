@@ -9,7 +9,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <numeric>
 #include <tuple>
 
 namespace adelaide {
@@ -62,19 +61,25 @@ void validate(const Mesh1D& mesh, double h)
     }
 }
 
-/// The segments, with points in exactly the same place replaced by one of them.
-std::vector<Segment> weld(const Mesh1D& mesh)
+/// The segments, with points in the same place replaced by one of them.
+std::vector<Segment> weld(const Mesh1D& mesh, double tolerance)
 {
-    std::vector<int> order(mesh.points.size());
-    std::iota(order.begin(), order.end(), 0);
-    std::sort(order.begin(), order.end(), [&](int i, int j) {
-        const Point3 &p = mesh.points[i], &q = mesh.points[j];
-        return before(p, q) || (!before(q, p) && i < j);
-    });
+    // Such points follow each other along any direction. This one is hardly ever perpendicular to
+    // a side of the domain, whose points would all be in one place too.
+    constexpr Point3 ALONG{0.4811, 0.6337, 0.6057};
+    std::vector<std::pair<double, int>> order;
+    for (const Point3& p : mesh.points) order.emplace_back(dot(p, ALONG), int(order.size()));
+    std::sort(order.begin(), order.end());
+
     std::vector<int> first(order.size());
     for (std::size_t k = 0; k < order.size(); ++k) {
-        const bool same = k > 0 && !before(mesh.points[order[k - 1]], mesh.points[order[k]]);
-        first[order[k]] = same ? first[order[k - 1]] : order[k];
+        const auto [place, i] = order[k];
+        first[i] = i;
+        for (std::size_t j = k; j-- > 0 && place - order[j].first <= 2 * tolerance;)
+            if (norm(mesh.points[i] - mesh.points[order[j].second]) <= tolerance) {
+                first[i] = first[order[j].second];
+                break;
+            }
     }
     std::vector<Segment> segments = mesh.segments;
     for (Segment& s : segments) {
@@ -165,14 +170,20 @@ Frame fitPlane(const Mesh1D& mesh, const std::vector<Segment>& segments, double 
 TriMesh triangulate(const Mesh1D& boundary, double h, const Options& options)
 {
     validate(boundary, h);
-    std::vector<Segment> segments = weld(boundary);
+    // Points that are closer than this to each other differ by rounding errors.
+    double tolerance = 0;
+    for (const Point3& p : boundary.points)
+        tolerance = std::max({tolerance, std::abs(p.x), std::abs(p.y), std::abs(p.z)});
+    tolerance = std::min(1e-12 * tolerance, 1e-3 * h);
+
+    std::vector<Segment> segments = weld(boundary, tolerance);
     requireClosedLoops(boundary, segments, options.interior);
     const Frame frame = fitPlane(boundary, segments, h, options);
 
     std::vector<Vec2> points;
     points.reserve(boundary.points.size());
     for (const Point3& p : boundary.points) points.push_back(frame.project(p));
-    detail::Cdt mesh(std::move(points), std::move(segments));
+    detail::Cdt mesh(std::move(points), std::move(segments), tolerance);
     mesh.carve(options.interior);
 
     double area = 0;

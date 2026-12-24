@@ -111,6 +111,28 @@ TEST(Cdt, SegmentThroughVerticesIsSplit)
     EXPECT_EQ(pieces, (std::set<std::pair<int, int>>{{0, 6}, {6, 12}, {12, 18}, {18, 24}}));
 }
 
+TEST(Cdt, ToleranceForPointsBesideSegments)
+{
+    // The same grid, but the points are a little off the segment, on either side of it. The last
+    // point is a little off the one before.
+    std::vector<Vec2> points;
+    for (int i = 0; i < 5; ++i)
+        for (int j = 0; j < 5; ++j) points.push_back({i + 1e-9 * (j % 3 - 1), double(j)});
+    points.push_back({4, 4 + 1e-9});
+    const std::vector<Segment> segments{{0, 25, 7, 1}};
+    const Cdt exact(points, segments), loose(points, segments, 1e-8);
+    EXPECT_EQ(defects(exact), "");
+    EXPECT_EQ(defects(loose), "");
+    EXPECT_NE(exact.findEdge(0, 25).t, NONE);
+    EXPECT_NE(exact.v2t[24], NONE);
+
+    EXPECT_NE(loose.v2t[24] == NONE, loose.v2t[25] == NONE); // only one of them is there
+    const int last = loose.v2t[24] == NONE ? 25 : 24;
+    ASSERT_EQ(loose.S.size(), 4u);
+    for (const auto& [a, b] : {std::pair(0, 6), {6, 12}, {12, 18}, {18, last}})
+        EXPECT_NE(loose.findEdge(a, b).t, NONE) << a << "-" << b;
+}
+
 TEST(Cdt, CrossingSegmentsAreFound)
 {
     const std::vector<Vec2> square{{0, 0}, {1, 0}, {1, 1}, {0, 1}};

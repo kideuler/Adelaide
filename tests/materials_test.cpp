@@ -355,6 +355,81 @@ TEST(Materials, ThousandsOfInsertionsAndFlips)
     }
 }
 
+TEST(Materials, RegionsThatDifferByRounding)
+{
+    // Three regions, each of them computed and divided on its own. Two have their common corner
+    // on a slanted side of the third. Nothing may be left between them.
+    std::mt19937 random(17);
+    std::uniform_real_distribution<double> u(0, 1);
+    for (int k = 0; k < 200; ++k) {
+        SCOPED_TRACE(k);
+        const double angle = 2 * PI * u(random), far = k % 2 ? 1000 : 0, p = 0.1 + 0.8 * u(random);
+        const auto at = [&](double x, double y) -> Point3 {
+            const double error = 1 + 1e-15 * (u(random) - 0.5);
+            return {(far + x * std::cos(angle) - y * std::sin(angle)) * error,
+                    (x * std::sin(angle) + y * std::cos(angle)) * error};
+        };
+        Mesh1D boundary;
+        const auto addRegion = [&](const std::vector<Point3>& corners, int mat, double spacing) {
+            Mesh1D region = loops({corners}, spacing);
+            const int first = int(boundary.points.size());
+            boundary.points.insert(boundary.points.end(), region.points.begin(),
+                                   region.points.end());
+            for (const Segment& s : region.segments)
+                boundary.segments.push_back({first + s.a, first + s.b, 0, 1, mat});
+        };
+        addRegion({at(0, 0), at(1, 0.2), at(1, 1), at(0, 1)}, 1, 0.1);
+        addRegion({at(0, -1), at(p, -1), at(p, 0.2 * p), at(0, 0)}, 2, 0.07);
+        addRegion({at(p, -1), at(1, -1), at(1, 0.2), at(p, 0.2 * p)}, 3, 0.083);
+        const TriMesh mesh = triangulate(boundary, 0.1);
+        checkMesh(mesh, 2, 1);
+        expectAreas(areas(mesh), {{1, 0.9}, {2, p + 0.1 * p * p}, {3, 1.1 - p - 0.1 * p * p}});
+    }
+}
+
+TEST(Materials, SegmentsWithTheirOwnEnds)
+{
+    // Every segment comes with two points of its own, which differ from those of its neighbours
+    // by rounding errors.
+    std::mt19937 random(19);
+    std::uniform_real_distribution<double> u(-0.5, 0.5);
+    const double h = 0.05, outer = polygonArea(130, 1), inner = polygonArea(75, 0.6);
+    Mesh1D shared, own;
+    addLoop(shared, circle(3, 1, 1, 130, 0.1));
+    addInterface(shared, circle(3, 1, 0.6, 75, 0.2), 1, 2, true);
+    for (const Segment& s : shared.segments) {
+        const int first = int(own.points.size());
+        for (const int k : {s.a, s.b}) {
+            const Point3 p = shared.points[k];
+            own.points.push_back({p.x * (1 + 1e-15 * u(random)), p.y * (1 + 1e-15 * u(random))});
+        }
+        own.segments.push_back({first, first + 1, s.edge, s.w, s.matLeft, s.matRight});
+    }
+    const TriMesh mesh = triangulate(own, h);
+    checkMesh(own, mesh, outer, 1);
+    expectAreas(areas(mesh), {{1, inner}, {2, outer - inner}});
+}
+
+TEST(Materials, InterfaceThatEndsOnASlantedSide)
+{
+    // The outline has no points there, and the interface ends beside it by a rounding error.
+    std::mt19937 random(18);
+    std::uniform_real_distribution<double> u(0, 1);
+    for (int k = 0; k < 200; ++k) {
+        SCOPED_TRACE(k);
+        const double angle = 2 * PI * u(random), from = 0.1 + 0.8 * u(random), to = 1 - from;
+        const auto at = [&](double x, double y) -> Point3 {
+            return {x * std::cos(angle) - y * std::sin(angle),
+                    x * std::sin(angle) + y * std::cos(angle)};
+        };
+        Mesh1D boundary = loops({{at(0, 0), at(1, 0), at(1, 1), at(0, 1)}}, k % 2 ? 0.1 : 1);
+        addInterface(boundary, {at(from, 0), at(to, 1)}, 1, 2);
+        const TriMesh mesh = triangulate(splitLongSegments(boundary, 0.1), 0.1);
+        checkMesh(mesh, 1, 1);
+        expectAreas(areas(mesh), {{1, 0.5}, {2, 0.5}});
+    }
+}
+
 TEST(Materials, SplitLongSegmentsKeepsThem)
 {
     const Mesh1D coarse = twoMaterials(8, 9), fine = splitLongSegments(coarse, 0.3);

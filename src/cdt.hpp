@@ -32,10 +32,10 @@ struct Side {
 class Cdt {
 public:
     /// Triangulates the points and makes every segment an edge. Points in the same place become
-    /// one vertex, and a segment through a vertex is split there. The triangles still fill a
-    /// large triangle around the points.
+    /// one vertex, and a segment through a vertex is split there; both with this tolerance. The
+    /// triangles still fill a large triangle around the points.
     /// Throws Crossing if segments cross, or if segments of different edges overlap.
-    Cdt(std::vector<Vec2> points, std::vector<Segment> segments);
+    Cdt(std::vector<Vec2> points, std::vector<Segment> segments, double tolerance = 0);
 
     /// Deletes the triangles outside the domain and gives the others their material.
     /// Throws WrongLoops if the loops do not enclose a domain, and WrongMaterials if the segments
@@ -83,6 +83,7 @@ private:
     std::string name(int s) const;
     [[noreturn]] void reportCrossings() const;
 
+    double tolerance_;
     std::vector<std::pair<int, int>> crossings_; // pairs of segments
 
     // Work space of insert().

@@ -1,6 +1,7 @@
 #include "cdt.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <deque>
 #include <random>
@@ -10,7 +11,7 @@
 namespace adelaide::detail {
 namespace {
 
-bool samePlace(Vec2 a, Vec2 b) { return a.x == b.x && a.y == b.y; }
+double distance(Vec2 a, Vec2 b) { return std::sqrt(dot(b - a, b - a)); }
 
 /// Position of cell (x, y) along a Hilbert curve through a 2^16 x 2^16 grid.
 std::uint32_t hilbertIndex(std::uint32_t x, std::uint32_t y)
@@ -67,8 +68,8 @@ std::vector<int> insertionOrder(const std::vector<Vec2>& points, Vec2 corner, do
 
 } // namespace
 
-Cdt::Cdt(std::vector<Vec2> points, std::vector<Segment> segments)
-    : P(std::move(points)), S(std::move(segments))
+Cdt::Cdt(std::vector<Vec2> points, std::vector<Segment> segments, double tolerance)
+    : P(std::move(points)), S(std::move(segments)), tolerance_(tolerance)
 {
     Vec2 lo = P.at(0), hi = lo;
     for (const Vec2& p : P) {
@@ -94,7 +95,7 @@ Cdt::Cdt(std::vector<Vec2> points, std::vector<Segment> segments)
         const int t = locate(P[k], last);
         vertexOf[k] = k;
         for (const int v : T[t].v)
-            if (samePlace(P[v], P[k])) vertexOf[k] = v;
+            if (distance(P[v], P[k]) <= tolerance_) vertexOf[k] = v;
         if (vertexOf[k] == k) insert(P[k], t, k);
         last = v2t[vertexOf[k]];
     }
@@ -254,7 +255,13 @@ void Cdt::recover(int s)
         return;
     }
 
-    const auto split = [&](int m) { // vertex m lies on the segment
+    const double length = distance(P[a], P[b]);
+    const auto isOnSegment = [&](int m, double side) { // side: twice the area of (a, b, m)
+        if (side == 0) return dot(P[m] - P[a], P[b] - P[a]) > 0; // it cannot be beyond b
+        return std::abs(side) <= tolerance_ * length && distance(P[a], P[m]) < length &&
+               distance(P[m], P[b]) < length; // so the parts are shorter: that has an end
+    };
+    const auto split = [&](int m) {
         S.push_back(S[s]);
         S.back().a = m;
         S[s].b = m;
@@ -268,9 +275,10 @@ void Cdt::recover(int s)
         const int k = int(std::find(tri.v.begin(), tri.v.end(), a) - tri.v.begin());
         p = tri.v[next(k)];
         q = tri.v[prev(k)];
-        const double side = orient(P[a], P[b], P[p]);
-        if (side == 0 && dot(P[p] - P[a], P[b] - P[a]) > 0) return split(p);
-        if (side < 0 && orient(P[a], P[b], P[q]) > 0) break;
+        const double right = orient(P[a], P[b], P[p]), left = orient(P[a], P[b], P[q]);
+        if (isOnSegment(p, right)) return split(p);
+        if (isOnSegment(q, left)) return split(q);
+        if (right < 0 && left > 0) break;
         t = tri.n[next(k)];
     }
 
@@ -288,7 +296,7 @@ void Cdt::recover(int s)
         t = tri.n[i];
         if (r == b) break;
         const double side = orient(P[a], P[b], P[r]);
-        if (side == 0) return split(r);
+        if (isOnSegment(r, side)) return split(r);
         (side > 0 ? q : p) = r;
     }
 
@@ -496,8 +504,11 @@ void Cdt::reportCrossings() const
         edges.push_back(S[s1].edge);
         edges.push_back(S[s2].edge);
     }
-    std::string what =
-        name(crossings_[0].first) + " crosses or covers " + name(crossings_[0].second);
+    const auto [first, second] = crossings_[0];
+    std::string what = name(first) + " crosses " + name(second);
+    if (std::minmax(S[first].a, S[first].b) == std::minmax(S[second].a, S[second].b))
+        what = name(first) + " covers " + name(second) +
+               " (a side that two regions share must have the same edge number in both)";
     if (crossings_.size() > 1)
         what += "; there are " + std::to_string(crossings_.size() - 1) + " more such pairs";
     throw Error(ErrorCode::Crossing, what, std::move(edges));

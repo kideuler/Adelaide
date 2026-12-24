@@ -32,14 +32,16 @@ struct Segment {
 ///
 /// Points and segments can be in any order. Seen from the side the normal points to, the outer
 /// loop runs counter-clockwise and holes run clockwise. If your segments have no such direction,
-/// use Interior::EvenOdd. Points in exactly the same place count as one. A point without segments
-/// becomes a vertex if it is inside the domain.
+/// use Interior::EvenOdd. Points in the same place count as one, and a segment through a point is
+/// split there; rounding errors do not matter. A point without segments becomes a vertex if it is
+/// inside the domain.
 ///
 /// Segments divide the domain into regions. To mesh several materials, let the segments between
 /// them name the matID on either side. Two ways to do that:
 /// - Interfaces are lines inside the domain: w = 0, with matLeft and matRight.
 /// - Every region has its own loops with w = 1 and matLeft. A side that two regions share is then
-///   used twice, in opposite directions, with the same points and the same `edge`.
+///   used twice, in opposite directions, with the same `edge` and, if it is curved, with the same
+///   points.
 /// It is enough if one segment of a region names its material.
 struct Mesh1D {
     std::vector<Point3> points;
@@ -81,8 +83,8 @@ struct Options {
     int smoothingSweeps = 3;
     /// How far a point may be from the plane, in units of h or of the domain if that is smaller.
     double planeTolerance = 1e-3;
-    /// For CAD faces: how often the pieces of an edge may be halved. That is done where chords
-    /// cross although the curves do not.
+    /// For CAD faces: how often the pieces of an edge may be halved. That is done where something
+    /// lies between a chord and its curve, for example in thin layers.
     int maxHalvings = 5;
 };
 
@@ -90,7 +92,7 @@ enum class ErrorCode {
     InvalidInput,   ///< h is not positive or far too small, or an index or a coordinate is wrong.
     OpenBoundary,   ///< The segments do not form closed loops, or change direction on the way.
     NotPlanar,      ///< A point is too far from the plane.
-    Crossing,       ///< Segments cross or overlap.
+    Crossing,       ///< Segments cross or overlap, or CAD faces touch without a common edge.
     WrongLoops,     ///< The loops do not enclose a domain, for example if one runs the wrong way.
     SamplingFailed, ///< Open CASCADE could not evaluate an edge or the surface.
     WrongMaterials, ///< No segments separate two materials, or one is given for the outside.
