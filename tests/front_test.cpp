@@ -53,7 +53,7 @@ TEST(Front, EveryStepLeavesAValidTriangulation)
 {
     Cdt mesh = start(plateWithHoles());
     const int first = int(mesh.P.size());
-    Front front(mesh);
+    Front front(mesh, 1);
     int steps = 0;
     do {
         ASSERT_EQ(defects(mesh), "") << "after step " << steps;
@@ -73,7 +73,7 @@ TEST(Front, NewPointsKeepTheirDistance)
     // vertex comes into the circle that has a segment as its diameter.
     Cdt mesh = start(plateWithHoles());
     const int first = int(mesh.P.size());
-    Front(mesh).run();
+    Front(mesh, 1).run();
     EXPECT_GE(shortestNewEdge(mesh, first), R_LIM * (1 - 1e-12));
     for (const Triangle& t : mesh.T)
         for (int i = 0; i < 3; ++i)
@@ -87,7 +87,7 @@ TEST(Front, AngleBoundHoldsBeforeSmoothing)
 {
     // 7.4: the angles of a finished triangle are at least asin(shortest edge / sqrt(2)).
     Cdt mesh = start(plateWithHoles());
-    Front front(mesh);
+    Front front(mesh, 1);
     front.run();
     for (int t = 0; t < int(mesh.T.size()); ++t) {
         ASSERT_EQ(front.state(t), State::Done);
@@ -116,7 +116,7 @@ TEST(Front, NarrowStripIsFrozen)
     addLoop(m, points);
     Cdt mesh = start(m);
     const int first = int(mesh.P.size());
-    Front front(mesh);
+    Front front(mesh, 1);
     front.run();
     EXPECT_EQ(int(mesh.P.size()), first);
     EXPECT_EQ(count(mesh, front, State::Open), 0);
@@ -129,7 +129,7 @@ TEST(Front, NothingToDoForASingleSmallTriangle)
     Mesh1D m;
     addLoop(m, {{0, 0}, {1, 0}, {0.5, 0.8}});
     Cdt mesh = start(m);
-    Front front(mesh);
+    Front front(mesh, 1);
     EXPECT_EQ(front.state(0), State::Done);
     EXPECT_FALSE(front.step());
 }
@@ -140,7 +140,7 @@ TEST(Front, SegmentsLongerThanTheTargetAreSafe)
     Mesh1D m;
     addLoop(m, rectangle(0, 0, 40, 30));
     Cdt mesh = start(m);
-    Front front(mesh);
+    Front front(mesh, 1);
     front.run();
     EXPECT_EQ(defects(mesh), "");
     EXPECT_EQ(count(mesh, front, State::Open), 0);
@@ -151,7 +151,7 @@ TEST(Smooth, ImprovesTheMeshAndKeepsItValid)
 {
     Cdt mesh = start(plateWithHoles());
     const int first = int(mesh.P.size());
-    Front(mesh).run();
+    Front(mesh, 1).run();
     const auto statistics = [&mesh] {
         double sum = 0, worst = 1;
         for (const Triangle& t : mesh.T) {

@@ -129,7 +129,7 @@ void validate(const TopoDS_Face& face, double h)
 }
 
 /// The normal of a planar face. Throws NotPlanar if its surface is curved.
-Point3 planeNormal(const TopoDS_Face& face, double tolerance)
+Point3 planeNormal(const TopoDS_Face& face, double h, double tolerance)
 {
     const BRepAdaptor_Surface surface(face, false);
     const bool isPlane = surface.GetType() == GeomAbs_Plane;
@@ -140,15 +140,17 @@ Point3 planeNormal(const TopoDS_Face& face, double tolerance)
     gp_Vec du, dv;
     surface.D1(0.5 * (u0 + u1), 0.5 * (v0 + v1), middle, du, dv);
     gp_Vec normal = du.Crossed(dv);
-    bool flat = normal.Magnitude() > 0;
-    if (flat) normal.Normalize();
+    if (normal.Magnitude() > 0) normal.Normalize();
+    double height = 0, size = 0; // of the surface around its middle
     constexpr int N = 8;
     for (int i = 0; i <= N && !isPlane; ++i)
         for (int j = 0; j <= N; ++j) {
-            const gp_Pnt p = surface.Value(u0 + (u1 - u0) * i / N, v0 + (v1 - v0) * j / N);
-            flat = flat && std::abs(gp_Vec(middle, p).Dot(normal)) <= tolerance;
+            const gp_Vec d(middle, surface.Value(u0 + (u1 - u0) * i / N, v0 + (v1 - v0) * j / N));
+            height = std::max(height, std::abs(d.Dot(normal)));
+            size = std::max(size, d.Magnitude());
         }
-    if (!flat) throw Error(ErrorCode::NotPlanar, "the surface of the face is not a plane");
+    if (!(normal.Magnitude() > 0 && height <= tolerance * std::min(h, size)))
+        throw Error(ErrorCode::NotPlanar, "the surface of the face is not a plane");
     if (face.Orientation() == TopAbs_REVERSED) normal.Reverse();
     return {normal.X(), normal.Y(), normal.Z()};
 }
@@ -203,7 +205,7 @@ TriMesh triangulate(const TopoDS_Face& face, double h, const Options& options)
     validate(face, h);
     Options directed = options;
     directed.interior = Interior::Left;
-    directed.normal = planeNormal(face, options.planeTolerance * h);
+    directed.normal = planeNormal(face, h, options.planeTolerance);
     std::vector<int> refinement;
     for (int retry = 0;; ++retry) {
         const Mesh1D boundary = sampleFace(face, h, refinement);

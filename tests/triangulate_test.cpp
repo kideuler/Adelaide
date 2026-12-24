@@ -120,6 +120,42 @@ TEST(Triangulate, HoleThatTouchesTheOutline)
                   std::size_t(std::count(mesh.source.begin(), mesh.source.end(), -1)));
 }
 
+TEST(Triangulate, CoordinatePlanesAreExact)
+{
+    // The coordinates are used as they are: the corner of the hole is found to lie on the
+    // diagonal, and every triangle of the result is exactly counter-clockwise.
+    for (const double size : {1.0, 3.0, 7.0, 49.0})
+        for (int plane = 0; plane < 6; ++plane) {
+            SCOPED_TRACE(testing::Message() << "size " << size << ", plane " << plane);
+            // The axes that take the place of x, y and z.
+            const int x = plane % 3, y = (x + 1) % 3, z = (x + 2) % 3;
+            const double side = plane < 3 ? 1 : -1;
+            Mesh1D boundary =
+                loops({{{0, 0}, {4, 0}, {4, 4}}, {{1, 1}, {3, 2}, {2.125, 0.25}}}, 0.7);
+            for (Point3& p : boundary.points) {
+                double c[3];
+                c[x] = size * p.x;
+                c[y] = size * p.y;
+                c[z] = 0.1;
+                p = {c[0], c[1], c[2]};
+            }
+            if (side < 0)
+                for (Segment& s : boundary.segments) std::swap(s.a, s.b);
+
+            const TriMesh mesh = triangulate(boundary, 0.7 * size);
+            EXPECT_EQ(mesh.segments.size(), boundary.segments.size() + 1);
+            std::vector<detail::Vec2> flat;
+            for (const Point3& p : mesh.points) {
+                const double c[3] = {p.x, p.y, p.z};
+                EXPECT_EQ(c[z], 0.1);
+                flat.push_back({c[x], c[y]});
+            }
+            for (const auto& t : mesh.triangles) {
+                EXPECT_GT(side * detail::orient(flat[t[0]], flat[t[1]], flat[t[2]]), 0);
+            }
+        }
+}
+
 TEST(Triangulate, NarrowStrip)
 {
     // Height h / 10, the points of the upper side shifted by h / 2.
@@ -186,6 +222,13 @@ TEST(Triangulate, RegionsThatShareASide)
             ++common;
         }
     EXPECT_EQ(common, 8);
+
+    // Without directions the side counts twice, too.
+    const Mesh1D undirected =
+        loops({rectangle(0, 0, 1, 1), reversed(rectangle(1, 0, 2, 1))}, 0.125);
+    Options options;
+    options.interior = Interior::EvenOdd;
+    checkMesh(undirected, triangulate(undirected, 0.125, options), 2, 1);
 }
 
 TEST(Triangulate, PointOnASegmentSplitsIt)
@@ -344,6 +387,7 @@ TEST(TriangulateErrors, InvalidInput)
         EXPECT_EQ(errorOf(good, h), ErrorCode::InvalidInput);
     }
     EXPECT_EQ(errorOf(good, 1e-9), ErrorCode::InvalidInput); // 10^18 triangles
+    EXPECT_EQ(errorOf(good, 1e200), ErrorCode::InvalidInput);
     EXPECT_EQ(errorOf({}, 1), ErrorCode::InvalidInput);
 
     Mesh1D bad = good;

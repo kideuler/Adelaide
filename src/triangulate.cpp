@@ -23,10 +23,15 @@ Point3 operator-(Point3 a, Point3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z};
 Point3 operator*(double s, Point3 a) { return {s * a.x, s * a.y, s * a.z}; }
 double dot(Point3 a, Point3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 double norm(Point3 a) { return std::sqrt(dot(a, a)); }
+Point3 unit(Point3 a) { return {a.x / norm(a), a.y / norm(a), a.z / norm(a)}; } // exact for axes
 Point3 cross(Point3 a, Point3 b)
 {
     return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
 }
+
+/// The predicates are exact for coordinates between 1e-42 and 1e60. This is well within that.
+constexpr double HUGE_LENGTH = 1e30;
+
 bool before(Point3 a, Point3 b) { return std::tie(a.x, a.y, a.z) < std::tie(b.x, b.y, b.z); }
 
 std::string describe(const Mesh1D& mesh, int k)
@@ -40,13 +45,14 @@ std::string describe(const Mesh1D& mesh, int k)
 void validate(const Mesh1D& mesh, double h)
 {
     const auto fail = [](const std::string& what) { throw Error(ErrorCode::InvalidInput, what); };
-    if (!(h > 0) || !std::isfinite(h)) fail("h must be positive and finite");
+    if (!(h >= 1 / HUGE_LENGTH && h <= HUGE_LENGTH)) fail("h must be positive and finite");
     if (mesh.segments.empty()) fail("the 1D mesh has no segments");
     const int n = int(mesh.points.size());
     for (int k = 0; k < n; ++k) {
         const Point3 p = mesh.points[k];
-        if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
-            fail("point " + std::to_string(k) + " is not finite");
+        for (const double x : {p.x, p.y, p.z})
+            if (!(std::abs(x) <= HUGE_LENGTH))
+                fail("point " + std::to_string(k) + " has a coordinate that is not finite");
     }
     for (std::size_t s = 0; s < mesh.segments.size(); ++s) {
         const Segment& seg = mesh.segments[s];
@@ -94,13 +100,18 @@ void requireClosedLoops(const Mesh1D& mesh, const std::vector<Segment>& segments
     }
 }
 
-/// The plane of the mesh: u x v is the normal, and h the unit of length within the plane.
+/// The plane of the mesh. u and v are unit vectors, u x v is the normal, and o is the point
+/// closest to the origin. In a coordinate plane such as z = 5 the projection only drops one
+/// coordinate, so nothing is rounded: what holds for the flat mesh holds for the result.
 struct Frame {
     Point3 o, u, v;
-    double h;
 
-    Vec2 project(Point3 p) const { return {dot(p - o, u) / h, dot(p - o, v) / h}; }
-    Point3 lift(Vec2 p) const { return o + h * (p.x * u + p.y * v); }
+    Vec2 project(Point3 p) const
+    {
+        const auto clean = [](double x) { return std::abs(x) < 1e-40 ? 0 : x; };
+        return {clean(dot(p - o, u)), clean(dot(p - o, v))};
+    }
+    Point3 lift(Vec2 p) const { return o + (p.x * u + p.y * v); }
 };
 
 Frame fitPlane(const Mesh1D& mesh, const std::vector<Segment>& segments, double h,
@@ -115,20 +126,21 @@ Frame fitPlane(const Mesh1D& mesh, const std::vector<Segment>& segments, double 
         throw Error(ErrorCode::BoundaryConflict, what, std::move(edges));
     };
 
-    Point3 o;
-    for (const Point3& p : points) o = o + 1.0 / double(points.size()) * p;
-    Point3 far; // the point farthest from o, relative to it
-    for (const Point3& p : points)
-        if (norm(p - o) > norm(far)) far = p - o;
+    const Point3 start = points[segments[0].a];
+    Point3 middle, far; // the middle and the farthest of all points, relative to start
+    for (const Point3& p : points) {
+        middle = middle + 1.0 / double(points.size()) * (p - start);
+        if (norm(p - start) > norm(far)) far = p - start;
+    }
 
     Point3 area; // parallel to the normal
     if (options.interior == Interior::Left) {
         for (const Segment& s : segments)
-            area = area + 0.5 * s.w * cross(points[s.a] - o, points[s.b] - o);
+            area = area + 0.5 * s.w * cross(points[s.a] - start, points[s.b] - start);
         if (dot(area, options.normal) < 0) fail("the loops run the wrong way about the normal");
     } else {
         for (const Point3& p : points)
-            if (const Point3 c = cross(far, p - o); norm(c) > norm(area)) area = c;
+            if (const Point3 c = cross(far, p - start); norm(c) > norm(area)) area = c;
         const double tiny = 1e-9 * norm(area);
         const double along = dot(area, options.normal);
         const double up = along != 0                ? along
@@ -139,9 +151,10 @@ Frame fitPlane(const Mesh1D& mesh, const std::vector<Segment>& segments, double 
     }
     if (norm(area) <= 1e-12 * dot(far, far)) fail("the boundary encloses no area");
 
-    const Point3 n = 1 / norm(area) * area;
+    const Point3 n = unit(area);
+    const double tolerance = options.planeTolerance * std::min(h, norm(far));
     for (std::size_t k = 0; k < points.size(); ++k)
-        if (!(std::abs(dot(points[k] - o, n)) <= options.planeTolerance * h))
+        if (!(std::abs(dot(points[k] - start - middle, n)) <= tolerance))
             throw Error(ErrorCode::NotPlanar, describe(mesh, int(k)) + " is not in the plane");
 
     // Start from the axis that is farthest from the normal.
@@ -149,9 +162,8 @@ Frame fitPlane(const Mesh1D& mesh, const std::vector<Segment>& segments, double 
     const Point3 axis = nx <= ny && nx <= nz ? Point3{1, 0, 0}
                         : ny <= nz           ? Point3{0, 1, 0}
                                              : Point3{0, 0, 1};
-    const Point3 inPlane = axis - dot(axis, n) * n;
-    const Point3 u = 1 / norm(inPlane) * inPlane;
-    return {o, u, cross(n, u), h};
+    const Point3 u = unit(axis - dot(axis, n) * n);
+    return {dot(start + middle, n) * n, u, cross(n, u)};
 }
 
 } // namespace
@@ -169,11 +181,11 @@ TriMesh triangulate(const Mesh1D& boundary, double h, const Options& options)
     detail::Cdt mesh(std::move(points), std::move(segments));
     mesh.carve(options.interior);
 
-    double area = 0; // in units of h^2
+    double area = 0;
     for (const detail::Triangle& t : mesh.T)
         area += 0.5 * cross(mesh.P[t.v[1]] - mesh.P[t.v[0]], mesh.P[t.v[2]] - mesh.P[t.v[0]]);
     // An equilateral triangle has area 0.43.
-    const double expected = double(mesh.T.size()) + 2.4 * area;
+    const double expected = double(mesh.T.size()) + 2.4 * area / h / h;
     if (expected > 1e9)
         throw Error(ErrorCode::InvalidInput, "h is too small: the mesh would have about " +
                                                  std::to_string(std::int64_t(expected)) +
@@ -181,7 +193,7 @@ TriMesh triangulate(const Mesh1D& boundary, double h, const Options& options)
     mesh.T.reserve(std::size_t(expected));
     mesh.P.reserve(mesh.P.size() + std::size_t(expected / 2));
 
-    detail::Front(mesh).run();
+    detail::Front(mesh, h).run();
     const int first = int(boundary.points.size());
     detail::smooth(mesh, first, options.smoothingSweeps);
 

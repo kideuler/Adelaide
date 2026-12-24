@@ -399,9 +399,10 @@ void Cdt::carve(Interior rule)
         for (int i = 0; i < 3; ++i) {
             if (tri.n[i] != NONE) tri.n[i] = kept[tri.n[i]];
             v2t[tri.v[i]] = t;
-            if (rule == Interior::EvenOdd && tri.s[i] != NONE && (S[tri.s[i]].w & 1)) {
-                Segment& s = S[tri.s[i]]; // now its direction is known
-                s = {tri.v[next(i)], tri.v[prev(i)], s.edge, 1};
+            if (rule == Interior::EvenOdd && tri.s[i] != NONE) { // now the direction is known
+                Segment& s = S[tri.s[i]];
+                s = s.w & 1 ? Segment{tri.v[next(i)], tri.v[prev(i)], s.edge, 1}
+                            : Segment{s.a, s.b, s.edge, 0};
             }
         }
         T[t] = tri;

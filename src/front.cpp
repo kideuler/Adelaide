@@ -7,7 +7,8 @@
 
 namespace adelaide::detail {
 
-Front::Front(Cdt& mesh) : mesh_(mesh), state_(mesh.T.size()), radius_(mesh.T.size())
+Front::Front(Cdt& mesh, double h)
+    : mesh_(mesh), h_(h), state_(mesh.T.size()), radius_(mesh.T.size())
 {
     for (int t = 0; t < int(mesh_.T.size()); ++t) classify(t);
     for (int t = 0; t < int(mesh_.T.size()); ++t) enqueueIfFront(t);
@@ -19,7 +20,7 @@ void Front::classify(int t)
     const Vec2 a = mesh_.P[tri.v[0]], b = mesh_.P[tri.v[1]], c = mesh_.P[tri.v[2]];
     const Vec2 ab = b - a, bc = c - b, ca = a - c;
     radius_[t] = std::sqrt(dot(ab, ab) * dot(bc, bc) * dot(ca, ca)) / (2 * std::abs(cross(ab, bc)));
-    state_[t] = radius_[t] <= R_LIM * (1 + 1e-9) ? State::Done : State::Open;
+    state_[t] = radius_[t] <= R_LIM * (1 + 1e-9) * h_ ? State::Done : State::Open;
 }
 
 bool Front::isFront(int t, int i) const
@@ -54,7 +55,8 @@ bool Front::idealPoint(int t, int i, Vec2& x) const
     const double l = std::sqrt(dot(ab, ab));
     const double q = 0.5 * l * dot(a - o, b - o) / cross(a - o, b - o); // midpoint to circumcentre
     if (!(q > 0)) return false;
-    const double height = std::sqrt(std::max(1 - l * l / 4, 0.5)); // both new sides have length 1
+    // Both new sides have length h.
+    const double height = std::sqrt(std::max(h_ * h_ - l * l / 4, h_ * h_ / 2));
     x = 0.5 * (a + b) + (std::min(height, q) / l) * Vec2{-ab.y, ab.x};
     return true;
 }

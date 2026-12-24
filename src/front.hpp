@@ -10,7 +10,7 @@
 
 namespace adelaide::detail {
 
-/// Largest circumradius of a finished triangle; the target edge length is 1.
+/// Largest circumradius of a finished triangle, in units of the target edge length h.
 constexpr double R_LIM = 0.70710678118654752440; // sqrt(1/2)
 
 enum class State : std::uint8_t {
@@ -23,7 +23,7 @@ enum class State : std::uint8_t {
 /// is the set of edges between open triangles and everything else.
 class Front {
 public:
-    explicit Front(Cdt& mesh);
+    Front(Cdt& mesh, double h);
 
     /// Handles one triangle at the front. Returns false when there is none left.
     bool step();
@@ -43,6 +43,7 @@ private:
     int advance(int t);
 
     Cdt& mesh_;
+    double h_;
     std::vector<State> state_;
     std::vector<double> radius_; // circumradius of each triangle
     std::priority_queue<std::pair<double, int>> queue_;

@@ -29,7 +29,8 @@ struct Segment {
 ///
 /// Points and segments can be in any order. Seen from the side the normal points to, the outer
 /// loop runs counter-clockwise and holes run clockwise. If your segments have no such direction,
-/// use Interior::EvenOdd. A point without segments becomes a vertex if it is inside the domain.
+/// use Interior::EvenOdd. Points in exactly the same place count as one. A point without segments
+/// becomes a vertex if it is inside the domain.
 struct Mesh1D {
     std::vector<Point3> points;
     std::vector<Segment> segments;
@@ -65,7 +66,7 @@ struct Options {
     Point3 normal;
     /// Smoothing passes over the new points. 0 turns smoothing off.
     int smoothingSweeps = 3;
-    /// How far a point may be from the plane, in units of h.
+    /// How far a point may be from the plane, in units of h or of the domain if that is smaller.
     double planeTolerance = 1e-3;
     /// For CAD faces: how often edges are sampled more finely when their chords cross.
     int maxRetries = 5;
