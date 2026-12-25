@@ -1,9 +1,6 @@
 # Adelaide
 
-<p>
-  <img src="docs/images/icon.svg" width="20%" align="middle" alt="A puppy as a triangle mesh">
-  <img src="docs/images/adelaide.svg" width="77%" align="middle" alt="The word Adelaide as a triangle mesh">
-</p>
+![A puppy and the word Adelaide as one triangle mesh](docs/images/adelaide.svg)
 
 C++17 library with a [Python module](#python) that fills a planar domain with nearly equilateral triangles whose edges are about `h` long. `h` is a number, or a function of the position for [adaptive refinement](#adaptive-refinement). The [method](docs/algorithm.md) is an advancing front on a constrained Delaunay triangulation. The domain is
 
