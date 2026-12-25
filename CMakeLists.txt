@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(Adelaide VERSION 0.3.1 LANGUAGES CXX)
+project(Adelaide VERSION 0.4.0 LANGUAGES CXX)
 
 if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
     set(ADELAIDE_TOP_LEVEL ON)
@@ -11,6 +11,8 @@ else()
 endif()
 
 option(ADELAIDE_WITH_OCCT "Accept TopoDS_Face input; needs Open CASCADE 7.6 or later" ON)
+option(ADELAIDE_BUILD_PYTHON "Build the Python module; needs Python 3.9 or later" OFF)
+option(ADELAIDE_SET_PYTHONPATH "Append the folder of the Python module to PYTHONPATH" ON)
 option(ADELAIDE_BUILD_TESTS "Build the unit tests" ${ADELAIDE_TOP_LEVEL})
 option(ADELAIDE_BUILD_EXAMPLES "Build the examples" ${ADELAIDE_TOP_LEVEL})
 option(ADELAIDE_INSTALL "Add the install rules" ${ADELAIDE_TOP_LEVEL})
@@ -84,4 +86,8 @@ if(ADELAIDE_INSTALL)
         ${CMAKE_CURRENT_BINARY_DIR}/AdelaideConfig.cmake
         ${CMAKE_CURRENT_BINARY_DIR}/AdelaideConfigVersion.cmake
         DESTINATION ${ADELAIDE_CMAKE_DIR})
+endif()
+
+if(ADELAIDE_BUILD_PYTHON)
+    add_subdirectory(python)
 endif()

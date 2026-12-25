@@ -2,7 +2,7 @@
 
 ![The word Adelaide as a triangle mesh](docs/images/adelaide.svg)
 
-C++17 library that fills a planar domain with nearly equilateral triangles whose edges are about `h` long. `h` is a number, or a function of the position for [adaptive refinement](#adaptive-refinement). The [method](docs/algorithm.md) is an advancing front on a constrained Delaunay triangulation. The domain is
+C++17 library with a [Python module](#python) that fills a planar domain with nearly equilateral triangles whose edges are about `h` long. `h` is a number, or a function of the position for [adaptive refinement](#adaptive-refinement). The [method](docs/algorithm.md) is an advancing front on a constrained Delaunay triangulation. The domain is
 
 - a **1D mesh**: points in a plane, joined by segments, or
 - one or more **`TopoDS_Face`s** of Open CASCADE in one plane, whose edges are sampled into a 1D mesh.
@@ -174,6 +174,51 @@ Some limits remain:
 - More than a billion triangles are an error.
 - `h` is only looked at in places up to `h` apart. A spot that is smaller can be missed, unless `h` grows with the distance from it.
 
+## Python
+
+```sh
+cmake -B build -DADELAIDE_BUILD_PYTHON=ON
+cmake --build build -j
+```
+
+This builds the module `adelaide` for the `python3` of your shell, or for another one with `-DPython3_EXECUTABLE=/path/to/python3`. Nothing else is needed, not even NumPy.
+
+The build and `cmake --install` also append the folder of the module to `PYTHONPATH`. They cannot do this in a shell that is already open, so they add it to the file that your shell reads when it starts, such as `~/.bashrc`. Open a new shell, or `source` that file. The folder replaces the one of the last build or installation. This works for bash, zsh, fish and sh; otherwise the build only prints the folder. `-DADELAIDE_SET_PYTHONPATH=OFF` turns it off.
+
+```python
+import adelaide
+import numpy as np
+
+h = lambda x, y: 0.01 + 0.2 * x
+
+boundary = adelaide.Mesh1D(points=[(0, 0), (2, 0), (2, 1), (0, 1)],
+                           segments=[(0, 1), (1, 2), (2, 3), (3, 0)])
+mesh = adelaide.triangulate(adelaide.splitLongSegments(boundary, h), h)
+
+points = np.array(mesh.points)
+triangles = np.array(mesh.triangles)
+```
+
+Names and meanings are those of C++, so all of the above applies. What is different:
+
+- `h` is a number, what `interpolate` returns, or a function. The function takes `x` and `y`, or `x`, `y` and `z`, or a point `p` with `p.x`, `p.y` and `p.z`.
+- The members of a mesh are read-only. `np.array` copies them, and `np.asarray` does not. Without NumPy they work like lists: `mesh.triangles[0]` is a tuple. What you give can be a list or an array.
+- Options are named arguments: `triangulate(boundary, h, interior="EvenOdd", maxGrowth=1.1)`.
+- `adelaide.Error` has a `code`, such as `"Crossing"`, and `edges`.
+- CAD faces come from a BREP file of Open CASCADE. For one face or several, `sampleFaces` gives only the 1D mesh.
+
+```python
+plate, inclusion = adelaide.readFaces("part.brep")
+mesh = adelaide.triangulate([(plate, STEEL), (inclusion, COPPER)], 0.1)
+
+# Adaptive refinement: half the size where the error of a triangle is too large
+sizes = np.array(mesh.h)
+sizes[np.array(mesh.triangles)[error > tolerance]] *= 0.5
+mesh = adelaide.triangulate([(plate, STEEL), (inclusion, COPPER)], adelaide.interpolate(mesh, sizes))
+```
+
+`help(adelaide)` describes everything.
+
 ## Add it to your project
 
 ```cmake
@@ -192,8 +237,9 @@ target_link_libraries(your_target PRIVATE Adelaide::adelaide)
 | --- | --- |
 | CMake | 3.16 or later |
 | Open CASCADE | 7.6 or later, tested with 7.6.3 and 8.0.2. Not needed with `-DADELAIDE_WITH_OCCT=OFF`; then only 1D meshes can be the input |
+| Python | 3.9 or later with its headers, only for the [Python module](#python) |
 
-On Ubuntu 24.04, `apt install libocct-data-exchange-dev libtbb-dev` installs all that the CMake files of Open CASCADE ask for.
+On Ubuntu 24.04, `apt install libocct-data-exchange-dev libtbb-dev` installs all that the CMake files of Open CASCADE ask for, and `apt install python3-dev` the headers of Python.
 
 ## Build and test
 
@@ -203,7 +249,7 @@ cmake --build build -j
 cd build && ctest
 ```
 
-GoogleTest is downloaded if it is not installed.
+GoogleTest is downloaded if it is not installed. The tests of the Python module are part of `ctest` if you build it; you can also run them with `python3 python/test_adelaide.py`.
 
 The [examples](examples) are in `build/examples`. All take `h` as their first argument, except `adaptive`: that takes the error that is allowed.
 
