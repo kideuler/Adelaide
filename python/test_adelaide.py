@@ -115,6 +115,17 @@ class Triangulate(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             adelaide.readFaces("nothing.brep")
 
+    @unittest.skipUnless(hasattr(adelaide, "readFaces"), "built without Open CASCADE")
+    def test_faces_from_iterators(self):
+        def disk():
+            yield adelaide.readFaces(HERE / "plate.brep")[1]  # nothing else holds this face
+            yield 7
+
+        for _ in range(10):
+            mesh = adelaide.triangulate(iter([disk()]), 0.3)
+            self.assertEqual(set(mesh.matID), {7})
+            self.assertGreater(area(mesh), 0.7)
+
 
 class Arrays(unittest.TestCase):
     def setUp(self):
