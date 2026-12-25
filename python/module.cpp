@@ -465,13 +465,15 @@ std::vector<MaterialFace> facesFrom(PyObject* object, const std::string& name, c
     if (is<TopoDS_Face>(object)) return {{valueOf<TopoDS_Face>(object), 0}};
     std::vector<MaterialFace> faces;
     forEach(object, name, kind, [&](PyObject* element, const std::string& elementName) {
-        PyObject* face = element; // it can do without a matID
-        int matID = 0;
-        if (!is<TopoDS_Face>(element)) {
-            const Object pair(PySequence_Tuple(element));
-            if (!pair || !PyArg_ParseTuple(pair.get(), "O!i", typeOf<TopoDS_Face>, &face, &matID))
-                explain(elementName + " must be (Face, matID)");
+        if (is<TopoDS_Face>(element)) { // it can do without a matID
+            faces.push_back({valueOf<TopoDS_Face>(element), 0});
+            return;
         }
+        PyObject* face;
+        int matID;
+        const Object pair(PySequence_Tuple(element));
+        if (!pair || !PyArg_ParseTuple(pair.get(), "O!i", typeOf<TopoDS_Face>, &face, &matID))
+            explain(elementName + " must be (Face, matID)");
         faces.push_back({valueOf<TopoDS_Face>(face), matID});
     });
     return faces;

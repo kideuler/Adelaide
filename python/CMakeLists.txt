@@ -1,4 +1,5 @@
 # The Python module `adelaide`. It needs nothing but Python itself.
+
 # For the python3 of the shell, not for a newer one that is also there.
 set(Python3_FIND_UNVERSIONED_NAMES FIRST)
 set(Python3_FIND_FRAMEWORK LAST)

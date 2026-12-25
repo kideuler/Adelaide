@@ -266,4 +266,4 @@ The last four also check, from the triangles alone, that the mesh conforms to ev
 
 ## Performance
 
-One million triangles take about 3 seconds on one core, and about three times as long if `h` is a function that varies steeply everywhere. With a constant `h`, edges are 0.999 ± 0.015 `h` long and 99.4 % of the inner points have six neighbours.
+One million triangles take about 3 seconds on one core, and about three times as long if `h` is a function that varies steeply everywhere. A Python function as `h` takes about a quarter longer than the same one in C++. With a constant `h`, edges are 0.999 ± 0.015 `h` long and 99.4 % of the inner points have six neighbours.

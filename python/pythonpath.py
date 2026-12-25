@@ -64,9 +64,10 @@ def append(folder, file):
     file.parent.mkdir(parents=True, exist_ok=True)
     draft = file.with_name(file.name + ".adelaide")
     try:  # nothing is lost if this fails, for example because the disk is full
-        draft.write_bytes(new.encode(errors="surrogateescape"))
+        draft.touch()
         if file.exists():
-            shutil.copymode(file, draft)
+            shutil.copymode(file, draft)  # before there is anything to read in it
+        draft.write_bytes(new.encode(errors="surrogateescape"))
         draft.replace(file)
     finally:
         draft.unlink(missing_ok=True)
