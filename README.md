@@ -157,7 +157,7 @@ Every error is an `adelaide::Error` with a message in `what()`, a `code()`, and 
 | `WrongMaterials` | No segments separate two materials, or one is given for the outside |
 | `SamplingFailed` | Open CASCADE cannot evaluate an edge or the surface |
 
-The functions have no global state, so faces can be meshed in several threads at once.
+The functions have no global state, so faces can be meshed in several threads at once. 128 KB of stack are enough, however large the mesh is.
 
 ### Robustness
 
@@ -171,6 +171,7 @@ Some limits remain:
 
 - Points that are closer than 1e-12 of the largest coordinate count as one, and so do vertices of CAD faces that are closer than 1e-7. What is thinner than that is lost.
 - `h` cannot be smaller than that either: 1e-12 of the largest coordinate. Coordinates and `h` may be as large as 1e30, `h` and the domain as small as 1e-30.
+- More than a billion triangles are an error.
 - `h` is only looked at in places up to `h` apart. A spot that is smaller can be missed, unless `h` grows with the distance from it.
 
 ## Add it to your project

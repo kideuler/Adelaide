@@ -8,6 +8,10 @@
 #include <new>
 #include <random>
 
+#if defined(__unix__) || defined(__APPLE__)
+#include <pthread.h>
+#endif
+
 using namespace adelaide;
 
 namespace {
@@ -481,6 +485,32 @@ TEST(Environment, SeveralThreads)
 {
     for (const auto& use : uses()) checkThreads(use); // they share the input
 }
+
+#if defined(__unix__) || defined(__APPLE__)
+TEST(Environment, SmallStack)
+{
+    // Threads get 512 KB on macOS and 128 KB with musl. However large the mesh is, about 50 KB are
+    // enough.
+    std::function<void()> run = [] {
+        for (const auto& use : uses()) use();
+        EXPECT_GT(triangulate(square(0.01), 0.01).triangles.size(), 20000);
+        std::vector<Point3> star = circle(0, 0, 1, 5000);
+        for (std::size_t k = 0; k < star.size(); k += 2) star[k] = {star[k].x / 9, star[k].y / 9};
+        EXPECT_EQ(triangulate(loops({star}, 10), 10).triangles.size(), star.size() - 2);
+    };
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    ASSERT_EQ(pthread_attr_setstacksize(&attributes, 128 * 1024), 0);
+    const auto start = [](void* p) -> void* {
+        (*static_cast<std::function<void()>*>(p))();
+        return nullptr;
+    };
+    pthread_t thread;
+    ASSERT_EQ(pthread_create(&thread, &attributes, start, &run), 0);
+    pthread_join(thread, nullptr);
+    pthread_attr_destroy(&attributes);
+}
+#endif
 
 // ---- Shapes that could take very long ----
 

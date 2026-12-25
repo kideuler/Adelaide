@@ -6,6 +6,11 @@
 #include <BRepAlgoAPI_BuilderAlgo.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCone.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakeSphere.hxx>
+#include <BRepPrimAPI_MakeTorus.hxx>
 #include <GeomAPI_Interpolate.hxx>
 #include <Geom_Ellipse.hxx>
 #include <Geom_Line.hxx>
@@ -40,6 +45,22 @@ TopoDS_Wire anyWire(Random& random, double x, double y, double r)
     if (kind == 3) return polygon(corners);
     corners.push_back(corners[0]);
     return wireOf({polylineEdge(corners)});
+}
+
+TopoDS_Shape anySolid(Random& random)
+{
+    const gp_Pnt o(random.number(-1, 1), random.number(-1, 1), random.number(-1, 1));
+    const gp_Dir up(0, 0, 1),
+        anywhere(random.number(-1, 1), random.number(-1, 1), random.number(0.1, 1));
+    const gp_Ax2 axes(o, random.oneIn(2) ? up : anywhere);
+    const double r = random.number(0.3, 1.2), height = random.number(0.5, 2);
+    switch (random.below(5)) {
+    case 0: return BRepPrimAPI_MakeBox(axes, r, 2 * r, height);
+    case 1: return BRepPrimAPI_MakeCylinder(axes, r, height);
+    case 2: return BRepPrimAPI_MakeCone(axes, r, random.oneIn(2) ? 0 : 0.5 * r, height);
+    case 3: return BRepPrimAPI_MakeSphere(axes, r);
+    default: return BRepPrimAPI_MakeTorus(axes, r, random.number(0.2, 0.8) * r);
+    }
 }
 
 /// A face in the xy plane, whose edges are replaced by many short lines.
@@ -238,6 +259,27 @@ TEST(RandomFaces, Partitions)
         for (const TopoDS_Face& face : faces)
             if (!BRepCheck_Analyzer(face).IsValid()) return;
         checkFaces(random, faces, 1e-3); // the curves do not meet exactly
+    });
+}
+
+TEST(RandomFaces, SectionsOfSolids)
+{
+    runCases(40, [](Random& random) {
+        // Solids that may overlap divide a plane. Open CASCADE finds the curves in which they meet.
+        const TopoDS_Face plane = BRepBuilderAPI_MakeFace(XY, -1.5, 1.5, -1.5, 1.5);
+        NCollection_List<TopoDS_Shape> shapes;
+        shapes.Append(plane);
+        for (int k = 1 + random.below(4); k > 0; --k) shapes.Append(anySolid(random));
+        BRepAlgoAPI_BuilderAlgo fuse;
+        fuse.SetArguments(shapes);
+        fuse.Build();
+        ASSERT_FALSE(fuse.HasErrors());
+        std::vector<TopoDS_Face> faces;
+        for (NCollection_List<TopoDS_Shape>::Iterator it(fuse.Modified(plane)); it.More();
+             it.Next())
+            faces.push_back(TopoDS::Face(it.Value()));
+        if (faces.empty()) return; // no solid is there
+        checkFaces(random, faces, 1e-3);
     });
 }
 
