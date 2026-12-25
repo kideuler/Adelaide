@@ -138,14 +138,14 @@ The faces must not overlap, and must share the edges where they touch. `BRepAlgo
 | `interior` | `Left` | `EvenOdd` ignores the direction of the segments |
 | `normal` | from the input | Side of the plane that the triangles face. With `Left` it follows from the loops, and a value only checks them |
 | `smoothingSweeps` | 3 | 0 turns smoothing off |
-| `planeTolerance` | 1e-3 | Allowed distance from the plane, in units of `h` |
-| `maxHalvings` | 5 | How often the pieces of a CAD edge may be [halved](docs/algorithm.md#32-chords-that-cross) where `h` is too coarse for them, for example along thin layers |
+| `planeTolerance` | 1e-3 | Allowed distance from the plane, in units of `h`, or of the domain if that is smaller |
+| `maxHalvings` | 20 | How often a piece of a CAD edge may be [halved](docs/algorithm.md#32-chords-that-cross) where `h` is too coarse for it, for example along thin layers |
 
 The first two are for 1D meshes only; a CAD face has a direction.
 
 ### Errors
 
-Every error is an `adelaide::Error` with a message in `what()`, a `code()`, and in `edges()` the edges that it is about. What your own `h` throws is passed on.
+Every error is an `adelaide::Error` with a message in `what()`, a `code()`, and in `edges()` the edges that it is about. What your own `h` throws is passed on, and too little memory is a `std::bad_alloc`.
 
 | `ErrorCode` | |
 | --- | --- |
@@ -158,6 +158,20 @@ Every error is an `adelaide::Error` with a message in `what()`, a `code()`, and 
 | `SamplingFailed` | Open CASCADE cannot evaluate an edge or the surface |
 
 The functions have no global state, so faces can be meshed in several threads at once.
+
+### Robustness
+
+Whatever the input is, you should get a valid mesh or an error that says why, never a broken mesh, a crash or a program that does not end. All decisions about the triangles are exact, and the time hardly depends on the shape. There is a test for every problem that was found on the way, and more tests with random input. These can run for as long as you like:
+
+```sh
+ADELAIDE_TEST_SECONDS=600 build/tests/adelaide_tests --gtest_filter='Random*'
+```
+
+Some limits remain:
+
+- Points that are closer than 1e-12 of the largest coordinate count as one, and so do vertices of CAD faces that are closer than 1e-7. What is thinner than that is lost.
+- `h` cannot be smaller than that either: 1e-12 of the largest coordinate. Coordinates and `h` may be as large as 1e30, `h` and the domain as small as 1e-30.
+- `h` is only looked at in places up to `h` apart. A spot that is smaller can be missed, unless `h` grows with the distance from it.
 
 ## Add it to your project
 

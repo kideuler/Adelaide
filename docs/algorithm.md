@@ -16,13 +16,9 @@ A valid constrained Delaunay triangulation (CDT) covers the domain at every step
 triangulate(faces, h):                              // CAD faces: src/occt.cpp
     if h is a function: h = limitSizes(h, faces)    // §3.3
     D = collect(faces, h)                           // §3.1, the edges of all faces, each of them once
-    halvings[e] = 0 for every edge e                // each one doubles that edge's sample count
-    repeat:
-        B = sample(D, h, halvings)                  // §3.1
-        E = coarseEdges(B)                          // §3.2: something lies between a chord and its curve
-        halvings[e] += 1 for e in E unless halvings[e] = maxHalvings
-    until nothing has changed
-    if coarseEdges(B, strict) is not empty: throw Crossing   // a larger maxHalvings or a smaller h may help
+    B = sample(D, h)                                // §3.1
+    keepApart(B)                                    // §3.2: more points where a chord cuts something off
+    keepAreas(B)                                    // §3.2: more points where a face would grow too much
     return fill(B, h)
 
 triangulate(B, h):                                  // a 1D mesh: src/triangulate.cpp
@@ -57,7 +53,8 @@ segment s     a, b (vertices), edge (id of its curve), w (winding jump, §3)
 ```
 
 ```
-orient(a,b,c)    > 0 if a, b, c turn left
+turn(a,b,c,d)    > 0 if the direction c → d is to the left of a → b
+orient(a,b,c)    = turn(a,b,a,c): > 0 if a, b, c turn left
 incircle(t,x)    > 0 if x is strictly inside the circumcircle of t
 newTri(a,b,c)    new triangle without neighbours, segments or material; sets v2t of a, b, c
 sideOf(t,a,b)    the i for which edge i of t runs a → b
@@ -66,19 +63,23 @@ findEdge(a,b)    (t,i) whose edge i joins a and b in either direction, or NONE;
 apex(t,i)        the vertex of t.n[i] that is not on edge i
 ```
 
-`orient` and `incircle` must return the exact sign. `src/predicates.cpp` follows Shewchuk \[4\]: a quick test with an error bound, and exact arithmetic if that cannot tell. It must be compiled without fast-math. All other arithmetic is plain `double`.
+The first three must return the exact sign. `src/predicates.cpp` follows Shewchuk \[4\]: a quick test with an error bound, and exact arithmetic if that cannot tell. That needs plain IEEE arithmetic, so the CMake target turns `-ffast-math` off, even if the project around it uses that. While the library runs, results are rounded to the nearest number and floating-point traps are off, whatever the caller has set. All other arithmetic is plain `double`.
 
 New triangles reuse the slots of deleted ones, so the triangle array has no gaps.
 
 | Constant | Value | Meaning |
 | --- | --- | --- |
 | `R_LIM` | √½ ≈ 0.7071 | largest circumradius of a DONE triangle, in units of `h` (equilateral: 0.577) |
+| `CLEARANCE` | 0.4 | how close a new point may come to a segment, in units of `h` (§7.2) |
 | `Options::smoothingSweeps` | 3 | smoothing sweeps; more change almost nothing |
-| `Options::maxHalvings` | 5 | how often the pieces of an OCC edge may be halved |
-| `Options::planeTolerance` | 1e-3 | allowed out-of-plane distance, in units of `h` |
+| `Options::maxHalvings` | 20 | how often a piece of an OCC edge may be halved (§3.2) |
+| `Options::planeTolerance` | 1e-3 | allowed out-of-plane distance, in units of `h`, or of the domain if that is smaller |
 | `SizeField::maxGrowth` | 1.3 | how much longer than its neighbours an edge may be, about (§3.3) |
-| `touching` | 1e-7, at most 1e-6 of the smallest `h` at a vertex | what is closer counts as one place in a CAD model (§3.1). 1e-7 is `Precision::Confusion()` |
-| `tol` | 1e-12 · largest coordinate, at most 1e-3 of the smallest `h` on the boundary | the same in a 1D mesh, where it only has to cover rounding errors (§5) |
+| `touching` | 1e-7, at most 1e-6 of the smallest `h` at a vertex, at least `err` | vertices and edges that are closer touch each other in a CAD model (§3.1). 1e-7 is `Precision::Confusion()` |
+| `err` | 2e-15 · largest number in the formulas of the curves, at most 1e-7 | how wrong the points of CAD edges may be |
+| `tol` | 1D mesh: min(1e-12 · largest coordinate, 1e-3 · smallest `h` on the boundary). CAD faces: max(min(max(1e-12 · largest coordinate, 10 · `err`), 1e-3 · shortest segment), `err`) | what is closer counts as one place in the 1D mesh, where that only has to cover rounding errors (§3.2, §5) |
+
+The numbers have limits, too. No coordinate and no `h` may be larger than 1e30, neither `h` nor the domain smaller than 1e-30, and `h` must not be so small that the coordinates are too coarse for it (§4). Within that, all products in the predicates stay far away from overflow and underflow.
 
 ## 3. Sample the boundary
 
@@ -104,13 +105,13 @@ connect():                                          // "close": closer than touc
     for each two parts of edges between the same two vertices:
         if the middle of one is close to the other and no face lies between them: throw Crossing
 
-sample(D, h, halvings):
+sample(D, h):
     point i − 1 = position of verts(i)
     for each edge e:
         L = length of e;  longest = L/3 if e is closed, else L
         for each part of e between two of its vertices:
             N = ∫ ds / min(h, longest) along the part           // its length in units of h
-            n = max(1, ceil(N − 1e-6)) · 2^halvings[e]
+            n = max(1, ceil(N − 1e-6))
             add n segments with equal shares of N, with this edge, w[e], left[e] and right[e]
 ```
 
@@ -119,8 +120,10 @@ sample(D, h, halvings):
 - **Use `ceil`, not `round`.** The guarantees in §7.4 need every segment to be at most `h` long.
 - **Closed edges** get at least three segments of similar length, so that they enclose something.
 - **Corners inside an edge**, such as those of a polyline, are not cut off. A corner is where a curve turns by more than 20° at once and where the way over it is a detour of more than 0.003 `h`. So neither a polygon with many sides that stands for a circle nor a curve that trembles gets more points than `h` asks for.
-- **Arc length** comes from a table of points on the curve, dense enough that no chord is longer than 1.002 `h`. `GCPnts_UniformAbscissa` gives the same points but can take a second for one long spline.
+- **Arc length** comes from a table of points on the curve, dense enough that no chord is longer than 1.002 `h`. `GCPnts_UniformAbscissa` gives the same points but can take a second for one long spline. How long a short piece is (§3.2) is measured on the curve itself.
+- **Rounding errors.** The centre of a flat arc is far away, so the points of the arc are less exact than their own coordinates suggest. The same is true of a shape that a `TopLoc_Location` brings back from far away. `err` allows for that.
 - **Edge order is irrelevant.** The result is an unordered set of segments, so `BRepTools_WireExplorer` is not needed.
+- **Broken edges** are an error, `SamplingFailed`: one that is infinitely long, that does not go through its vertices, or that Open CASCADE cannot evaluate.
 - **Versions.** The code compiles unchanged on OCCT 7.6.3 and 8.0.2. Each header has the name of its class.
 - **`w` is the winding number left of `a → b` minus the one right of it.** Where it is 0 the domain is on both sides: between two faces, on slits (edges that a face uses in both directions) and on INTERNAL edges. Such segments stay in the mesh as constraints but do not separate inside from outside.
 - **An edge between two faces is sampled once.** The triangles on both sides use the same segments, so the mesh conforms to the interface.
@@ -130,32 +133,63 @@ sample(D, h, halvings):
 
 ### 3.2 Chords that cross
 
-A chord cuts off what lies between it and its curve. A point there would end up on the wrong side of the edge: outside the domain, or in another material. So the edge needs more points.
+A chord cuts off what lies between it and its curve. A point there would end up on the wrong side of the edge: outside the domain, or in another material. So the edge needs more points there.
 
 ![Chords that cross, and the same faces after halving](images/chords.svg)
 
 ```
-coarseEdges(B):
-    for each segment s of an edge that is not straight, with the piece C of the curve that it stands for:
-        if another segment joins the same two vertices: take the edge of s
-        for each point x of B, except the ends of s:
-            if x is between s and C: take the edge of s
-            if s takes more than 9/10 of the space between x and C: take it too, unless `strict`
+keepApart(B):
+    changed = all edges;  added = all points of B
+    while changed is not empty:
+        E = coarse(changed, added), except the segments that come from maxHalvings halvings
+        add a point in the middle of each piece in E                        // half way along the curve
+        changed = the edges of E;  added = the new points
+    if coarse(all edges, all points, strict) is not empty: throw Crossing   // more halvings may help
+
+coarse(changed, added):
+    for each new segment s of a changed edge and each point x of B near s, and
+    for each other segment s and each point x in added near s, unless x is at an end of s:
+        C = the piece of the curve that s stands for
+        if x is between s and C, or no more than tol/2 beyond C: take s
+        if s takes more than 9/10 of the space between x and C: take s too, unless `strict`
+    if two segments join the same two vertices: take both of them
+    leave out the straight ones
 
 x is between s and C if the loop out of C and s winds around it:
     | angle through which x sees a point move along C − angle through which it sees s | is 2π, not 0
 ```
 
-- **In the picture** two arcs touch. Only the outer one is taken, because the points of the inner one are between its chords and the arc. More points on the inner arc would not help.
+- **In the picture** two arcs touch. Pieces of the outer one are halved, because points of the inner one are between its chords and the arc. More points on the inner arc would not help against that. The inner circle gets some because of the area, see below.
+- **Only what is in the way is halved.** So a crescent gets many points in its tips, where it is thin, and few elsewhere. This has an end: where the crescent is thinner than `tol`, its two sides become one (§5.4).
 - **The angle** is found by bisecting `C` as long as it is close enough to go around `x`.
-- **Few points are near a segment.** A k-d tree finds them.
+- **Few points are near a segment.** `C` is inside an ellipse whose foci are the ends of `s`. A tree finds the points in a strip around `s` that is as wide as that, and another tree the segments in whose strips a new point is. Strips can run in any direction, so they hardly overlap even in a stack of thin layers. Boxes would.
+- **Only what has changed is looked at again.** Points are only ever added, so a piece that is too coarse stays so until it is halved, and the order does not matter.
 - **Straight edges** are never taken. If two of them cross, so do the faces, and that is an error.
+- **Where edges cross**, no number of points helps. So all edges together get no more than 32 times the segments that they start with, or a million if that is more, and never more than ten million.
 
 **Nothing else can go wrong.** If no point is between a chord and its curve, the chords divide the plane in the same way as the curves:
 
 1. *Chords do not cross.* Let `p` and `q` be the chords of two pieces `P` and `Q`. The loops `P + p` and `Q + q` cross an even number of times, like any two loops. `P` and `Q` do not cross, since the faces are valid. If `p` and `q` crossed, they would do so once, so one of the numbers "`p` with `Q`" and "`P` with `q`" would be odd and the other even. Say that `P` crosses `q` an even number of times. Then `q` crosses the loop `P + p` an odd number of times, so one end of `q` is inside that loop: a point between a chord and its curve.
 2. *Edges keep their order around a vertex*, by the same kind of argument.
 3. *Every point stays in its region.* Replacing a piece by its chord changes the winding number of a loop around `x` by that of `P + p`, which is 0.
+
+**Areas.** Such a mesh is valid, but a thin layer around a disk, for example, can become much larger in it. What a chord cuts off from the disk goes to the layer, and that can be more than the layer itself.
+
+```
+keepAreas(B):
+    repeat:
+        for each face: gain = Σ over its edges of the area between the chords and the curve,
+                              which counts < 0 where the chords cut it off from the face
+        level[e] = 0 for each edge e
+        while a face has gain > ¼ of its area:
+            level[e] += 1 for those of its edges e that add most per length,
+                as far as maxHalvings and the number of segments allow
+        halve the pieces of each edge e until every one comes from level[e] halvings at least
+        halve what keepApart would halve because of the new points
+    until nothing has changed
+```
+
+The area between a chord and its curve comes from inscribed triangles, by the rule of Archimedes for parabolas: the next ones add up to a quarter. Where they do not, or where the edge has few pieces, smaller triangles are looked at. Halving leaves about a quarter of that area, so the number of halvings is known in advance. A face that is less than 1e-7 wide on average is left alone, since that is nothing for Open CASCADE.
 
 ### 3.3 Sizes that grow too fast
 
@@ -188,7 +222,7 @@ visit(a, b, c, d):
     if ab or cd is longer than the size at a corner, or than a tenth of the domain:
         halve both;  visit the two parts
     else for each side pq:
-        if size(p) < size(q) and size(q) > 1.05·size(p) + g·|p − q|: p is a source
+        if size(q) > size(p) + (g + 0.05)·|p − q|: p is a source      // a little faster will do
 ```
 
 - **The triangles** are a CDT of the boundary alone (§5, §6), which takes hardly any time. In a CAD face each curved edge first gets 10 segments or more, because `h` may be small between a curve and a chord. If these cross each other, fewer have to do.
@@ -196,23 +230,25 @@ visit(a, b, c, d):
 - **Several passes**, because a source makes the sizes around it smaller. So the next look takes smaller steps there and can find more, for example the rest of a thin line. Mostly the third pass finds nothing.
 - **A tree of boxes** finds the sources that matter for `x`, starting with the smallest `h(y) + g·|x − y|`.
 - **`interpolate`** makes a function that is linear in the triangles of another mesh. Those are the ones to look at then, and that takes no calls at all. Outside of that mesh, `size` is that of the nearest place in it.
-- **Far too small `h`.** The look also adds up how many triangles there will be. At one million, a thousand places all over the domain tell whether it will be more than 10⁹. Then it is an error, not a program that never ends.
+- **Far too small `h`** must be an error, not a program that never ends. So the look also adds up how many triangles there will be. At one million, and whenever that number has doubled, it asks for `h` in a thousandth as many places all over the domain, and in as many in each of the quadrilaterals that it is just dividing. If `h` is far too small in one spot, the look has got stuck there, so some of those are inside. More than 10⁹ triangles are an error.
 - **`h` is never called outside the domain**, where it may have no value. The one exception is the space between a curved CAD edge and its chords.
 
-What can be missed is a spot that is smaller than the distance between those places, and a jump in the middle of a hole of the other mesh, if the new domain does not have that hole.
+What can be missed is a spot that is smaller than the distance between those places, and a jump in the middle of a hole of the other mesh, if the new domain does not have that hole. If the front runs into something like that, see §7.3.
 
 ## 4. Project to 2D
 
 ```
 toPlane(B, h):
-    weld points that are closer than tol
+    weld points that are closer than tol            // they get the position of the first one
     at each point require Σ w of starting segments = Σ w of ending ones   // else OpenBoundary
-    c = mean of B.points
-    A = ½ Σ_segments w · (a − c) × (b − c)              // 3D area vector: outer loop minus holes
-    require |A| ≥ 1e-12 · max|p − c|²                   // else WrongLoops: nothing is enclosed
+    c = mean of B.points;  s = one of them;  f = the one that is farthest from s
+    require |f − s| ≥ 1e-30                             // else WrongLoops: all points are in one place
+    M = the longest of the vectors (f − s) × (p − s)
+    require |M| > 1e-12 · |f − s|²                      // else WrongLoops: all points are on a line
+    A = ½ Σ_segments w · (a − s) × (b − s)              // 3D area vector: outer loop minus holes
     require A · wanted normal ≥ 0, if there is one      // else WrongLoops
     N = A / |A|                                         // the oriented face normal
-    require |(p − c)·N| ≤ planeTolerance · min(h, max|p − c|) for all points   // else NotPlanar
+    require |(p − c)·N| ≤ planeTolerance · min(h, |f − s|) for all points      // else NotPlanar
     e = coordinate axis with the smallest |component| in N
     U = normalise(e − (e·N) N)
     V = N × U
@@ -221,7 +257,9 @@ toPlane(B, h):
     return (O, U, V)
 ```
 
+- **Loops that cancel each other**, as in a figure eight, have no `A`. Then `N` is `M / |M|`, on the wanted side or upwards. What is wrong with the loops shows in the plane, where the message can name their edges.
 - **Coordinate planes are exact.** In a plane such as z = 5 the projection only drops a coordinate. In other planes it rounds by far less than `tol`.
+- **`h` can be too small for the coordinates.** Numbers next to 1 are 1e-16 apart, so no point can be closer to another one. An `h` of less than 2e-15 of the largest coordinate in a coordinate plane is an error; how far that plane is from the origin does not matter. In other planes, and if `h` is a function, the limit is 1e-12.
 - **Faces.** The wanted normal is that of the first face. The surfaces have to be planes too: if one is not a `Geom_Plane`, 9 × 9 of its points are checked. So a dome bounded by a flat circle is refused.
 - **`Interior::EvenOdd`.** For a 1D mesh whose segments have no direction, `N` comes from the points alone, and all sums of `w` only have to be even.
 
@@ -238,9 +276,9 @@ insert(X, seed, id = NONE):                         // X must be inside the circ
             if t.s[i] = NONE and u ≠ NONE:          // never cross a segment
                 if u in cavity: continue            // test with a per-triangle stamp
                 if incircle(u, X) > 0: append u to cavity; continue
-            append (a = t.v[i+1], b = t.v[i+2], u, s = t.s[i]) to rim
-
-    if any rim edge has orient(a, b, X) ≤ 0: return NONE   // a segment hides X; nothing changed
+            a = t.v[i+1];  b = t.v[i+2]
+            if orient(a, b, X) ≤ 0: return NONE     // a segment hides X; nothing changed
+            append (a, b, u, s = t.s[i]) to rim
 
     x = id if given, else a new vertex at X
     delete the triangles of the cavity              // no segment between them: all have the same mat
@@ -265,9 +303,9 @@ buildCDT(segments):
     last = newTri(super vertices (c.x − D, c.y − D), (c.x + D, c.y − D), (c.x, c.y + D))
     for each boundary point k:                      // in the order described below
         t = locate(P[k], last)
-        if a vertex m of t is closer than tol to P[k]: replace k by m in all segments; continue
-        insert(P[k], t, k);  last = v2t[k]
-    for each segment s with s.a ≠ s.b: recover(s.a, s.b, s)
+        if a vertex m is closer than tol to P[k]: replace k by m in all segments; continue
+        insert(P[k], t, k);  last = v2t[k]          // m would be a corner of t or on the rim of the cavity
+    for each segment s with s.a ≠ s.b: recover(s)   // in random order
     if any crossing was noted: throw Crossing(all of them)
 
 locate(X, t):                                       // only valid while there are no segments
@@ -279,61 +317,88 @@ A finite super triangle is safe because the outer loop is enforced next and ever
 
 **Tolerance.** `tol` covers rounding errors, for example where regions are computed one after the other: 0.3 is not 0.1 + 0.2, and a corner of one region is rarely exactly on a slanted side of another. Without it, such regions would be torn apart by cracks too thin to see. All decisions about the triangles themselves are still exact.
 
-**Order.** Going along a smooth boundary point by point can take quadratic time. The points are inserted in random rounds of doubling size instead, each sorted along a Hilbert curve \[5\].
+The other side of it: what is thinner than `tol` vanishes. Two lines that close to each other become one, see §5.4.
+
+**Order.** Going along a smooth boundary point by point can take quadratic time. The points are inserted in random rounds of doubling size instead, each sorted along a Hilbert curve \[5\]. Points that share a cell of its grid are sorted along a finer curve of their own, so clusters of any size do no harm. Segments through a stack of thin layers can take quadratic time too if they come one after the other, so their order is random.
 
 ### 5.3 Recover the segments \[3\]
 
 ```
-recover(a, b, s):
+recover(s):
+    a, b = s.a, s.b                                 // swapped if that takes a turn around fewer triangles
     if findEdge(a, b) = (t, i):
+        for m in t.v[i], apex(t, i): if isOn(m): return split(m)
         s2 = t.s[i]
         if s2 = NONE: set s on both sides of the edge
-        else if s2.edge = s.edge: merge s into s2   // a slit, or a side that two regions share
-        else: note the crossing (s2, s)
+        else if s2.edge = s.edge: merge s into s2   // in a 1D mesh: a slit, or a side of two regions
+        else: note that s covers s2                 // §5.4
         return
 
-    // collect the edges crossed by a → b
+    // go along a → b
     for each triangle t around a, p → q being its edge opposite a:
-        for m in p, q: if isOn(m): return split(a, m, b, s)
+        for m in p, q: if isOn(m): return split(m)
         if orient(a, b, p) < 0 < orient(a, b, q): stop here and keep t, p, q
-    crossed = empty queue
+    right = [a, p];  left = [a, q];  crossed = [t]  // the vertices on either side, and the triangles
     loop:
-        if edge (p, q) carries a segment s2: note the crossing (s2, s); return      // s is left out
-        crossed.push(p, q)
-        step across (p, q) into the next triangle;  r = its third vertex
-        if r = b: break
-        if isOn(r): return split(a, r, b, s)
-        if orient(a, b, r) > 0: q = r  else: p = r
+        if edge (p, q) carries a segment s2: note the crossing (s2, s)
+        step across (p, q) into the next triangle and append it to crossed;  r = its third vertex
+        if r = b: append b to left and right;  break
+        if isOn(r): return split(r)
+        if orient(a, b, r) > 0: q = r, append r to left  else: p = r, append r to right
+    if a crossing was noted: return                 // s is left out
 
-    // flip them out of the way
-    fresh = []
-    while crossed is not empty:
-        (x, y) = crossed.pop_front()
-        r, d = the two vertices opposite (x, y), with r, x, y counter-clockwise
-        if orient(r, x, d) ≤ 0 or orient(r, d, y) ≤ 0: crossed.push_back(x, y); continue  // not convex
-        still = r, d ∉ {a, b} and orient(a, b, r), orient(a, b, d) have opposite signs
-        if still, in one of four cases at random: crossed.push_back(x, y); continue
-        flip (x, y) into (r, d)
-        if still: crossed.push_back(r, d)  else: fresh.push(r, d)
-    set s on both sides of (a, b)
-    lawson(fresh)
+    delete the triangles in crossed
+    fill the space beside s with cdtOf(left) and cdtOf(right reversed), and set s between them
+
+cdtOf(v₀ … vₙ):                                     // v₀ and vₙ are on s, the others all on its left
+    take v₁ … vₙ₋₁ out of the chain in random order until one is left,
+        but never one that is closer to s than both of its neighbours are at that time
+    start with the triangle of that one, v₀ and vₙ
+    for each of the others, x, the last one first:
+        p, q = its neighbours when it was taken out // p–q is on the hull
+        if orient(x, p, q) ≥ 0:
+            add newTri(x, p, q);  lawson([edge p–q])
+        else:                                       // x is inside
+            insert(x, the triangle that is reached by going from p straight to x)
+            recover the segments x–p and x–q
+            take away the triangle (x, p, q)
 
 isOn(m):
     orient(a, b, m) = 0 and m is ahead of a, or
     m is closer than tol to the line a–b, and closer to a and to b than they are to each other
 
-split(a, m, b, s):                                  // vertex m lies on segment s
+split(m):                                           // vertex m lies on segment s
     s2 = a copy of s from m to b;  s.b = m
-    recover(a, m, s);  recover(m, b, s2)
+    recover(s);  recover(s2)
 
 merge(s, s2):                                       // s, s2 join the same vertices; if in opposite
     s2.w += s.w                                     // directions, turn s around first: −w, left ↔ right
     for each side: s2 takes the material of s if it names none; two different ones: throw WrongMaterials
 ```
 
-The random choice makes sure that the loop ends. Without it, nothing rules out that flips from one crossing edge to another undo each other for ever.
+- **Why `cdtOf` can trust `orient`.** The edges that `s` crossed lead from each `v` straight to `s`, in the same order and without crossing each other. So with any of the `v` left out, the space between the chain and `s` is still a flat sheet, though it may overlap itself. The rule about the neighbours makes sure that its angle at `x` is less than 360°. Then the sign of `orient` tells whether `x` sticks out or is inside. If `s` goes around the end of an edge, one vertex is in the chain twice, and the rule covers that as well.
+- **`x` inside.** Then `x` cuts off the corner between `p` and `q`, and with it triangles in whose circumcircle it is not. Joining all vertices around them to `x`, which is enough in the first case, would not always give a Delaunay triangulation. So `x` goes in like any other point, and the two segments are recovered inside the sheet. That is the same task with fewer vertices.
+- **Time.** Because of the random order, the time is about proportional to the number of edges that `s` crosses.
 
-### 5.4 Flips
+### 5.4 Layers that vanish
+
+Two segments of different edges in one place can be a mistake: regions overlap there, or touch without a common edge. But it is all right if a layer between the two is only thinner than `tol` there, as in the tips of a crescent. Their materials tell.
+
+```
+joinLayers():
+    for each place with more than one segment, all of them seen in the same direction:
+        for each material m that one of them names on its left and another one on its right:
+            there is a layer of m between those two, which has to go on somewhere (§6)
+        if there is none beside one of them: note a crossing
+        put one segment in their place:
+            w = Σ w of all
+            matLeft = the material that is named more often on the left than on the right
+            matRight = the other way round
+```
+
+In CAD faces a segment without a material on one side has the outside there. So a gap between two faces is a layer too, and so is the inside of a drop, whose outline is a single edge. In a 1D mesh the name may just be missing, so without one it is a crossing.
+
+### 5.5 Flips
 
 ```
 flip(t, i):                                         // t = (a,b,c), u = t.n[i] = (d,c,b), shared edge b–c;
@@ -369,11 +434,15 @@ carve():
         if two of them differ, or if the region is outside (wind = 0) and has one: throw WrongMaterials
         t.mat = mat for all its triangles
 
+    for each place where a layer of a material vanished (§5.4):
+        require a triangle of that material at one end of the segment,
+            or at the end of a chain of such places                 // else throw Crossing
+
     delete the triangles with wind = 0;  set n = NONE where they touched a kept one;  refresh v2t
     for each segment that is left: matLeft, matRight = mat of the triangles on its two sides, or 0
 ```
 
-A winding number other than 0 or 1 means that a loop runs the wrong way, or that a hole is outside the outer loop.
+A winding number other than 0 or 1 means that a loop runs the wrong way, or that a hole is outside the outer loop. A layer of which nothing is left is an error as well: then two regions cover each other, or one is too thin everywhere.
 
 With `Interior::EvenOdd`, crossing a segment with odd `w` turns 0 into 1 and 1 into 0. Afterwards every segment gets the direction that it should have had.
 
@@ -413,11 +482,17 @@ idealPoint(t, i):
     H(h) = sqrt(max(h² − l²/4, h²/2))                       // apex height for two sides of length h
     h1 = mean of h at A and B
     G = M + min(H(h1), q)·n                                 // a first guess
-    h2 = h at G if G is in the domain, else h1
-    return M + min(H((h1 + h2)/2), q)·n
+    if a segment is between M and G: return NONE
+    h2 = mean of h1 and h at G
+    X = M + min(H(h2), q)·n
+    if h2 > h1 and a segment is between M and X: return NONE
+    if a segment is closer to X than CLEARANCE·h2: return NONE
+    return X
 ```
 
 The two sides end at the apex, so their `h` depends on where that is. One guess is enough. If `h` is a constant, the guess is the result.
+
+The last test only matters where segments are longer than `h`, since others keep points farther away by themselves (§7.4). A point right beside a long segment would give a triangle without a height. To see whether a segment is in between, it is mostly enough to look at the next one or two triangles on the way from `M`. After 50 of them, and for the last test, a tree of all segments (§3.2) tells. In the last test only long segments matter: `X` sees no vertex closer than `d = R − q + min(H, q)` (§7.4), so a segment can only come closer than `c = CLEARANCE·h2` if it is longer than `2·sqrt(d² − c²)`.
 
 The cap at `q` replaces the classic "connect to a nearby front node" rule. Close to an opposing front the circumcentre is close too, so the step shortens, or the triangle is already DONE.
 
@@ -448,6 +523,8 @@ wake(t):                                            // the front has reached t's
 
 Duplicate queue entries are harmless. An entry whose `r` is not that of the triangle in the slot is out of date. Taking the largest circumradius first matters: see §10. Largest means in units of `h`.
 
+**Surprises.** If `h` is a function, the front stops when it has made twice as many triangles as expected (§3.3) and 10,000 more. Then `h` is far smaller in some place than anybody knew. Another look, now at the triangles that the front has made, finds the rest of that place, and everything after §3 starts again with the new sizes. Each time at least twice as many triangles are expected, so this comes to an end.
+
 ### 7.4 Why it works
 
 With exact predicates, every segment at most `h` long, and lengths in units of `h`:
@@ -459,7 +536,7 @@ With exact predicates, every segment at most `h` long, and lengths in units of `
 
 Worse angles come only from segments shorter than `h/2` (short CAD edges, halved edges), sharp corners, and gaps narrower than `h`.
 
-Longer segments are allowed, but then only the validity of the mesh is guaranteed. `splitLongSegments` cuts them.
+Longer segments are allowed, but then only the validity of the mesh is guaranteed, and that new points stay `CLEARANCE·h` away from them. `splitLongSegments` cuts them.
 
 If `h` is a function, termination follows in the same way from its smallest value. The other statements hold approximately, because sizes a distance of `h` apart differ by no more than a factor of about `maxGrowth`.
 
@@ -479,7 +556,7 @@ optimise():
 quality(a,b,c) = 2√3 · cross(b − a, c − a) / (|ab|² + |bc|² + |ca|²)    // 1 = equilateral, ≤ 0 = inverted
 ```
 
-A move is accepted only if the worst triangle improves, so nothing inverts. The limit is 1e-10 and not 0 because the quality is rounded. The final `lawson` leaves a CDT.
+A move is accepted only if the worst triangle improves, so nothing inverts. The limit is 1e-10 and not 0 because the quality is rounded. The final `lawson` leaves a CDT. The loop ends early when no vertex has moved by more than a hundredth of the way to a neighbour. That takes 10 or 20 sweeps, and it is never more than 100.
 
 ## 9. Output
 
@@ -526,9 +603,19 @@ lift(O, U, V):
 | Faces that touch without a common edge | Crossing (§3.1) |
 | REVERSED face, face with a `TopLoc_Location` | normal direction, placement |
 | Open wire | error in §4 |
+| Points in a flat strip, with several segments among them | points that cut corners off (§5.3) |
+| Long segments beside fine ones | `CLEARANCE` (§7.2) |
+| Rings, waves and crescents that are 1/100 000 as thick as long | areas (§3.2) |
+| Crescents, lenses, drops and waves, and gaps of these shapes, that end thinner than `tol` | layers that vanish (§5.4, §6) |
+| Flat arcs, small parts of large curves, shapes moved from far away | `err` (§3.1) |
+| Spirals, stars, stacks of layers, one very fine spot | quadratic time (§3.2, §5.2, §5.3, §7.2) |
 | `h` that grows from a point, a line, a circle, or in waves | edges as long as wanted (§3.1, §7.2) |
 | `h` that jumps, with spots and wavy lines anywhere | sources (§3.3) |
 | Loops of refinement, one fine point in a coarse mesh, another domain than before | `interpolate` (§3.3) |
+
+**Limits.** `robustness_test.cpp` and `occt_robustness_test.cpp` have a test for each problem that was found by going to the limits: the largest and smallest numbers, an `h` that is far too small, other rounding modes, floating-point traps, little memory, several threads, curves that Open CASCADE cannot evaluate, and shapes that took quadratic time. `fast_math` builds the library within a project that is compiled with `-ffast-math`.
+
+**Random input.** `random_test.cpp` and `occt_random_test.cpp` make up domains: loops on a grid, segments anywhere, regions of any shape, thin layers, plates with holes, overlapping faces cut by `BRepAlgoAPI_BuilderAlgo`, and shapes of any size, at any distance from the origin, with any `h`. Each result must be valid in the sense of the list above, or there must be a good reason for the error. The tests try the same few thousand cases every time. The environment variable `ADELAIDE_TEST_SECONDS` makes each of them go on for that long, and `ADELAIDE_TEST_CASE` is the number of the case to start with.
 
 **Reference numbers** for a plate with two holes, `h` = 1/880 of its length (one core, Release build)
 
@@ -553,12 +640,12 @@ The same for a unit square and `h = 0.0052 + 0.005·sin(200x)·sin(170y)`, which
 ## 11. Extensions
 
 - **Curvature:** raise `n` on curved edges, for example to one segment per 30° of turning. Shorter segments never break §7.4. If their ends are sources with that size (§3.3), the triangles next to them grow gradually.
-- **Faces in different planes:** keep edge samples and `halvings` in a table for the whole shape, so shared edges get identical points.
+- **Faces in different planes:** keep the samples of the edges in a table for the whole shape, so shared edges get identical points.
 
 ## References
 
 1. S. Rebay, "Efficient unstructured mesh generation by means of Delaunay triangulation and Bowyer–Watson algorithm", *J. Comput. Phys.* 106(1), 125–138, 1993. doi:10.1006/jcph.1993.1097
 2. D. J. Mavriplis, "An advancing front Delaunay triangulation algorithm designed for robustness", *J. Comput. Phys.* 117(1), 90–101, 1995. doi:10.1006/jcph.1995.1047
-3. S. W. Sloan, "A fast algorithm for generating constrained Delaunay triangulations", *Comput. Struct.* 47(3), 441–450, 1993. doi:10.1016/0045-7949(93)90239-A
+3. J. R. Shewchuk, B. C. Brown, "Fast segment insertion and incremental construction of constrained Delaunay triangulations", *Comput. Geom.* 48(8), 554–574, 2015. doi:10.1016/j.comgeo.2015.04.006
 4. J. R. Shewchuk, "Adaptive precision floating-point arithmetic and fast robust geometric predicates", *Discrete Comput. Geom.* 18, 305–363, 1997. doi:10.1007/PL00009321
 5. N. Amenta, S. Choi, G. Rote, "Incremental constructions con BRIO", *Proc. 19th Annual Symposium on Computational Geometry*, 211–219, 2003. doi:10.1145/777792.777824
