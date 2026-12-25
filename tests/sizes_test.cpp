@@ -240,6 +240,33 @@ TEST(Sizes, TrianglesAreCountedInAdvance)
 
 double jump(Point3 p) { return p.x < 0.5 ? 0.01 : 0.2; }
 
+TEST(Sizes, OneGuessCanBeFarTooHigh)
+{
+    // While the first square is looked at, the number of triangles in the second one is guessed,
+    // with h at a few places. If it is very small at one of them, that seems to be true for a large
+    // part of the square. But other guesses do not see it.
+    const auto domain = [] {
+        std::vector<std::array<Point3, 3>> triangles;
+        for (const double x : {0, 2}) {
+            triangles.push_back({Point3{x, 0}, {x + 1, 0}, {x + 1, 1}});
+            triangles.push_back({Point3{x, 0}, {x + 1, 1}, {x, 1}});
+        }
+        return triangles;
+    }();
+    const auto smooth = [](Point3 p) { return p.x < 1.5 ? 0.0015 : 0.0019; };
+    Point3 guessed, last;
+    const SizeField watched = [&](Point3 p) {
+        if (p.x < 1.5 && last.x > 1.5) guessed = last;
+        last = p;
+        return smooth(p);
+    };
+    const double before = detail::Sizes(watched, domain).expectedTriangles();
+    ASSERT_GT(guessed.x, 1.5);
+    const SizeField spot = [&](Point3 p) { return length(p, guessed) < 5e-4 ? 1.1e-6 : smooth(p); };
+    const double after = detail::Sizes(spot, domain).expectedTriangles();
+    EXPECT_NEAR(after - before, 2.4 * PI * 5e-4 * 5e-4 / (1.1e-6 * 1.1e-6), 2e5);
+}
+
 TEST(Growth, JumpsAreMadeGentle)
 {
     const TriMesh mesh = meshOf(SQUARE, jump);
@@ -554,6 +581,21 @@ TEST(Adaptive, FarTooFineOutsideTheOldMesh)
     larger.points[0] = {-1, -1};
     expectError(ErrorCode::InvalidInput, "far too many triangles",
                 [&] { triangulate(larger, interpolate(coarse, h)); });
+}
+
+TEST(Adaptive, FarTooFineInManyTriangles)
+{
+    // None of them alone has too many triangles.
+    const auto outside = [](Point3 p) { return length(p, {0.4, 0.3}) - 0.003; };
+    const TriMesh graded =
+        meshOf(SQUARE, [&](Point3 p) { return std::max(1e-4, 0.3 * outside(p)); });
+    std::vector<double> h;
+    for (const Point3& p : graded.points) h.push_back(outside(p) < 0 ? 3e-8 : 0.1);
+    const double time = secondsOf([&] {
+        expectError(ErrorCode::InvalidInput, "far too many triangles",
+                    [&] { triangulate(SQUARE, interpolate(graded, h)); });
+    });
+    EXPECT_LT(time, 0.5 * PATIENCE);
 }
 
 TEST(Adaptive, NeedlesAndInfiniteSizes)

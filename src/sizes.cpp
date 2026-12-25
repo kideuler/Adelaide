@@ -3,6 +3,7 @@
 
 #include <cstdio>
 #include <limits>
+#include <random>
 #include <string>
 #include <tuple>
 
@@ -134,64 +135,53 @@ private:
     struct Place {
         Point3 p;
         double wanted, size;
-        bool isFound = false;
     };
+    using Quad = std::array<Place, 4>; // two of the corners can be the same
 
     Place at(const Sample& s) const { return {s.p, s.value, sizes_.lower(s)}; }
     Place between(const Place& a, const Place& b, double part = 0.5) const;
-    void visit(const std::array<Sample, 3>& t);
-    void visit(Place& a, Place& b, Place& c, Place& d);
-    double needed(const std::array<Sample, 3>& t) const;
-    double estimate(const Corners& part) const;
-    void requireFew() const;
+    std::array<Quad, 2> halvesOf(const std::array<Sample, 3>& t) const;
+    bool halve(Quad& q, Quad& other) const;
+    void visit(const Quad& q);
+    double guessRest(std::minstd_rand& random) const;
 
-    static double areaOf(const std::array<Sample, 3>& t)
+    static double areaOf(const Quad& q)
     {
-        return 0.5 * norm(cross(t[1].p - t[0].p, t[2].p - t[0].p));
+        return 0.5 * norm(cross(q[2].p - q[0].p, q[3].p - q[1].p));
+    }
+    /// About how many triangles there will be, if each corner tells h for a quarter of the area.
+    static double countOf(const Quad& q)
+    {
+        double count = 0;
+        for (const Place& corner : q) count += countTriangles(areaOf(q) / 4, corner.size);
+        return count;
     }
 
     const Sizes& sizes_;
     const Corners& domain_;
     bool isLinear_;
-    double farthest_;   // the places may not be farther apart than this
-    double many_ = 1e6; // triangles, and it is time to find out how many there will be
-    std::vector<std::array<Sample, 4>> around_; // the quadrilaterals that visit() is dividing
+    double farthest_;         // the places may not be farther apart than this
+    std::size_t next_ = 0;    // the first triangle of the domain that is still to be visited, ...
+    std::vector<Quad> ahead_; // ... and parts of the one before it
+    double many_;             // triangles, and it is time to guess how many there will be
 };
 
 Sizes::Look::Look(const Sizes& sizes, const Corners& domain, bool isLinear)
-    : sizes_(sizes), domain_(domain), isLinear_(isLinear), farthest_(sizes.smallest_)
+    : sizes_(sizes), domain_(domain), isLinear_(isLinear), farthest_(sizes.smallest_),
+      many_(std::max(1e6, 10 * double(domain.size())))
 {
-    std::size_t worst = 0;
-    double most = 0;
-    for (std::size_t k = 0; k < domain.size(); ++k) {
-        for (const Sample& s : domain[k])
-            farthest_ = std::max(farthest_, 0.1 * norm(s.p - domain[0][0].p));
-        if (const double n = needed(domain[k]); n > most) {
-            most = n;
-            worst = k;
+    for (const auto& t : domain)
+        for (const Sample& s : t) farthest_ = std::max(farthest_, 0.1 * norm(s.p - domain[0][0].p));
+    while (next_ < domain.size()) {
+        const auto [first, second] = halvesOf(domain[next_++]);
+        ahead_ = {second, first};
+        while (!ahead_.empty()) {
+            Quad q = ahead_.back(), other;
+            ahead_.pop_back();
+            while (halve(q, other)) ahead_.push_back(other);
+            visit(q);
         }
     }
-    // If h is far too small, this triangle is the most likely one to show it.
-    if (!domain.empty()) visit(domain[worst]);
-    for (std::size_t k = 0; k < domain.size(); ++k)
-        if (k != worst) visit(domain[k]);
-}
-
-void Sizes::Look::visit(const std::array<Sample, 3>& t)
-{
-    // The longest side is a - b. The height on it divides the triangle into two halves.
-    int i = 0;
-    double longest = -1;
-    for (int k = 0; k < 3; ++k)
-        if (const double side = norm(t[(k + 1) % 3].p - t[k].p); side > longest) {
-            longest = side;
-            i = k;
-        }
-    Place a = at(t[i]), b = at(t[(i + 1) % 3]), c = at(t[(i + 2) % 3]);
-    if (longest <= std::min({a.size, b.size, c.size, farthest_})) return visit(a, b, b, c);
-    Place foot = between(a, b, dot(c.p - a.p, b.p - a.p) / (longest * longest));
-    visit(foot, a, a, c);
-    visit(foot, b, b, c);
 }
 
 /// The place at this part of the way from a to b.
@@ -203,95 +193,115 @@ Sizes::Look::Place Sizes::Look::between(const Place& a, const Place& b, double p
     return at({p, share(1 - part, a.wanted) + share(part, b.wanted)});
 }
 
-/// Looks at places in the quadrilateral a, b, c, d that are at most h apart. Two of the corners can
-/// be the same.
-void Sizes::Look::visit(Place& a, Place& b, Place& c, Place& d)
+/// The parts of a triangle on either side of the height on its longest side.
+std::array<Sizes::Look::Quad, 2> Sizes::Look::halvesOf(const std::array<Sample, 3>& t) const
 {
-    const double ab = norm(b.p - a.p), bc = norm(c.p - b.p), cd = norm(d.p - c.p),
-                 da = norm(a.p - d.p);
-    const double length = std::max(ab, cd), width = std::max(bc, da);
-    if (width > length) return visit(b, c, d, a);
-    if (length > std::min({a.size, b.size, c.size, d.size, farthest_})) {
-        Place m = between(a, b), n = between(d, c);
-        around_.push_back({Sample{a.p, a.wanted}, Sample{b.p, b.wanted}, Sample{c.p, c.wanted},
-                           Sample{d.p, d.wanted}});
-        visit(a, m, n, d);
-        visit(m, b, c, n);
-        around_.pop_back();
-        return;
-    }
-
-    const auto compare = [&](Place& s, Place& t, double distance) {
-        Place &low = s.size < t.size ? s : t, &high = s.size < t.size ? t : s;
-        // A little faster will do. The second part is for rounding errors.
-        const double limit = low.size + (sizes_.slope_ + 0.05) * distance + 1e-9 * low.size;
-        if (low.isFound || !(high.size > limit)) return;
-        low.isFound = true;
-        found.push_back({low.p, low.size});
-    };
-    compare(a, b, ab);
-    compare(b, c, bc);
-    compare(c, d, cd);
-    compare(d, a, da);
-
-    triangles += countTriangles(0.5 * norm(cross(c.p - a.p, d.p - b.p)),
-                                (a.size + b.size + c.size + d.size) / 4);
-    if (triangles < many_ && found.size() < 50000000) return;
-    requireFew();
-    many_ = 2 * triangles;
-}
-
-/// The number of triangles that fill this one if h is nowhere smaller than at its corners.
-double Sizes::Look::needed(const std::array<Sample, 3>& t) const
-{
-    const double h = std::min({sizes_.lower(t[0]), sizes_.lower(t[1]), sizes_.lower(t[2])});
-    return countTriangles(areaOf(t), h);
-}
-
-/// The number of triangles in a part of the domain, from places all over it. The longer the look
-/// takes, the more places there are.
-double Sizes::Look::estimate(const Corners& part) const
-{
-    double area = 0, most = 0;
-    for (const auto& t : part) {
-        area += areaOf(t);
-        most += needed(t);
-    }
-    const double n = 0.001 * triangles;
-    std::vector<double> counts; // the triangles that each place stands for
-    double passed = 0, u = 0.5, v = 0.5;
-    for (const auto& t : part) {
-        // Half of the places are spread evenly over the area. The others are where the corners tell
-        // that there will be many triangles.
-        const double places = n * (0.5 * areaOf(t) / area + 0.5 * needed(t) / most);
-        for (passed += places; double(counts.size()) < passed;) {
-            u = std::fmod(u + 0.7548776662466927, 1); // these spread evenly over a unit square
-            v = std::fmod(v + 0.5698402909980532, 1);
-            const bool isInside = u + v < 1;
-            const Point3 p = t[0].p + (isInside ? u : 1 - u) * (t[1].p - t[0].p) +
-                             (isInside ? v : 1 - v) * (t[2].p - t[0].p);
-            counts.push_back(countTriangles(areaOf(t) / places, sizes_(p)));
+    int i = 0;
+    double longest = -1;
+    for (int k = 0; k < 3; ++k)
+        if (const double side = norm(t[(k + 1) % 3].p - t[k].p); side > longest) {
+            longest = side;
+            i = k;
         }
-    }
-    // A few places can be in a thin layer that needs less than their share of the area.
-    const auto few = counts.begin() + std::min<std::ptrdiff_t>(20, counts.size() / 2);
-    std::nth_element(counts.begin(), few, counts.end(), std::greater<double>());
-    double sum = 0;
-    for (const double count : counts) sum += std::min(count, *few);
-    return sum;
+    const Place a = at(t[i]), b = at(t[(i + 1) % 3]), c = at(t[(i + 2) % 3]);
+    const Place foot = between(a, b, dot(c.p - a.p, b.p - a.p) / (longest * longest));
+    return {Quad{foot, a, a, c}, Quad{foot, b, b, c}};
 }
 
-/// Throws InvalidInput if there will be more than a billion triangles. To look at everything takes
-/// far too long then. If h is far too small in one part of the domain, the look has got stuck in
-/// that. So it fills some quadrilateral around this place, however small it is.
-void Sizes::Look::requireFew() const
+/// Cuts off the other half of a quadrilateral, unless its corners are at most h apart.
+bool Sizes::Look::halve(Quad& q, Quad& other) const
 {
-    bool areMany = found.size() >= 50000000 || triangles > 1e9 || estimate(domain_) > 1e9;
-    for (const auto& [a, b, c, d] : around_)
-        areMany = areMany || estimate({{a, b, c}, {a, c, d}}) > 1e9;
-    if (areMany)
+    const auto side = [&](int i) { return norm(q[(i + 1) % 4].p - q[i].p); };
+    const double length = std::max(side(0), side(2)), width = std::max(side(1), side(3));
+    if (std::max(length, width) <=
+        std::min({q[0].size, q[1].size, q[2].size, q[3].size, farthest_}))
+        return false;
+    if (width > length) std::rotate(q.begin(), q.begin() + 1, q.end());
+    const auto [a, b, c, d] = q;
+    const Place m = between(a, b), n = between(d, c);
+    q = {a, m, n, d};
+    other = {m, b, c, n};
+    return true;
+}
+
+/// Compares the sizes at the corners, which are at most h apart.
+void Sizes::Look::visit(const Quad& q)
+{
+    for (int i = 0; i < 4; ++i) {
+        const Place &s = q[i], &t = q[(i + 1) % 4];
+        const Place &low = s.size < t.size ? s : t, &high = s.size < t.size ? t : s;
+        // A little faster will do. The second part is for rounding errors.
+        const double limit = low.size + (sizes_.slope_ + 0.05) * norm(t.p - s.p) + 1e-9 * low.size;
+        if (high.size > limit) found.push_back({low.p, low.size});
+    }
+    triangles += countOf(q);
+
+    // If there will be more than a billion triangles, it takes far too long to look at everything.
+    // A guess can be too high if the mesh is very fine at a place where nothing told of that. But
+    // not five of them.
+    if (triangles < many_ && found.size() < 50000000) return;
+    many_ = 2 * triangles;
+    std::minstd_rand random; // the same numbers each time
+    int high = 0;
+    while (high < 5 && triangles + guessRest(random) > 1e9) ++high;
+    if (high == 5 || found.size() >= 50000000)
         throw Error(ErrorCode::InvalidInput,
                     "h is too small: the mesh would have far too many triangles");
+}
+
+/// About how many triangles there will be in what is still to be visited. It is divided in the same
+/// way, but only a few hundred parts are kept each time, chosen at random. One that is kept with
+/// the chance p stands for 1/p parts. See docs/algorithm.md, section 3.3.
+double Sizes::Look::guessRest(std::minstd_rand& random) const
+{
+    struct Part {
+        Quad quad;
+        double weight; // the number of parts it stands for
+    };
+    std::vector<Part> parts;
+    const auto thinOut = [&] {
+        // The more triangles a part seems to have, the better must be its chance. Its area counts
+        // too, because the corners do not tell everything.
+        double count = 1e-300, area = 1e-300;
+        for (const auto& [quad, weight] : parts) {
+            count += weight * countOf(quad);
+            area += weight * areaOf(quad);
+        }
+        std::size_t kept = 0;
+        double passed = double(random()) / (double(random.max()) + 1);
+        for (Part part : parts) {
+            const double share = countOf(part.quad) / count + areaOf(part.quad) / area;
+            const double chance = std::min(150 * part.weight * share, 1.0);
+            passed += chance;
+            if (passed < 1) continue;
+            passed -= 1;
+            part.weight /= chance;
+            parts[kept++] = part;
+        }
+        parts.resize(kept);
+    };
+
+    for (const Quad& q : ahead_) parts.push_back({q, 1});
+    for (std::size_t k = next_; k < domain_.size(); ++k) {
+        for (const Quad& q : halvesOf(domain_[k])) parts.push_back({q, 1});
+        if (parts.size() > 10000) thinOut();
+    }
+    double sum = 0;
+    while (!parts.empty()) {
+        if (parts.size() > 300) thinOut();
+        std::vector<Part> halves;
+        for (auto& [quad, weight] : parts) {
+            Quad other;
+            if (halve(quad, other)) {
+                halves.push_back({quad, weight});
+                halves.push_back({other, weight});
+            } else {
+                sum += weight * countOf(quad);
+            }
+        }
+        parts = std::move(halves);
+    }
+    return sum;
 }
 
 Sizes::Sizes(const SizeField& h, const std::vector<std::array<Point3, 3>>& domain) : Sizes(h)

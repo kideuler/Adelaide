@@ -40,15 +40,28 @@ TEST(Limits, FarTooSmallSizesAreToldEarly)
     EXPECT_LT(early, 0.2 * secondsOf([&] { triangulate(boundary, 1); }));
 }
 
-TEST(Limits, FarTooSmallSizesInOneSpot)
+TEST(Limits, FarTooSmallSizesInASmallPart)
 {
-    // The spot is a small part of the domain, so places all over that would not tell.
-    const auto h = [](Point3 p) { return length(p, {}) < 0.01 ? 1e-7 : 0.1; };
-    const double time = secondsOf([&] {
-        expectError(ErrorCode::InvalidInput, "far too many triangles",
-                    [&] { triangulate(square(0.1), h); });
+    // Nearly all of the billions of triangles would be in a small part of the domain, so places all
+    // over that do not tell. To count the triangles would take a minute or more.
+    const auto check = [](const std::string& where, const SizeField& h) {
+        SCOPED_TRACE(where);
+        const double time = secondsOf([&] {
+            expectError(ErrorCode::InvalidInput, "far too many triangles",
+                        [&] { splitLongSegments(square(1), h); });
+        });
+        EXPECT_LT(time, 0.5 * PATIENCE);
+    };
+    check("in a corner", [](Point3 p) { return length(p, {}) < 0.01 ? 1e-7 : 0.1; });
+    check("inside", [](Point3 p) { return length(p, {0.4, 0.3}) < 0.05 ? 1e-7 : 0.1; });
+    check("on a line", [](Point3 p) { return std::max(1e-9, 0.3 * std::abs(p.y - 0.3)); });
+    // Only the cuts of the side find this one. Then there are 200 000 points in it, and each of the
+    // triangles between them has a small part of it.
+    check("on a side", [](Point3 p) { return length(p, {0.55, 0}) < 0.0005 ? 5e-9 : 0.1; });
+    // Here the rest has nearly too many triangles, too.
+    check("far from there", [](Point3 p) {
+        return length(p, {0.8, 0.3}) < 0.1 ? 1e-7 : p.x < 0.5 ? 7e-5 : 0.1;
     });
-    EXPECT_LT(time, PATIENCE);
 }
 
 TEST(Limits, FarTooSmallSizesThatOnlyTheFrontFinds)
@@ -66,6 +79,37 @@ TEST(Limits, FarTooSmallSizesThatOnlyTheFrontFinds)
     least = 1e-9;
     expectError(ErrorCode::InvalidInput, "far too many triangles",
                 [&] { detail::triangulate(boundary, nothingIsKnown, {}); });
+}
+
+TEST(Limits, SpotsThatOnlyTheCutsOfAnEdgeFind)
+{
+    // To cut an edge, h is looked at more closely than elsewhere. What shows there must count for
+    // the rest, too. Otherwise the edge gets far too many points and a row of needles.
+    Mesh1D corners;
+    addLoop(corners, rectangle(0, 0, 1, 1));
+    for (const double r : {0.01, 0.002, 0.0005}) {
+        SCOPED_TRACE(r);
+        const auto h = [&](Point3 p) { return length(p, {0.3, 0}) < r ? 0.05 * r : 0.1; };
+        const Mesh1D boundary = splitLongSegments(corners, h);
+        EXPECT_LT(boundary.segments.size(), 140);
+        const TriMesh mesh = triangulate(boundary, h);
+        checkMesh(boundary, mesh, 1, 1);
+        checkSizes(mesh, 0.3);
+    }
+}
+
+TEST(Limits, SpotsOnOpenLines)
+{
+    // There is nothing to triangulate here, but the pieces must not grow too fast either.
+    const auto h = [](Point3 p) { return length(p, {0.3, 0}) < 0.0005 ? 2.5e-5 : 0.1; };
+    const Mesh1D line = splitLongSegments({{{0, 0}, {1, 0}}, {{0, 1}}}, h);
+    EXPECT_LT(line.segments.size(), 110);
+    double last = 0.1;
+    for (const Segment& s : line.segments) {
+        const double piece = length(line.points[s.a], line.points[s.b]);
+        EXPECT_LT(std::max(piece, last) / std::min(piece, last), 2) << line.points[s.a].x;
+        last = piece;
+    }
 }
 
 TEST(Limits, RangeOfNumbers)

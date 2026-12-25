@@ -115,8 +115,8 @@ sample(D, h):
             add n segments with equal shares of N, with this edge, w[e], left[e] and right[e]
 ```
 
-- **The integral.** If `h` is a constant, the segments have equal arc lengths. For a function, the trapezoidal rule takes steps of `h`/4. `splitLongSegments` cuts the segments of a 1D mesh in the same way. It starts from the same end in whichever direction a segment runs, so a side that two regions use in opposite directions gets the same points twice.
-
+- **The integral.** If `h` is a constant, the segments have equal arc lengths. For a function, the integral takes steps of `h`/4, and `h` counts as linear in each of them. `splitLongSegments` cuts the segments of a 1D mesh in the same way. It starts from the same end in whichever direction a segment runs, so a side that two regions use in opposite directions gets the same points twice.
+- **Another look.** Such a step can meet a small spot that §3.3 has missed. Then `h` is more than twice as large at one end of it as the size at the other end allows. That place becomes a source (§3.3), the domain is looked at again, now with the new points on its boundary, and all edges are cut once more. This is done up to 10 times. Otherwise long and very short segments would be side by side.
 - **Use `ceil`, not `round`.** The guarantees in §7.4 need every segment to be at most `h` long.
 - **Closed edges** get at least three segments of similar length, so that they enclose something.
 - **Corners inside an edge**, such as those of a polyline, are not cut off. A corner is where a curve turns by more than 20° at once and where the way over it is a detour of more than 0.003 `h`. So neither a polygon with many sides that stands for a circle nor a curve that trembles gets more points than `h` asks for.
@@ -230,7 +230,8 @@ visit(a, b, c, d):
 - **Several passes**, because a source makes the sizes around it smaller. So the next look takes smaller steps there and can find more, for example the rest of a thin line. Mostly the third pass finds nothing.
 - **A tree of boxes** finds the sources that matter for `x`, starting with the smallest `h(y) + g·|x − y|`.
 - **`interpolate`** makes a function that is linear in the triangles of another mesh. Those are the ones to look at then, and that takes no calls at all. Outside of that mesh, `size` is that of the nearest place in it.
-- **Far too small `h`** must be an error, not a program that never ends. So the look also adds up how many triangles there will be. At one million, and whenever that number has doubled, it asks for `h` in a thousandth as many places all over the domain, and in as many in each of the quadrilaterals that it is just dividing. If `h` is far too small in one spot, the look has got stuck there, so some of those are inside. More than 10⁹ triangles are an error.
+- **Far too small `h`** must be an error, not a program that never ends. So the look also adds up how many triangles there will be, and more than 10⁹ are too many. At one million, and whenever the sum has doubled, it guesses the rest \[6, 7\]: It halves all quadrilaterals that are left, and their halves, and so on. But each time it keeps only about 300 of them, chosen at random, and one that had the chance `p` stands for `1/p` of them. The chance is proportional to the number of triangles that a part seems to have, as `h` at its corners tells, plus something for its area. In this way the guess follows thin lines, and spots that are spread over many thin parts.
+- **No false alarms.** The average of all possible guesses is the sum that the look would come to. So if there will be 10⁸ triangles, at most one guess in ten can be above 10⁹. It takes five of them in a row to give up.
 - **`h` is never called outside the domain**, where it may have no value. The one exception is the space between a curved CAD edge and its chords.
 
 What can be missed is a spot that is smaller than the distance between those places, and a jump in the middle of a hole of the other mesh, if the new domain does not have that hole. If the front runs into something like that, see §7.3.
@@ -611,6 +612,8 @@ lift(O, U, V):
 | Spirals, stars, stacks of layers, one very fine spot | quadratic time (§3.2, §5.2, §5.3, §7.2) |
 | `h` that grows from a point, a line, a circle, or in waves | edges as long as wanted (§3.1, §7.2) |
 | `h` that jumps, with spots and wavy lines anywhere | sources (§3.3) |
+| Spots, lines and triangles of another mesh in which `h` is far too small | the guess (§3.3) |
+| Spots on an edge | another look (§3.1) |
 | Loops of refinement, one fine point in a coarse mesh, another domain than before | `interpolate` (§3.3) |
 
 **Limits.** `robustness_test.cpp` and `occt_robustness_test.cpp` have a test for each problem that was found by going to the limits: the largest and smallest numbers, an `h` that is far too small, other rounding modes, floating-point traps, little memory, several threads, curves that Open CASCADE cannot evaluate, and shapes that took quadratic time. `fast_math` builds the library within a project that is compiled with `-ffast-math`.
@@ -649,3 +652,5 @@ The same for a unit square and `h = 0.0052 + 0.005·sin(200x)·sin(170y)`, which
 3. J. R. Shewchuk, B. C. Brown, "Fast segment insertion and incremental construction of constrained Delaunay triangulations", *Comput. Geom.* 48(8), 554–574, 2015. doi:10.1016/j.comgeo.2015.04.006
 4. J. R. Shewchuk, "Adaptive precision floating-point arithmetic and fast robust geometric predicates", *Discrete Comput. Geom.* 18, 305–363, 1997. doi:10.1007/PL00009321
 5. N. Amenta, S. Choi, G. Rote, "Incremental constructions con BRIO", *Proc. 19th Annual Symposium on Computational Geometry*, 211–219, 2003. doi:10.1145/777792.777824
+6. D. E. Knuth, "Estimating the efficiency of backtrack programs", *Math. Comp.* 29(129), 122–136, 1975. doi:10.1090/S0025-5718-1975-0373371-6
+7. P. C. Chen, "Heuristic sampling: a method for predicting the performance of tree searching programs", *SIAM J. Comput.* 21(2), 295–315, 1992. doi:10.1137/0221022

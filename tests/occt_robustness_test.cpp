@@ -273,6 +273,27 @@ TEST(FaceLimits, FarTooSmallSizes)
     EXPECT_LT(seconds, PATIENCE);
 }
 
+TEST(FaceLimits, SpotsThatOnlyTheCutsOfAnEdgeFind)
+{
+    const TopoDS_Face disk = faceOf(wireOf({circleEdge(0, 0, 1)}));
+    const auto spot = [](double r, double size) {
+        return [=](Point3 p) { return length(p, {std::cos(0.3), std::sin(0.3)}) < r ? size : 0.1; };
+    };
+    for (const double r : {0.01, 0.002, 0.0005}) {
+        SCOPED_TRACE(r);
+        const TriMesh mesh = triangulate(disk, spot(r, 0.05 * r));
+        checkMesh(mesh, areaOf(mesh), 1);
+        checkSizes(mesh, 0.3);
+        EXPECT_LT(mesh.segments.size(), 160);
+    }
+    // There are 200 000 points in this one, and each triangle between them has a small part of it.
+    const double seconds = secondsOf([&] {
+        expectError(ErrorCode::InvalidInput, "far too many triangles",
+                    [&] { triangulate(disk, spot(0.003, 3e-8)); });
+    });
+    EXPECT_LT(seconds, 0.5 * PATIENCE);
+}
+
 TEST(FaceLimits, FunctionsThatAreNotPositive)
 {
     const TopoDS_Face face = faceOf(rectangleWire(0, 0, 1, 1));
