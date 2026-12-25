@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(Adelaide VERSION 0.3.0 LANGUAGES CXX)
+project(Adelaide VERSION 0.3.1 LANGUAGES CXX)
 
 if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
     set(ADELAIDE_TOP_LEVEL ON)
@@ -35,10 +35,14 @@ set_target_properties(adelaide PROPERTIES
     SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
     VERSION ${PROJECT_VERSION}
     WINDOWS_EXPORT_ALL_SYMBOLS ON)
-if(NOT MSVC)
-    # The geometric predicates rely on the rounding of every single operation.
-    target_compile_options(adelaide PRIVATE -ffp-contract=off)
+# The geometric predicates rely on the rounding of every single operation, even if a project around
+# this one is compiled with -ffast-math.
+if(MSVC)
+    set(ADELAIDE_PLAIN_MATH /fp:precise)
+else()
+    set(ADELAIDE_PLAIN_MATH -fno-fast-math -ffp-contract=off)
 endif()
+target_compile_options(adelaide PRIVATE ${ADELAIDE_PLAIN_MATH})
 
 if(ADELAIDE_WITH_OCCT)
     # Lets a project that includes this one link to Open CASCADE too (CMake 3.24 or later).

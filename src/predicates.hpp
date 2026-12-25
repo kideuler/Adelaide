@@ -16,20 +16,24 @@ inline double dot(Vec2 a, Vec2 b) { return a.x * b.x + a.y * b.y; }
 inline double cross(Vec2 a, Vec2 b) { return a.x * b.y - a.y * b.x; }
 
 // The slow paths, taken when rounding could have changed the sign.
-double orientExact(Vec2 a, Vec2 b, Vec2 c);
+double turnExact(Vec2 a, Vec2 b, Vec2 c, Vec2 d);
 double incircleAdapt(Vec2 a, Vec2 b, Vec2 c, Vec2 d, double permanent);
+
+/// > 0 if the direction from c to d is to the left of that from a to b, < 0 if it is to the right,
+/// 0 if they are parallel. Only the sign is exact.
+inline double turn(Vec2 a, Vec2 b, Vec2 c, Vec2 d)
+{
+    constexpr double eps = 0x1p-53;
+    const double left = (b.x - a.x) * (d.y - c.y);
+    const double right = (b.y - a.y) * (d.x - c.x);
+    const double det = left - right;
+    const double bound = (3 + 16 * eps) * eps * (std::abs(left) + std::abs(right));
+    return std::abs(det) >= bound ? det : turnExact(a, b, c, d);
+}
 
 /// > 0 if a, b, c turn left, < 0 if they turn right, 0 if they are collinear.
 /// Only the sign is exact.
-inline double orient(Vec2 a, Vec2 b, Vec2 c)
-{
-    constexpr double eps = 0x1p-53;
-    const double left = (a.x - c.x) * (b.y - c.y);
-    const double right = (a.y - c.y) * (b.x - c.x);
-    const double det = left - right;
-    const double bound = (3 + 16 * eps) * eps * (std::abs(left) + std::abs(right));
-    return std::abs(det) >= bound ? det : orientExact(a, b, c);
-}
+inline double orient(Vec2 a, Vec2 b, Vec2 c) { return turn(c, a, c, b); }
 
 /// > 0 if d is strictly inside the circle through a, b, c (counter-clockwise), < 0 if it is
 /// strictly outside, 0 if it is on the circle. Only the sign is exact.

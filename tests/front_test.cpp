@@ -105,6 +105,70 @@ TEST(Front, AngleBoundHoldsBeforeSmoothing)
     }
 }
 
+TEST(Front, SeesUpToTheNextSegment)
+{
+    std::mt19937 random(8);
+    std::uniform_real_distribution<double> u(0, 10);
+    // With many points there are more than 50 triangles on the way from one side to the other.
+    // Then a tree of the segments tells whether there is one.
+    for (const int n : {10, 5000}) {
+        Mesh1D m;
+        addLoop(m, rectangle(0, 0, 10, 10));
+        for (const double y : {2, 5, 8}) { // walls with a door in the middle
+            addInterface(m, {{0, y}, {4, y + 0.5}}, 0, 0);
+            addInterface(m, {{10, y}, {6, y - 0.5}}, 0, 0);
+        }
+        for (int k = 0; k < n; ++k) m.points.push_back({u(random), u(random)});
+        Cdt mesh = start(m);
+        Front front(mesh, 100);
+        int seen = 0, hidden = 0;
+        for (int k = 0; k < 20000; ++k) {
+            const int t = int(random() % mesh.T.size()), i = int(random() % 3);
+            const int a = mesh.T[t].v[next(i)], b = mesh.T[t].v[prev(i)];
+            const Vec2 x{u(random), u(random)}, middle = 0.5 * (mesh.P[a] + mesh.P[b]);
+            if (orient(mesh.P[a], mesh.P[b], x) <= 0) continue;
+            bool isFree = true;
+            for (const Segment& s : mesh.S) {
+                const Vec2 c = mesh.P[s.a], d = mesh.P[s.b];
+                if (std::minmax(s.a, s.b) != std::minmax(a, b) &&
+                    (orient(middle, x, c) > 0) != (orient(middle, x, d) > 0) &&
+                    (orient(c, d, middle) > 0) != (orient(c, d, x) > 0))
+                    isFree = false;
+            }
+            ASSERT_EQ(front.sees(t, i, x), isFree);
+            ++(isFree ? seen : hidden);
+        }
+        EXPECT_GT(std::min(seen, hidden), 1000);
+    }
+}
+
+TEST(Front, DistanceToTheSegments)
+{
+    // Short segments, long ones, and one that is a point.
+    std::mt19937 random(9);
+    std::uniform_real_distribution<double> u(0, 10);
+    Mesh1D m;
+    addLoop(m, rectangle(0, 0, 10, 10));
+    addLoop(m, reversed(circle(3, 6, 1e-3, 500)));
+    for (int k = 1; k < 9; ++k) addInterface(m, {{5, double(k)}, {5 + 0.4 * k, k + 0.5}}, 0, 0);
+    Cdt mesh = start(m);
+    Front front(mesh, 1);
+    int near = 0, far = 0;
+    for (int k = 0; k < 20000; ++k) {
+        const Vec2 x{u(random), u(random)};
+        double nearest = 10, vertex = 10;
+        for (const Segment& s : mesh.S) {
+            nearest = std::min(nearest, distance(x, mesh.P[s.a], mesh.P[s.b]));
+            vertex = std::min({vertex, norm(x - mesh.P[s.a]), norm(x - mesh.P[s.b])});
+        }
+        const double limit = 0.2 * u(random);
+        ASSERT_EQ(front.isNearSegment(x, limit), nearest < limit);
+        ASSERT_EQ(front.isNearSegment(x, limit, vertex), nearest < limit); // looks at long ones
+        ++(nearest < limit ? near : far);
+    }
+    EXPECT_GT(std::min(near, far), 1000);
+}
+
 TEST(Front, SizeDependsOnThePosition)
 {
     // The boundary is fine enough everywhere.

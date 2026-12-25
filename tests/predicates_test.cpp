@@ -55,10 +55,37 @@ TEST(Predicates, OrientMatchesIntegerArithmetic)
         const int expected = orientReference(a, b, c);
         zeros += expected == 0;
         ASSERT_EQ(sign(orient(scaled(a, unit), scaled(b, unit), scaled(c, unit))), expected);
-        ASSERT_EQ(sign(orientExact(scaled(a, unit), scaled(b, unit), scaled(c, unit))), expected);
+        ASSERT_EQ(
+            sign(turnExact(scaled(c, unit), scaled(a, unit), scaled(c, unit), scaled(b, unit))),
+            expected);
         ASSERT_EQ(sign(orient(scaled(b, unit), scaled(a, unit), scaled(c, unit))), -expected);
     }
     EXPECT_GT(zeros, 1000); // the hard case was really exercised
+}
+
+TEST(Predicates, TurnMatchesIntegerArithmetic)
+{
+    std::mt19937_64 random(3);
+    int zeros = 0;
+    for (int i = 0; i < 200000; ++i) {
+        // Two lines that are almost parallel, far apart from each other.
+        const std::int64_t range = std::int64_t(1) << (4 + i % 48);
+        std::uniform_int_distribution<std::int64_t> far(-range, range), near(-1, 1);
+        const IntPoint a{far(random), far(random)}, c{far(random), far(random)};
+        const IntPoint step{far(random) / 4, far(random) / 4};
+        const IntPoint b{a.x + step.x, a.y + step.y};
+        const IntPoint d{c.x + 2 * step.x + near(random), c.y + 2 * step.y + near(random)};
+        const double unit = std::ldexp(1.0, i % 21 - 10);
+
+        const int expected = sign(Int(b.x - a.x) * (d.y - c.y) - Int(b.y - a.y) * (d.x - c.x));
+        zeros += expected == 0;
+        const Vec2 A = scaled(a, unit), B = scaled(b, unit), C = scaled(c, unit);
+        const Vec2 D = scaled(d, unit);
+        ASSERT_EQ(sign(turn(A, B, C, D)), expected);
+        ASSERT_EQ(sign(turnExact(A, B, C, D)), expected);
+        ASSERT_EQ(sign(turn(C, D, A, B)), -expected);
+    }
+    EXPECT_GT(zeros, 1000);
 }
 
 TEST(Predicates, IncircleMatchesIntegerArithmetic)

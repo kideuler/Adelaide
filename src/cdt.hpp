@@ -22,6 +22,8 @@ struct Triangle {
     std::array<int, 3> n{NONE, NONE, NONE}; ///< neighbour across edge i
     std::array<int, 3> s{NONE, NONE, NONE}; ///< segment on edge i
     int mat = 0;                            ///< material, the same up to the next segments
+
+    int indexOf(int vertex) const { return v[0] == vertex ? 0 : v[1] == vertex ? 1 : 2; }
 };
 
 /// Edge i of triangle t.
@@ -31,11 +33,23 @@ struct Side {
 
 class Cdt {
 public:
-    /// Triangulates the points and makes every segment an edge. Points in the same place become
-    /// one vertex, and a segment through a vertex is split there; both with this tolerance. The
-    /// triangles still fill a large triangle around the points.
-    /// Throws Crossing if segments cross, or if segments of different edges overlap.
-    Cdt(std::vector<Vec2> points, std::vector<Segment> segments, double tolerance = 0);
+    /// Triangulates the points, which must not all be in one place, and makes every segment an
+    /// edge. Points in the same place become one vertex, and a segment through a vertex is split
+    /// there; both with this tolerance. So what is thinner than that vanishes. The triangles still
+    /// fill a large triangle around the points.
+    ///
+    /// Throws Crossing if segments cross, or if segments of different edges overlap, unless there
+    /// is a layer of some material between them that is only too thin there. With `zeroIsOutside`
+    /// that may also be a gap: then the domain ends where a segment names no material.
+    Cdt(std::vector<Vec2> points, std::vector<Segment> segments, double tolerance = 0,
+        bool zeroIsOutside = false);
+
+    /// Triangulates the space between a chain of points, at least three, and the straight line that
+    /// joins its ends.
+    /// Seen from the first point on the way to the last one, the others are on the left. From
+    /// places on the line that follow each other in the same order, one must be able to go straight
+    /// to each of them without crossing the ways to the others.
+    explicit Cdt(std::vector<Vec2> chain);
 
     /// Deletes the triangles outside the domain and gives the others their material.
     /// Throws WrongLoops if the loops do not enclose a domain, and WrongMaterials if the segments
@@ -44,7 +58,7 @@ public:
 
     /// Adds a point inside the circumcircle of triangle `seed` and returns its vertex.
     /// Returns NONE and changes nothing if a segment hides the point from `seed`.
-    int insert(Vec2 x, int seed) { return insert(x, seed, NONE); }
+    int insert(Vec2 x, int seed);
 
     /// The triangles around the last inserted vertex.
     const std::vector<int>& created() const { return cavity_; }
@@ -52,13 +66,10 @@ public:
     /// Flips edges until the triangulation is Delaunay again after vertices have moved.
     void restoreDelaunay();
 
-    /// The triangle that x is in, or NONE if a segment is on the way there from triangle t.
-    int locate(Vec2 x, int t) const;
-
-    /// The edge between a and b, in either direction.
+    /// The edge between a and b, in either direction. Looks at the triangles around a.
     Side findEdge(int a, int b) const;
 
-    int apex(Side e) const; ///< The vertex across the edge.
+    Side across(Side e) const; ///< The same edge in the neighbour.
 
     std::vector<Vec2> P;     ///< vertex positions
     std::vector<int> v2t;    ///< a triangle at each vertex, NONE if the vertex is not used
@@ -72,21 +83,55 @@ private:
     struct RimEdge {
         int a, b, u, s;
     };
+    /// Vertices on one side of a segment. beyond[k] tells what is on the other side of the edge
+    /// from v[k] to v[k + 1]: a triangle and a segment.
+    struct Chain {
+        std::vector<int> v;
+        std::vector<std::pair<int, int>> beyond;
 
-    int insert(Vec2 x, int seed, int id);
-    void recover(int s);
+        void add(const Triangle& t, int vertex, int edge)
+        {
+            v.push_back(t.v[vertex]);
+            beyond.emplace_back(t.n[edge], t.s[edge]);
+        }
+    };
+
+    /// A layer of material `mat` between two edges, or a gap if that is 0, which is too thin to
+    /// see. Segment s is there.
+    struct Layer {
+        int s, mat;
+        std::array<int, 2> edges;
+    };
+
+    bool dig(Vec2 x, int seed);
+    void plant(int id, int mat);
+    int locate(Vec2 x, int t) const;
+    int locate(Vec2 x, int t, int a) const;
+    bool isBusier(int a, int b) const;
+    bool isOn(int m, int a, int b, double side) const;
+    int vertexOn(int s, Side e) const;
+    bool setIfEdge(int s);
+    bool recover(int s);
+    void joinLayers();
+    void requireLayers(const std::vector<int>& wind) const;
+    void fill(const std::vector<int>& crossed, const std::array<Chain, 2>& chains, int s);
     void setSegment(Side e, int s);
     void mergeSegments(int old, int s);
     void spreadMaterials(const std::vector<int>& wind);
+    void remove(int t);
     void flip(int t, int i);
     void lawson(std::vector<Edge>& stack);
     Edge edge(int t, int i) const { return {t, i, T[t].v[next(i)], T[t].v[prev(i)]}; }
     double inCircumcircle(int t, Vec2 x) const;
     std::string name(int s) const;
-    [[noreturn]] void reportCrossings() const;
+    bool doCross(int s, int t) const;
+    [[noreturn]] void reportCrossings();
 
     double tolerance_;
+    bool zeroIsOutside_;
     std::vector<std::pair<int, int>> crossings_; // pairs of segments
+    std::vector<std::pair<int, int>> covered_;   // the same for two of different edges in one place
+    std::vector<Layer> layers_;
 
     // Work space of insert().
     std::vector<int> cavity_;

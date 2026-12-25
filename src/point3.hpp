@@ -7,8 +7,9 @@
 
 namespace adelaide::detail {
 
-/// No coordinate and no length may be larger than this, and no h smaller than its inverse. The
-/// predicates are exact for coordinates between 1e-42 and 1e60. This is well within that.
+/// No coordinate and no length may be larger than this, and neither h nor the domain smaller than
+/// its inverse. The predicates are exact for coordinates between 1e-42 and 1e60. This is well
+/// within that.
 constexpr double HUGE_LENGTH = 1e30;
 
 inline Point3 operator+(Point3 a, Point3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }

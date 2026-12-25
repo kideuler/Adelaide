@@ -13,8 +13,9 @@ inline double quality(Vec2 a, Vec2 b, Vec2 c)
     return SQRT12 * cross(ab, bc) / (dot(ab, ab) + dot(bc, bc) + dot(ca, ca));
 }
 
-/// Moves the vertices from `first` on towards the middle of their neighbours, as long as that
-/// improves the worst triangle around them, and restores the Delaunay property.
+/// Moves the vertices from `first` on towards the middle of their neighbours, where that improves
+/// the worst triangle around them, and restores the Delaunay property. Ends before all sweeps are
+/// done if they do not change much any more.
 void smooth(Cdt& mesh, int first, int sweeps);
 
 } // namespace adelaide::detail

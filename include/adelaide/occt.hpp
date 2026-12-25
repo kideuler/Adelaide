@@ -21,9 +21,9 @@ struct MaterialFace {
 /// If h is a function, it is also called for places between a curved edge and its chords, which
 /// can be a little outside the face.
 ///
-/// The edges are sampled with sampleFace. Where the samples are too coarse to keep edges apart,
-/// edges get more points, see Options::maxHalvings. Segment::edge in the result is the index of
-/// the edge in TopExp::MapShapes(face, TopAbs_EDGE, map).
+/// The edges are sampled with sampleFace. They get more points where these are too coarse to keep
+/// them apart, or to keep the area of the face, see Options::maxHalvings. Segment::edge in the
+/// result is the index of the edge in TopExp::MapShapes(face, TopAbs_EDGE, map).
 TriMesh triangulate(const TopoDS_Face& face, const SizeField& h, const Options& options = {});
 
 /// Fills several faces of one plane with one mesh, in which every triangle has the matID of its

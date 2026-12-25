@@ -74,6 +74,18 @@ TEST(Cdt, PointsInTheSamePlaceBecomeOneVertex)
     EXPECT_NE(mesh.v2t[2] == NONE, mesh.v2t[4] == NONE); // one of the two is in use
 }
 
+TEST(Cdt, PointsAlmostInTheSamePlaceBecomeOneVertex)
+{
+    // Rows of points that are much closer to each other than the tolerance. The edges of one row
+    // run between the points of the others.
+    std::vector<Vec2> points{{1, 1}};
+    for (int row = 0; row < 4; ++row)
+        for (int k = 0; k < 50; ++k) points.push_back({1e-5 * k, 1e-10 * row});
+    const Cdt mesh(points, {}, 1e-9);
+    EXPECT_EQ(defects(mesh), "");
+    EXPECT_EQ(mesh.T.size(), 2 * 51u + 1);
+}
+
 TEST(Cdt, SegmentIsForcedThroughManyEdges)
 {
     std::mt19937 random(4);
@@ -89,6 +101,26 @@ TEST(Cdt, SegmentIsForcedThroughManyEdges)
         const Side e = mesh.findEdge(0, 1);
         ASSERT_NE(e.t, NONE);
         ASSERT_EQ(mesh.T[e.t].s[e.i], 0);
+    }
+}
+
+TEST(Cdt, SegmentBesidePointsThatCutCorners)
+{
+    // Next to the second segment there is a point that has to take triangles away although it is
+    // not in their circumcircles.
+    std::vector<Vec2> points{{15, 0}, {1, 10}, {2, 5},  {0, 2},  {9, 7}, {0, 7},
+                             {18, 3}, {12, 3}, {0, 10}, {13, 1}, {10, 6}};
+    for (Vec2& p : points) p.y *= 1e-6;
+    EXPECT_EQ(defects(Cdt(points, {{0, 2, 1}, {6, 8, 2}})), "");
+
+    // Only the space beside a segment, whose ends are the first point and the last one.
+    for (const std::vector<Vec2>& chain :
+         {std::vector<Vec2>{{0, 0}, {9, 4}, {16, 6}, {17, 4}, {6, 1}, {13, 0}},
+          {{0, 0}, {8, 6}, {7, 3}, {14, 6}, {15, 5}, {7, 1}, {10, 0}},
+          {{0, 0}, {5, 9}, {3, 4}, {15, 4}, {13, 2}, {8, 1}, {12, 1}, {8, 0}}}) {
+        const Cdt mesh(chain);
+        EXPECT_EQ(defects(mesh), "");
+        EXPECT_EQ(mesh.T.size(), chain.size() - 2);
     }
 }
 
@@ -154,6 +186,92 @@ TEST(Cdt, OverlappingSegmentsOfDifferentEdgesAreFound)
     // (0,0)-(3,0) covers (1,0)-(2,0)
     EXPECT_EQ(edgesOf(code, {{0, 0}, {3, 0}, {1, 0}, {2, 0}, {1, 1}}, {{2, 3, 8}, {0, 1, 9}}),
               (std::vector<int>{8, 9}));
+}
+
+/// A square of 10 x 10 with layers of these materials, from below. Their sides, the edges 1, 2...,
+/// start in the middle of the left side as one, and are parabolas that get apart from there.
+struct Layers {
+    static constexpr double HEIGHT = 1e-10; ///< of a layer at x = 1
+    std::vector<Vec2> points{{0, 0}, {0, -5}, {10, -5}, {10, 5}, {0, 5}};
+    std::vector<Segment> segments;
+
+    explicit Layers(const std::vector<int>& materials)
+    {
+        const int below = materials.front(), above = materials.back();
+        segments = {
+            {0, 1, 0, 1, below}, {1, 2, 0, 1, below}, {3, 4, 0, 1, above}, {4, 0, 0, 1, above}};
+        int corner = 2; // the last point at the right
+        for (int k = 0; k < int(materials.size()); ++k) {
+            const int mat = materials[k],
+                      next = k + 1 < int(materials.size()) ? materials[k + 1] : 0;
+            const bool isLast = k + 1 == int(materials.size());
+            for (int x = 1; x <= 10 && !isLast; ++x) {
+                const int from = x == 1 ? 0 : int(points.size()) - 1;
+                points.push_back({double(x), k * HEIGHT * x * x});
+                segments.push_back(
+                    {from, int(points.size()) - 1, k + 1, (next != 0) - (mat != 0), next, mat});
+            }
+            const int end = isLast ? 3 : int(points.size()) - 1;
+            if (mat != 0) segments.push_back({corner, end, 0, 1, mat});
+            corner = end;
+        }
+    }
+};
+
+TEST(Cdt, LayersThinnerThanTheToleranceVanish)
+{
+    const double part = Layers::HEIGHT * 335; // of a layer, from x = 0 to 10
+    for (const std::vector<int>& materials : {std::vector<int>{1, 2, 3},
+                                              {1, 2, 1},
+                                              {3, 1, 2, 1, 3},
+                                              {1, 2, 3, 4, 5, 6},
+                                              {1, 2, 1, 2}}) {
+        SCOPED_TRACE(materials.size());
+        const Layers layers(materials);
+        std::map<int, double> expected;
+        for (std::size_t k = 0; k < materials.size(); ++k)
+            expected[materials[k]] += k == 0 || k + 1 == materials.size() ? 50 : part;
+        for (const double tolerance : {0.0, 1e-12, 1e-10, 1e-9, 2e-9}) {
+            SCOPED_TRACE(tolerance);
+            Cdt mesh(layers.points, layers.segments, tolerance);
+            EXPECT_EQ(defects(mesh), "");
+            mesh.carve(Interior::Left);
+            EXPECT_EQ(defects(mesh), "");
+            std::map<int, double> found;
+            for (const Triangle& t : mesh.T)
+                found[t.mat] +=
+                    0.5 * cross(mesh.P[t.v[1]] - mesh.P[t.v[0]], mesh.P[t.v[2]] - mesh.P[t.v[0]]);
+            ASSERT_EQ(found.size(), expected.size());
+            for (const auto& [mat, area] : expected) EXPECT_NEAR(found[mat], area, 0.2 * area);
+        }
+    }
+}
+
+TEST(Cdt, GapsThinnerThanTheTolerance)
+{
+    // It must be known that there is a gap between the regions. They could also overlap.
+    const Layers layers({1, 0, 2});
+    Cdt mesh(layers.points, layers.segments, 1e-9, true);
+    EXPECT_EQ(defects(mesh), "");
+    mesh.carve(Interior::Left);
+    EXPECT_EQ(defects(mesh), "");
+    EXPECT_LT(area(mesh), 100);
+    EXPECT_NEAR(area(mesh), 100, 1e-6);
+    EXPECT_THROW(Cdt(layers.points, layers.segments, 1e-9), Error);
+}
+
+TEST(Cdt, LayersThatVanishEverywhereAreFound)
+{
+    // Between two edges with the same ends there is a layer, but no triangle is left of it.
+    const std::vector<Vec2> square{{0, 0}, {4, 0}, {4, 4}, {0, 4}};
+    std::vector<Segment> segments;
+    for (const Segment& s : ring(4)) segments.push_back({s.a, s.b, 5, 1});
+    segments.push_back({0, 2, 1, 0, 2, 1}); // below the layer, which is made of material 2
+    segments.push_back({0, 2, 2, 0, 3, 2}); // above it
+    EXPECT_EQ(edgesOf(ErrorCode::Crossing, square, segments), (std::vector<int>{2, 1}));
+    // The regions touch, but nothing is said about a layer between them.
+    segments[4].matLeft = segments[5].matRight = 0;
+    EXPECT_EQ(edgesOf(ErrorCode::Crossing, square, segments), (std::vector<int>{1, 2}));
 }
 
 TEST(Cdt, OneEdgeUsedInBothDirectionsBecomesASlit)
@@ -246,32 +364,6 @@ TEST(Cdt, InsertRefusesAPointBehindASegment)
     EXPECT_NE(mesh.insert({0.5, 2.5}, upper), NONE);
     EXPECT_EQ(defects(mesh), "");
     EXPECT_DOUBLE_EQ(area(mesh), 7);
-}
-
-TEST(Cdt, LocateStopsAtSegments)
-{
-    // Two rooms with a wall between them.
-    std::vector<Vec2> points{{0, 0}, {4, 0}, {10, 0}, {10, 10}, {6, 10}, {0, 10}};
-    std::mt19937 random(8);
-    std::uniform_real_distribution<double> u(0.1, 9.9);
-    for (int k = 0; k < 100; ++k) points.push_back({u(random), u(random)});
-    std::vector<Segment> segments = ring(6);
-    segments.push_back({1, 4, 0, 0});
-    Cdt mesh(points, segments);
-    mesh.carve(Interior::Left);
-    const auto isLeft = [&](Vec2 p) { return orient({4, 0}, {6, 10}, p) > 0; };
-    for (int t = 0; t < int(mesh.T.size()); ++t) {
-        const auto [a, b, c] = mesh.T[t].v;
-        const bool from = isLeft(1.0 / 3 * (mesh.P[a] + mesh.P[b] + mesh.P[c]));
-        const Vec2 x{u(random), u(random)};
-        const int found = mesh.locate(x, t);
-        ASSERT_EQ(found != NONE, from == isLeft(x));
-        if (found == NONE) continue;
-        for (int i = 0; i < 3; ++i) {
-            const auto& v = mesh.T[found].v;
-            ASSERT_GE(orient(mesh.P[v[next(i)]], mesh.P[v[prev(i)]], x), 0);
-        }
-    }
 }
 
 TEST(Cdt, RestoreDelaunayRepairsMovedVertices)

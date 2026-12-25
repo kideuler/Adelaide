@@ -49,9 +49,57 @@ void Front::wake(int t)
     }
 }
 
-/// The apex of a good triangle on edge i, not farther than the circumcentre. Returns false if
-/// the circumcentre is behind the edge: then the vertex of t is already the natural apex.
-bool Front::idealPoint(int t, int i, Vec2& x) const
+void Front::findWalls()
+{
+    if (!walls_.empty()) return;
+    for (const Segment& s : mesh_.S) walls_.emplace_back(s.a, s.b);
+    tree_ = StripTree(walls_, [&](const std::pair<int, int>& wall) {
+        return Strip{mesh_.P[wall.first], mesh_.P[wall.second]};
+    });
+}
+
+bool Front::isNearSegment(Vec2 x, double limit, double spacing)
+{
+    findWalls();
+    // Nothing hides the segment that is closest to x. So the ends of that are not closer than the
+    // vertices that x can see: if one is hidden, there is another vertex on the way to it. If the
+    // segment is closer than the limit, it must be long.
+    const double shortest = 1.999 * std::sqrt(std::max(0.0, spacing * spacing - limit * limit));
+    const auto isNear = [&](int k) {
+        return distance(x, mesh_.P[walls_[k].first], mesh_.P[walls_[k].second]) < limit;
+    };
+    return tree_.anyNear({x, x, limit}, isNear, shortest);
+}
+
+bool Front::sees(int t, int i, Vec2 x)
+{
+    const std::vector<Vec2>& P = mesh_.P;
+    const int a = mesh_.T[t].v[next(i)], b = mesh_.T[t].v[prev(i)];
+    const Vec2 middle = 0.5 * (P[a] + P[b]);
+    // Mostly x is one or two triangles away.
+    for (int k = 0; k < 50; ++k) {
+        const Triangle& tri = mesh_.T[t];
+        i = orient(middle, x, P[tri.v[i]]) > 0 ? next(i) : prev(i); // the way out
+        if (orient(P[tri.v[next(i)]], P[tri.v[prev(i)]], x) > 0) return true;
+        if (tri.s[i] != NONE) return false;
+        const Side other = mesh_.across({t, i});
+        t = other.t;
+        i = other.i;
+    }
+    // But next to a very fine boundary there can be thousands on the way.
+    findWalls();
+    return !tree_.anyNear({middle, x}, [&](int k) {
+        const auto [c, d] = walls_[k];
+        if (std::minmax(c, d) == std::minmax(a, b)) return false; // the line only starts there
+        return (orient(middle, x, P[c]) > 0) != (orient(middle, x, P[d]) > 0) &&
+               (orient(P[c], P[d], middle) > 0) != (orient(P[c], P[d], x) > 0);
+    });
+}
+
+/// Adds the apex of a good triangle on edge i of t, but not farther away than the circumcentre.
+/// Returns NONE if there is no room for it, or if the vertex of t is already the natural apex: then
+/// the circumcentre is behind the edge.
+int Front::insertAt(int t, int i)
 {
     const Triangle& tri = mesh_.T[t];
     const int start = tri.v[next(i)], end = tri.v[prev(i)];
@@ -59,18 +107,23 @@ bool Front::idealPoint(int t, int i, Vec2& x) const
     const Vec2 ab = b - a;
     const double l = std::sqrt(dot(ab, ab));
     const double q = 0.5 * l * dot(a - o, b - o) / cross(a - o, b - o); // midpoint to circumcentre
-    if (!(q > 0)) return false;
+    if (!(q > 0)) return NONE;
     const Vec2 middle = 0.5 * (a + b), normal = 1 / l * Vec2{-ab.y, ab.x};
     const auto height = [&](double h) { // of a triangle on this edge whose other sides are h long
         return std::min(std::sqrt(std::max(h * h - l * l / 4, h * h / 2)), q);
     };
     // The h of those sides is the mean of that on the edge and that at the apex, which is not
-    // known until it is placed.
+    // known until it is placed. One guess is enough.
     const double onEdge = 0.5 * (size_[start] + size_[end]);
     const Vec2 guess = middle + height(onEdge) * normal;
-    const double atApex = mesh_.locate(guess, t) == NONE ? onEdge : h_(guess); // maybe outside
-    x = middle + height(0.5 * (onEdge + atApex)) * normal;
-    return true;
+    if (!sees(t, i, guess)) return NONE;
+    const double h = 0.5 * (onEdge + h_(guess));
+    const Vec2 x = middle + height(h) * normal;
+    if (h > onEdge && !sees(t, i, x)) return NONE; // it is farther away
+    // What x can see is not inside the circumcircle. That is so far beyond the middle of the edge:
+    const double beyond = l * l / 4 / (q + std::sqrt(q * q + l * l / 4));
+    if (isNearSegment(x, CLEARANCE * h, height(h) + beyond)) return NONE;
+    return mesh_.insert(x, t);
 }
 
 /// Adds a point in front of an edge of t: the shortest front edge that allows it.
@@ -87,8 +140,7 @@ int Front::advance(int t)
         const int i = int(std::min_element(length2.begin(), length2.end()) - length2.begin());
         if (length2[i] == SKIP) return NONE;
         length2[i] = SKIP;
-        if (Vec2 x; idealPoint(t, i, x))
-            if (const int v = mesh_.insert(x, t); v != NONE) return v;
+        if (const int v = insertAt(t, i); v != NONE) return v;
     }
 }
 

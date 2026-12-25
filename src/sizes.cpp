@@ -1,4 +1,5 @@
 #include "sizes.hpp"
+#include "environment.hpp"
 
 #include <cstdio>
 #include <limits>
@@ -11,6 +12,7 @@ double Interpolation::operator()(Point3 p) const { return mesh_->nearest(p).valu
 
 Interpolation interpolate(const TriMesh& mesh, const std::vector<double>& values)
 {
+    const detail::PlainArithmetic plain;
     if (mesh.triangles.empty())
         throw Error(ErrorCode::InvalidInput, "cannot interpolate in a mesh without triangles");
     if (values.size() != mesh.points.size())
@@ -37,7 +39,8 @@ namespace {
 /// This part of a value that may be infinite.
 double share(double part, double value) { return part == 0 ? 0 : part * value; }
 
-/// The weights of the corners at the place in triangle a, b, c that is closest to p.
+/// The weights of the corners at the place in triangle a, b, c that is closest to p. The triangle
+/// may be flat, and corners may be in the same place.
 std::array<double, 3> closestPlace(Point3 p, Point3 a, Point3 b, Point3 c)
 {
     const Point3 ab = b - a, ac = c - a;
@@ -48,22 +51,24 @@ std::array<double, 3> closestPlace(Point3 p, Point3 a, Point3 b, Point3 c)
     if (ab_b >= 0 && ac_b <= ab_b) return {0, 1, 0};
     if (ac_c >= 0 && ab_c <= ac_c) return {0, 0, 1};
     const double atC = ab_a * ac_b - ab_b * ac_a; // twice the area p, a, b, times that of a, b, c
-    if (atC <= 0 && ab_a >= 0 && ab_b <= 0) {
+    if (atC <= 0 && ab_a >= 0 && ab_b <= 0 && ab_a > ab_b) {
         const double t = ab_a / (ab_a - ab_b);
         return {1 - t, t, 0};
     }
     const double atB = ab_c * ac_a - ab_a * ac_c;
-    if (atB <= 0 && ac_a >= 0 && ac_c <= 0) {
+    if (atB <= 0 && ac_a >= 0 && ac_c <= 0 && ac_a > ac_c) {
         const double t = ac_a / (ac_a - ac_c);
         return {1 - t, 0, t};
     }
     const double atA = ab_b * ac_c - ab_c * ac_b, toB = ac_b - ab_b, toC = ab_c - ac_c;
-    if (atA <= 0 && toB >= 0 && toC >= 0) {
+    if (atA <= 0 && toB >= 0 && toC >= 0 && toB + toC > 0) {
         const double t = toB / (toB + toC);
         return {0, 1 - t, t};
     }
-    const double sum = atA + atB + atC;
-    return {atA / sum, atB / sum, atC / sum};
+    // The areas can only be negative because of rounding errors.
+    const double u = std::max(atA, 0.0), v = std::max(atB, 0.0), w = std::max(atC, 0.0);
+    if (!(u + v + w > 0)) return {1, 0, 0};
+    return {u / (u + v + w), v / (u + v + w), w / (u + v + w)};
 }
 
 } // namespace
@@ -83,7 +88,10 @@ MeshFunction::MeshFunction(const TriMesh& mesh, const std::vector<double>& value
 
 Sample MeshFunction::nearest(Point3 p) const
 {
-    Sample found{p, 0};
+    // Still outside, but the numbers below stay finite.
+    p = {std::clamp(p.x, -HUGE_LENGTH, HUGE_LENGTH), std::clamp(p.y, -HUGE_LENGTH, HUGE_LENGTH),
+         std::clamp(p.z, -HUGE_LENGTH, HUGE_LENGTH)};
+    Sample found{p, std::numeric_limits<double>::quiet_NaN()}; // stays if p is not a number
     double best = std::numeric_limits<double>::infinity();
     tree_.search(p, best, [&](int t) {
         const auto& [a, b, c] = triangles_[t];
@@ -102,15 +110,21 @@ Sample MeshFunction::nearest(Point3 p) const
 
 Sizes::Sizes(const SizeField& h) : h_(&h), slope_(h.maxGrowth - 1), smallest_(1 / HUGE_LENGTH)
 {
-    if (isUniform() && !(h.number_ >= smallest_ && h.number_ <= HUGE_LENGTH))
-        throw Error(ErrorCode::InvalidInput, "h must be positive and finite");
+    if (isUniform() && !(h.number_ >= smallest_ && h.number_ <= HUGE_LENGTH)) {
+        char text[80];
+        std::snprintf(text, sizeof text, "h must be between 1e-30 and 1e30, but is %.6g",
+                      h.number_);
+        throw Error(ErrorCode::InvalidInput, text);
+    }
     if (!(slope_ > 0)) throw Error(ErrorCode::InvalidInput, "maxGrowth must be more than 1");
 }
 
 /// Looks for places from which h grows too fast, all over a domain.
 class Sizes::Look {
 public:
-    Look(const Sizes& sizes, const std::vector<std::array<Sample, 3>>& domain);
+    /// The domain is given as triangles that fill it, with h at their corners. If `isLinear`, that
+    /// tells what h is between them.
+    Look(const Sizes& sizes, const Corners& domain, bool isLinear);
 
     std::vector<Sample> found;
     double triangles = 0; ///< about how many the mesh will have
@@ -125,8 +139,11 @@ private:
 
     Place at(const Sample& s) const { return {s.p, s.value, sizes_.lower(s)}; }
     Place between(const Place& a, const Place& b, double part = 0.5) const;
+    void visit(const std::array<Sample, 3>& t);
     void visit(Place& a, Place& b, Place& c, Place& d);
-    double estimate() const;
+    double needed(const std::array<Sample, 3>& t) const;
+    double estimate(const Corners& part) const;
+    void requireFew() const;
 
     static double areaOf(const std::array<Sample, 3>& t)
     {
@@ -134,33 +151,47 @@ private:
     }
 
     const Sizes& sizes_;
-    const std::vector<std::array<Sample, 3>>& domain_;
-    double farthest_ = 0; // the places may not be farther apart than this
+    const Corners& domain_;
+    bool isLinear_;
+    double farthest_;   // the places may not be farther apart than this
+    double many_ = 1e6; // triangles, and it is time to find out how many there will be
+    std::vector<std::array<Sample, 4>> around_; // the quadrilaterals that visit() is dividing
 };
 
-Sizes::Look::Look(const Sizes& sizes, const std::vector<std::array<Sample, 3>>& domain)
-    : sizes_(sizes), domain_(domain)
+Sizes::Look::Look(const Sizes& sizes, const Corners& domain, bool isLinear)
+    : sizes_(sizes), domain_(domain), isLinear_(isLinear), farthest_(sizes.smallest_)
 {
-    for (const auto& t : domain)
-        for (const Sample& s : t) farthest_ = std::max(farthest_, 0.1 * norm(s.p - domain[0][0].p));
-    for (const auto& t : domain) {
-        // The longest side is a - b. The height on it divides the triangle into two halves.
-        int i = 0;
-        double longest = -1;
-        for (int k = 0; k < 3; ++k)
-            if (const double side = norm(t[(k + 1) % 3].p - t[k].p); side > longest) {
-                longest = side;
-                i = k;
-            }
-        Place a = at(t[i]), b = at(t[(i + 1) % 3]), c = at(t[(i + 2) % 3]);
-        if (longest <= std::min({a.size, b.size, c.size, farthest_})) {
-            visit(a, b, b, c);
-            continue;
+    std::size_t worst = 0;
+    double most = 0;
+    for (std::size_t k = 0; k < domain.size(); ++k) {
+        for (const Sample& s : domain[k])
+            farthest_ = std::max(farthest_, 0.1 * norm(s.p - domain[0][0].p));
+        if (const double n = needed(domain[k]); n > most) {
+            most = n;
+            worst = k;
         }
-        Place foot = between(a, b, dot(c.p - a.p, b.p - a.p) / (longest * longest));
-        visit(foot, a, a, c);
-        visit(foot, b, b, c);
     }
+    // If h is far too small, this triangle is the most likely one to show it.
+    if (!domain.empty()) visit(domain[worst]);
+    for (std::size_t k = 0; k < domain.size(); ++k)
+        if (k != worst) visit(domain[k]);
+}
+
+void Sizes::Look::visit(const std::array<Sample, 3>& t)
+{
+    // The longest side is a - b. The height on it divides the triangle into two halves.
+    int i = 0;
+    double longest = -1;
+    for (int k = 0; k < 3; ++k)
+        if (const double side = norm(t[(k + 1) % 3].p - t[k].p); side > longest) {
+            longest = side;
+            i = k;
+        }
+    Place a = at(t[i]), b = at(t[(i + 1) % 3]), c = at(t[(i + 2) % 3]);
+    if (longest <= std::min({a.size, b.size, c.size, farthest_})) return visit(a, b, b, c);
+    Place foot = between(a, b, dot(c.p - a.p, b.p - a.p) / (longest * longest));
+    visit(foot, a, a, c);
+    visit(foot, b, b, c);
 }
 
 /// The place at this part of the way from a to b.
@@ -168,9 +199,8 @@ Sizes::Look::Place Sizes::Look::between(const Place& a, const Place& b, double p
 {
     if (norm(b.p - a.p) == 0) return a;
     const Point3 p = a.p + part * (b.p - a.p);
-    // In a triangle of another mesh h is linear, so there is no need to ask for it.
-    const SizeField& h = *sizes_.h_;
-    return at({p, h.mesh_ ? share(1 - part, a.wanted) + share(part, b.wanted) : h.function_(p)});
+    if (!isLinear_) return at(sizes_.ask(p));
+    return at({p, share(1 - part, a.wanted) + share(part, b.wanted)});
 }
 
 /// Looks at places in the quadrilateral a, b, c, d that are at most h apart. Two of the corners can
@@ -183,14 +213,19 @@ void Sizes::Look::visit(Place& a, Place& b, Place& c, Place& d)
     if (width > length) return visit(b, c, d, a);
     if (length > std::min({a.size, b.size, c.size, d.size, farthest_})) {
         Place m = between(a, b), n = between(d, c);
+        around_.push_back({Sample{a.p, a.wanted}, Sample{b.p, b.wanted}, Sample{c.p, c.wanted},
+                           Sample{d.p, d.wanted}});
         visit(a, m, n, d);
         visit(m, b, c, n);
+        around_.pop_back();
         return;
     }
 
     const auto compare = [&](Place& s, Place& t, double distance) {
         Place &low = s.size < t.size ? s : t, &high = s.size < t.size ? t : s;
-        if (low.isFound || !(high.size > 1.05 * low.size + sizes_.slope_ * distance)) return;
+        // A little faster will do. The second part is for rounding errors.
+        const double limit = low.size + (sizes_.slope_ + 0.05) * distance + 1e-9 * low.size;
+        if (low.isFound || !(high.size > limit)) return;
         low.isFound = true;
         found.push_back({low.p, low.size});
     };
@@ -199,59 +234,115 @@ void Sizes::Look::visit(Place& a, Place& b, Place& c, Place& d)
     compare(c, d, cd);
     compare(d, a, da);
 
-    const bool wasShort = triangles < 1e6;
     triangles += countTriangles(0.5 * norm(cross(c.p - a.p, d.p - b.p)),
                                 (a.size + b.size + c.size + d.size) / 4);
-    const bool isTooMuch = triangles > 1e9 || found.size() > 50000000;
-    if (isTooMuch || (wasShort && triangles >= 1e6 && estimate() > 1e9))
-        throw Error(ErrorCode::InvalidInput,
-                    "h is too small: the mesh would have far too many triangles");
+    if (triangles < many_ && found.size() < 50000000) return;
+    requireFew();
+    many_ = 2 * triangles;
 }
 
-/// The number of triangles from a thousand places all over the domain. To look at everything
-/// takes far too long if h is far too small.
-double Sizes::Look::estimate() const
+/// The number of triangles that fill this one if h is nowhere smaller than at its corners.
+double Sizes::Look::needed(const std::array<Sample, 3>& t) const
 {
-    constexpr int N = 1000;
-    double total = 0, passed = 0;
-    for (const auto& t : domain_) total += areaOf(t);
-    std::vector<double> sizes;
-    double u = 0.5, v = 0.5;
-    for (const auto& t : domain_)
-        for (passed += areaOf(t); double(sizes.size()) < passed / total * N;) {
+    const double h = std::min({sizes_.lower(t[0]), sizes_.lower(t[1]), sizes_.lower(t[2])});
+    return countTriangles(areaOf(t), h);
+}
+
+/// The number of triangles in a part of the domain, from places all over it. The longer the look
+/// takes, the more places there are.
+double Sizes::Look::estimate(const Corners& part) const
+{
+    double area = 0, most = 0;
+    for (const auto& t : part) {
+        area += areaOf(t);
+        most += needed(t);
+    }
+    const double n = 0.001 * triangles;
+    std::vector<double> counts; // the triangles that each place stands for
+    double passed = 0, u = 0.5, v = 0.5;
+    for (const auto& t : part) {
+        // Half of the places are spread evenly over the area. The others are where the corners tell
+        // that there will be many triangles.
+        const double places = n * (0.5 * areaOf(t) / area + 0.5 * needed(t) / most);
+        for (passed += places; double(counts.size()) < passed;) {
             u = std::fmod(u + 0.7548776662466927, 1); // these spread evenly over a unit square
             v = std::fmod(v + 0.5698402909980532, 1);
             const bool isInside = u + v < 1;
-            const Point3 toB = t[1].p - t[0].p, toC = t[2].p - t[0].p;
-            sizes.push_back(
-                sizes_(t[0].p + (isInside ? u : 1 - u) * toB + (isInside ? v : 1 - v) * toC));
+            const Point3 p = t[0].p + (isInside ? u : 1 - u) * (t[1].p - t[0].p) +
+                             (isInside ? v : 1 - v) * (t[2].p - t[0].p);
+            counts.push_back(countTriangles(areaOf(t) / places, sizes_(p)));
         }
+    }
     // A few places can be in a thin layer that needs less than their share of the area.
-    const auto few = sizes.begin() + int(sizes.size() / 50);
-    std::nth_element(sizes.begin(), few, sizes.end());
+    const auto few = counts.begin() + std::min<std::ptrdiff_t>(20, counts.size() / 2);
+    std::nth_element(counts.begin(), few, counts.end(), std::greater<double>());
     double sum = 0;
-    for (const double h : sizes) sum += countTriangles(total / N, std::max(h, *few));
+    for (const double count : counts) sum += std::min(count, *few);
     return sum;
+}
+
+/// Throws InvalidInput if there will be more than a billion triangles. To look at everything takes
+/// far too long then. If h is far too small in one part of the domain, the look has got stuck in
+/// that. So it fills some quadrilateral around this place, however small it is.
+void Sizes::Look::requireFew() const
+{
+    bool areMany = found.size() >= 50000000 || triangles > 1e9 || estimate(domain_) > 1e9;
+    for (const auto& [a, b, c, d] : around_)
+        areMany = areMany || estimate({{a, b, c}, {a, c, d}}) > 1e9;
+    if (areMany)
+        throw Error(ErrorCode::InvalidInput,
+                    "h is too small: the mesh would have far too many triangles");
 }
 
 Sizes::Sizes(const SizeField& h, const std::vector<std::array<Point3, 3>>& domain) : Sizes(h)
 {
     if (isUniform()) return;
-    std::vector<std::array<Sample, 3>> own;
-    if (!h.mesh_)
-        for (const auto& [a, b, c] : domain)
-            own.push_back({Sample{a, h.function_(a)}, {b, h.function_(b)}, {c, h.function_(c)}});
+    // For smaller sizes the coordinates would not be exact enough. One that is the same everywhere,
+    // as in the plane z = 5, does not matter.
+    const auto raiseSmallest = [&](const auto& triangles, const auto& placeOf) {
+        for (double Point3::*const x : {&Point3::x, &Point3::y, &Point3::z}) {
+            double low = HUGE_LENGTH, high = -HUGE_LENGTH;
+            for (const auto& t : triangles)
+                for (const auto& corner : t) {
+                    low = std::min(low, placeOf(corner).*x);
+                    high = std::max(high, placeOf(corner).*x);
+                }
+            if (low < high) smallest_ = std::max({smallest_, 1e-12 * -low, 1e-12 * high});
+        }
+    };
+    raiseSmallest(domain, [](Point3 p) { return p; });
+    if (!h.mesh_) {
+        look(cornersOf(domain), false);
+        return;
+    }
     // Between the corners of the triangles of another mesh h is linear, so they tell all about it.
-    const std::vector<std::array<Sample, 3>>& triangles = h.mesh_ ? h.mesh_->triangles() : own;
+    raiseSmallest(h.mesh_->triangles(), [](const Sample& s) { return s.p; });
+    look(h.mesh_->triangles(), true);
+}
 
-    for (const auto& t : triangles)
-        for (const auto& [p, value] : t) // else coordinates are not exact enough
-            smallest_ = std::max(
-                {smallest_, 1e-12 * std::abs(p.x), 1e-12 * std::abs(p.y), 1e-12 * std::abs(p.z)});
+void Sizes::lookAgain(const std::vector<std::array<Point3, 3>>& domain, std::vector<Sample> sources)
+{
+    if (!sources.empty()) addSources(std::move(sources));
+    if (domain.empty()) return;
+    look(cornersOf(domain), false);
+    expected_ = std::max(expected_, double(domain.size()));
+}
+
+Sizes::Corners Sizes::cornersOf(const std::vector<std::array<Point3, 3>>& triangles) const
+{
+    Corners corners;
+    corners.reserve(triangles.size());
+    for (const auto& [a, b, c] : triangles) corners.push_back({ask(a), ask(b), ask(c)});
+    return corners;
+}
+
+/// Lowers the sizes where h grows too fast in these triangles.
+void Sizes::look(const Corners& triangles, bool isLinear)
+{
     // What a look finds makes the sizes smaller around it. So the next one takes smaller steps
     // there and can find more, for example the rest of a thin line. Mostly the third finds nothing.
     for (int pass = 0; pass < 10; ++pass) {
-        Look look(*this, triangles);
+        Look look(*this, triangles, isLinear);
         expected_ = look.triangles;
         if (look.found.empty()) return;
         addSources(std::move(look.found));
@@ -281,11 +372,15 @@ void Sizes::addSources(std::vector<Sample> found)
     plantTree();
 }
 
-double Sizes::operator()(Point3 p) const
+double Sizes::operator()(Point3 p) const { return isUniform() ? h_->number_ : lower(ask(p)); }
+
+/// What h is at p.
+Sample Sizes::ask(Point3 p) const
 {
-    if (isUniform()) return h_->number_;
+    if (!h_->mesh_) return {p, h_->function_(p)};
     // Outside another mesh its sizes go on as they are at the edge of it, lowered ones too.
-    return lower(h_->mesh_ ? h_->mesh_->nearest(p) : Sample{p, h_->function_(p)});
+    const Sample s = h_->mesh_->nearest(p);
+    return norm(s.p - p) > 0 ? Sample{p, lower(s)} : s;
 }
 
 /// Checks a size that is wanted, and lowers it: from each source on it may only grow with this
@@ -315,15 +410,12 @@ double Sizes::lower(const Sample& wanted) const
 
 namespace {
 /// How many pieces a line gets that needs this many. The small part is for rounding errors.
-double wholePieces(double needed, int halvings)
-{
-    return needed > 0 ? std::ldexp(std::max(1.0, std::ceil(needed - 1e-6)), halvings) : 1;
-}
+double wholePieces(double needed) { return std::max(1.0, std::ceil(needed - 1e-6)); }
 } // namespace
 
-std::vector<double> divide(double from, double to, double size, int halvings)
+std::vector<double> divide(double from, double to, double size)
 {
-    const double n = wholePieces((to - from) / size, halvings);
+    const double n = wholePieces((to - from) / size);
     std::vector<double> ends;
     if (!(n <= MAX_PIECES)) return ends;
     for (int i = 1; i < int(n); ++i) ends.push_back(from + (to - from) * i / n);
@@ -332,19 +424,23 @@ std::vector<double> divide(double from, double to, double size, int halvings)
 }
 
 std::vector<double> divide(double from, double to, const std::function<double(double)>& size,
-                           int halvings)
+                           double slope, std::vector<double>& jumps)
 {
     // The line up to places[k] needs needed[k] pieces.
     std::vector<double> places{from}, needed{0};
     for (double s = from, h = size(from); s < to;) {
         const double next = std::min(s + 0.25 * h, to), after = size(next);
-        needed.push_back(needed.back() + 0.5 * (next - s) * (1 / h + 1 / after));
+        const double low = std::min(h, after), high = std::max(h, after);
+        const double growth = (high - low) / low; // as if it were linear between the two places
+        needed.push_back(needed.back() +
+                         (next - s) / low * (growth > 0 ? std::log1p(growth) / growth : 1));
         places.push_back(next);
         if (!(next > s && needed.back() <= MAX_PIECES)) return {};
+        if (high > 2 * (low + slope * (next - s))) jumps.push_back(h < after ? s : next);
         s = next;
         h = after;
     }
-    const double n = wholePieces(needed.back(), halvings);
+    const double n = wholePieces(needed.back());
     std::vector<double> ends;
     if (!(n <= MAX_PIECES)) return ends;
     std::size_t k = 1;

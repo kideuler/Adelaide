@@ -14,6 +14,7 @@ constexpr double INF = std::numeric_limits<double>::infinity();
 constexpr double NOT_A_NUMBER = std::numeric_limits<double>::quiet_NaN();
 
 using Function = std::function<double(Point3)>;
+using Function1D = std::function<double(double)>;
 
 Mesh1D outline(const std::vector<Point3>& points)
 {
@@ -43,22 +44,22 @@ TriMesh meshOf(const Mesh1D& outline, const SizeField& h, const Options& options
     return triangulate(splitLongSegments(outline, h), h, options);
 }
 
-/// Turns the plane z = 0 into another one with this normal, and back.
-constexpr Point3 TILTED_NORMAL{-0.64, 0.6, 0.48};
-Point3 tilt(Point3 p)
+/// Moves the plane z = 0 to another place, where its normal is TILTED, and back.
+Point3 move(Point3 p)
 {
-    return {3 + 0.6 * p.x + 0.48 * p.y, -1 + 0.8 * p.y, 2 + 0.8 * p.x - 0.36 * p.y};
+    const Point3 q = tilt(p);
+    return {3 + q.x, -1 + q.y, 2 + q.z};
 }
-Point3 tiltBack(Point3 q)
+Point3 moveBack(Point3 q)
 {
     return {0.6 * (q.x - 3) + 0.8 * (q.z - 2),
             0.48 * (q.x - 3) + 0.8 * (q.y + 1) - 0.36 * (q.z - 2)};
 }
 
 template <class Mesh>
-Mesh tilt(Mesh mesh)
+Mesh move(Mesh mesh)
 {
-    for (Point3& p : mesh.points) p = tilt(p);
+    for (Point3& p : mesh.points) p = move(p);
     return mesh;
 }
 
@@ -161,8 +162,8 @@ TEST(Sizes, AnyPlaneInSpace)
 {
     // The function sees points in space.
     const Function& flat = FUNCTIONS[2].second;
-    const TriMesh mesh = meshOf(tilt(SQUARE), [&](Point3 q) { return flat(tiltBack(q)); });
-    checkMesh(mesh, 1, 1, TILTED_NORMAL);
+    const TriMesh mesh = meshOf(move(SQUARE), [&](Point3 q) { return flat(moveBack(q)); });
+    checkMesh(mesh, 1, 1, TILTED);
     checkSizes(mesh, 0.3);
     const double expected = double(meshOf(SQUARE, flat).triangles.size());
     EXPECT_NEAR(double(mesh.triangles.size()), expected, 0.03 * expected);
@@ -266,6 +267,18 @@ TEST(Growth, CanBeChosen)
     EXPECT_LT(mesh.triangles.size(), last);
     for (std::size_t v = 0; v < mesh.points.size(); ++v) EXPECT_EQ(mesh.h[v], jump(mesh.points[v]));
     EXPECT_LT(measure(mesh).minAngle, 25); // this is why there is a limit
+}
+
+TEST(Growth, AlsoWhereTheEdgesAreAsLongAsTheDomain)
+{
+    // The places that are looked at are much closer to each other than h is long.
+    for (const double slope : {0.12, 0.3, 1.0}) {
+        const auto h = [&](Point3 p) { return 1 + slope * p.x; };
+        const TriMesh mesh = triangulate(SQUARE, withGrowth(h, 1.1));
+        const auto [least, most] = std::minmax_element(mesh.h.begin(), mesh.h.end());
+        EXPECT_EQ(*least, 1);
+        EXPECT_LE(*most, 1.15 + 1e-12) << slope;
+    }
 }
 
 TEST(Growth, SpotsAreFoundAnywhere)
@@ -396,12 +409,12 @@ TEST(Interpolate, LinearInsideNearestOutside)
 TEST(Interpolate, AnyPlaneInSpace)
 {
     const TriMesh mesh = meshOf(SQUARE, FUNCTIONS[3].second);
-    const Interpolation flat = interpolate(mesh, mesh.h), tilted = interpolate(tilt(mesh), mesh.h);
+    const Interpolation flat = interpolate(mesh, mesh.h), tilted = interpolate(move(mesh), mesh.h);
     std::mt19937 random(1);
     std::uniform_real_distribution<double> at(0, 1);
     for (int k = 0; k < 3000; ++k) {
         const Point3 p{at(random), at(random)};
-        EXPECT_NEAR(tilted(tilt(p)), flat(p), 1e-12);
+        EXPECT_NEAR(tilted(move(p)), flat(p), 1e-12);
     }
 }
 
@@ -528,6 +541,19 @@ TEST(Adaptive, LargerDomainThanBefore)
         const double y = std::clamp(mesh.points[v].y, 0.0, 1.0);
         EXPECT_NEAR(mesh.h[v], std::min(0.3, 0.05 + 0.3 * std::hypot(x, y)), 1e-12);
     }
+}
+
+TEST(Adaptive, FarTooFineOutsideTheOldMesh)
+{
+    // Inside it, there is only one point where h is so small.
+    const TriMesh coarse = meshOf(SQUARE, 0.3);
+    std::vector<double> h = coarse.h;
+    h[0] = 1e-6;
+    checkMesh(meshOf(SQUARE, interpolate(coarse, h)), 1, 1);
+    Mesh1D larger = SQUARE;
+    larger.points[0] = {-1, -1};
+    expectError(ErrorCode::InvalidInput, "far too many triangles",
+                [&] { triangulate(larger, interpolate(coarse, h)); });
 }
 
 TEST(Adaptive, NeedlesAndInfiniteSizes)
@@ -691,32 +717,44 @@ TEST(Divide, EqualPieces)
     EXPECT_EQ(detail::divide(0, 1, 0.6), (Ends{0.5, 1}));
     EXPECT_EQ(detail::divide(0, 1, 0.5 * (1 - 1e-9)), (Ends{0.5, 1})); // a rounding error
     EXPECT_EQ(detail::divide(0, 1, 7.0), Ends{1});
-    EXPECT_EQ(detail::divide(0, 1, 7.0, 2), (Ends{0.25, 0.5, 0.75, 1}));
     EXPECT_EQ(detail::divide(3, 3, 1.0), Ends{3});
-    EXPECT_EQ(detail::divide(3, 3, 1.0, 2), Ends{3});
     EXPECT_EQ(detail::divide(0, 1, 1e-8), Ends{});
-    EXPECT_EQ(detail::divide(0, 1, 1e-6, 10), Ends{});
 }
 
 TEST(Divide, PiecesThatGrow)
 {
+    const auto divide = [](double from, double to, const Function1D& size) {
+        std::vector<double> jumps;
+        const std::vector<double> ends = detail::divide(from, to, size, 0.2, jumps);
+        EXPECT_TRUE(jumps.empty());
+        return ends;
+    };
     // Up to s the line needs log(1 + 20 s) / 0.2 pieces.
     const auto size = [](double s) { return 0.01 + 0.2 * s; };
-    for (const int halvings : {0, 1, 3}) {
-        const std::vector<double> ends = detail::divide(0, 3, size, halvings);
-        ASSERT_EQ(ends.size(), std::size_t(21 << halvings)); // 20.6
-        EXPECT_EQ(ends.back(), 3);
-        for (std::size_t k = 0; k < ends.size(); ++k) {
-            const double part = double(k + 1) / double(ends.size());
-            const double expected = (std::pow(61, part) - 1) / 20;
-            EXPECT_NEAR(ends[k], expected, 0.01 * size(expected));
-        }
+    const std::vector<double> ends = divide(0, 3, size);
+    ASSERT_EQ(ends.size(), 21u); // 20.6
+    EXPECT_EQ(ends.back(), 3);
+    for (std::size_t k = 0; k < ends.size(); ++k) {
+        const double expected = (std::pow(61, double(k + 1) / 21) - 1) / 20;
+        EXPECT_NEAR(ends[k], expected, 0.01 * size(expected));
     }
-    EXPECT_EQ(detail::divide(0, 1, [](double) { return 0.25; }),
-              (std::vector<double>{0.25, 0.5, 0.75, 1}));
-    EXPECT_EQ(detail::divide(1, 1, size), std::vector<double>{1});
-    EXPECT_EQ(detail::divide(1, 2, [](double) { return 1e-17; }), std::vector<double>{});
-    EXPECT_EQ(detail::divide(0, 1, [](double) { return INF; }), std::vector<double>{1});
+    EXPECT_EQ(divide(0, 1, [](double) { return 0.25; }), (std::vector<double>{0.25, 0.5, 0.75, 1}));
+    EXPECT_EQ(divide(1, 1, size), std::vector<double>{1});
+    EXPECT_EQ(divide(1, 2, [](double) { return 1e-17; }), std::vector<double>{});
+    EXPECT_EQ(divide(0, 1, [](double) { return INF; }), std::vector<double>{1});
+}
+
+TEST(Divide, JumpsAreReported)
+{
+    // One step ends in the short part, at 0.425. What is before that may be long or short.
+    const auto size = [](double s) { return s > 0.41 && s < 0.5 ? 1e-4 : 0.1; };
+    std::vector<double> jumps;
+    const std::vector<double> ends = detail::divide(0, 1, size, 0.3, jumps);
+    ASSERT_EQ(jumps.size(), 2u);
+    EXPECT_NEAR(jumps[0], 0.425, 1e-9);
+    EXPECT_NEAR(jumps[1], 0.5, 1e-4);
+    EXPECT_EQ(size(jumps[1]), 1e-4);
+    EXPECT_NEAR(double(ends.size()), 750 + 9, 5); // not a thousand in the space before
 }
 
 TEST(BoxTree, FindsTheNearest)

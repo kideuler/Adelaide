@@ -3,7 +3,8 @@
 #include <cfloat>
 
 // The error bounds below hold for IEEE double arithmetic without reordering or excess precision.
-#if defined(__FAST_MATH__) || defined(_M_FP_FAST)
+#if defined(__FAST_MATH__) || defined(__ASSOCIATIVE_MATH__) || defined(_M_FP_FAST) ||              \
+    (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__)
 #error "Adelaide needs exact predicates: compile it without -ffast-math or /fp:fast"
 #endif
 static_assert(FLT_EVAL_METHOD == 0, "Adelaide needs plain double arithmetic (on x86, use SSE2)");
@@ -132,10 +133,10 @@ auto incircleDeterminant(const Expansion<N>& adx, const Expansion<N>& ady, const
 
 } // namespace
 
-double orientExact(Vec2 a, Vec2 b, Vec2 c)
+double turnExact(Vec2 a, Vec2 b, Vec2 c, Vec2 d)
 {
-    const auto left = difference(a.x, c.x) * difference(b.y, c.y);
-    const auto right = difference(a.y, c.y) * difference(b.x, c.x);
+    const auto left = difference(b.x, a.x) * difference(d.y, c.y);
+    const auto right = difference(b.y, a.y) * difference(d.x, c.x);
     return (left + -right).sign();
 }
 

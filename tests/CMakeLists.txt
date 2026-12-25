@@ -13,21 +13,36 @@ if(NOT GTest_FOUND)
     FetchContent_MakeAvailable(googletest)
 endif()
 include(GoogleTest)
+find_package(Threads REQUIRED)
 
 add_executable(adelaide_tests
     cdt_test.cpp
     front_test.cpp
     materials_test.cpp
+    memory.cpp
     predicates_test.cpp
+    random_test.cpp
+    robustness_test.cpp
     sizes_test.cpp
+    striptree_test.cpp
     triangulate_test.cpp)
 target_include_directories(adelaide_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(adelaide_tests PRIVATE adelaide GTest::gtest_main)
-if(NOT MSVC)
-    target_compile_options(adelaide_tests PRIVATE -ffp-contract=off) # like the library
-endif()
+target_link_libraries(adelaide_tests PRIVATE adelaide GTest::gtest_main Threads::Threads)
+target_compile_options(adelaide_tests PRIVATE ${ADELAIDE_PLAIN_MATH}) # like the library
 if(ADELAIDE_WITH_OCCT)
-    target_sources(adelaide_tests PRIVATE occt_materials_test.cpp occt_test.cpp)
+    target_sources(adelaide_tests PRIVATE
+        occt_materials_test.cpp
+        occt_random_test.cpp
+        occt_robustness_test.cpp
+        occt_test.cpp)
     target_link_libraries(adelaide_tests PRIVATE TKBO TKPrim TKTopAlgo TKGeomBase)
 endif()
 gtest_discover_tests(adelaide_tests)
+
+# Builds a small project around the library, which is compiled with -ffast-math, and runs it.
+add_test(NAME ProjectWithFastMath COMMAND ${CMAKE_CTEST_COMMAND}
+    --build-and-test ${CMAKE_CURRENT_SOURCE_DIR}/fast_math ${CMAKE_CURRENT_BINARY_DIR}/fast_math
+    --build-generator ${CMAKE_GENERATOR} --build-config $<CONFIG>
+    --build-options -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER} -DCMAKE_BUILD_TYPE=$<CONFIG>
+    --test-command fast_math)
+set_tests_properties(ProjectWithFastMath PROPERTIES TIMEOUT 300)

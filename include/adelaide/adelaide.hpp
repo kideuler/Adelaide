@@ -141,13 +141,15 @@ struct Options {
     /// The side of the plane that the triangles are to face, if you want to choose or check it.
     /// With Interior::Left, loops that run the wrong way about this normal are an error.
     Point3 normal;
-    /// Smoothing passes over the new points. 0 turns smoothing off.
+    /// Smoothing passes over the new points. 0 turns smoothing off. It ends earlier when nothing
+    /// moves far any more.
     int smoothingSweeps = 3;
     /// How far a point may be from the plane, in units of h or of the domain if that is smaller.
     double planeTolerance = 1e-3;
-    /// For CAD faces: how often the pieces of an edge may be halved. That is done where something
-    /// lies between a chord and its curve, for example in thin layers.
-    int maxHalvings = 5;
+    /// For CAD faces: how often a piece of an edge may be halved. That is done where something lies
+    /// between a chord and its curve, for example in thin layers, and where the chords would make a
+    /// face more than a quarter larger.
+    int maxHalvings = 20;
 };
 
 enum class ErrorCode {
@@ -169,7 +171,8 @@ public:
 
     ErrorCode code() const noexcept { return code_; }
     /// Segment::edge of the segments that the message is about, if it is about some. For Crossing
-    /// that is all of them, two for each crossing.
+    /// that is every segment that crosses another one, two for each crossing. (If there are more
+    /// than a thousand crossings, some can be missing.)
     const std::vector<int>& edges() const noexcept { return edges_; }
 
 private:

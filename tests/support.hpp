@@ -8,9 +8,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ctime>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -71,6 +74,16 @@ inline Mesh1D loops(const std::vector<std::vector<Point3>>& all, double h)
     return splitLongSegments(mesh, h);
 }
 
+/// Puts a shape into a slanted plane, in which every coordinate gets rounded.
+inline Point3 tilt(Point3 p) { return {0.6 * p.x + 0.48 * p.y, 0.8 * p.y, 0.8 * p.x - 0.36 * p.y}; }
+constexpr Point3 TILTED{-0.64, 0.6, 0.48}; ///< its normal
+
+inline Mesh1D tilt(Mesh1D mesh)
+{
+    for (Point3& p : mesh.points) p = tilt(p);
+    return mesh;
+}
+
 // ---- Checks on the result ----
 
 struct Quality {
@@ -106,6 +119,68 @@ inline std::map<int, double> areas(const TriMesh& mesh)
     }
     return sum;
 }
+
+inline double areaOf(const TriMesh& mesh)
+{
+    double sum = 0;
+    for (const auto& [mat, area] : areas(mesh)) sum += area;
+    return sum;
+}
+
+/// Whether the meshes are the same up to the last bit.
+inline bool isSame(const TriMesh& a, const TriMesh& b)
+{
+    const auto isEqual = [](Point3 p, Point3 q) { return p.x == q.x && p.y == q.y && p.z == q.z; };
+    return a.triangles == b.triangles &&
+           std::equal(a.points.begin(), a.points.end(), b.points.begin(), b.points.end(), isEqual);
+}
+
+/// Several threads that do this at the same time must all get the same mesh as one.
+inline void checkThreads(const std::function<TriMesh()>& run)
+{
+    const TriMesh expected = run();
+    std::array<TriMesh, 4> meshes;
+    std::vector<std::thread> threads;
+    for (TriMesh& mesh : meshes) threads.emplace_back([&run, &mesh] { mesh = run(); });
+    for (std::thread& t : threads) t.join();
+    for (const TriMesh& mesh : meshes) EXPECT_TRUE(isSame(mesh, expected));
+}
+
+/// Runs this, which must fail with this code and a message that says this, too.
+template <class Run>
+void expectError(ErrorCode code, const std::string& text, const Run& run)
+{
+    SCOPED_TRACE(text);
+    try {
+        run();
+        ADD_FAILURE() << "nothing was thrown";
+    } catch (const Error& e) {
+        EXPECT_EQ(e.code(), code) << e.what();
+        EXPECT_NE(std::string(e.what()).find(text), std::string::npos) << e.what();
+    }
+}
+
+/// The CPU time in seconds that this takes.
+template <class Run>
+double secondsOf(const Run& run)
+{
+    const std::clock_t start = std::clock();
+    run();
+    return double(std::clock() - start) / CLOCKS_PER_SEC;
+}
+
+/// The limit in seconds for shapes that once took minutes. They take about one second at most, but
+/// a debug build with sanitizers is much slower.
+#ifdef NDEBUG
+constexpr double PATIENCE = 10;
+#else
+constexpr double PATIENCE = 200;
+#endif
+
+/// From now on, only so many allocations succeed, or all of them if this is negative.
+extern std::atomic<long> allocationsLeft; // in memory.cpp
+
+constexpr int ANY = 1 << 30;
 
 /// Everything that must hold for any mesh. `euler` is V - E + T: 1 per part, minus 1 per hole.
 inline void checkMesh(const TriMesh& mesh, double area, int euler, Point3 normal = {0, 0, 1})
@@ -160,7 +235,9 @@ inline void checkMesh(const TriMesh& mesh, double area, int euler, Point3 normal
         ASSERT_EQ(s.matLeft, isLeft ? mesh.matID[left->second] : 0);
         ASSERT_EQ(s.matRight, isRight ? mesh.matID[right->second] : 0);
     }
-    EXPECT_EQ(int(mesh.points.size()) - edges + int(mesh.triangles.size()), euler);
+    if (euler != ANY) {
+        EXPECT_EQ(int(mesh.points.size()) - edges + int(mesh.triangles.size()), euler);
+    }
 }
 
 /// The points of the 1D mesh come first in the result, in their old order and untouched.
@@ -222,8 +299,8 @@ inline void checkConformity(const Mesh1D& boundary, const TriMesh& mesh)
     }
 }
 
-/// mesh.h must not grow with more than this slope.
-inline void checkGrowth(const TriMesh& mesh, double slope)
+/// mesh.h must not grow with more than this slope, times `tolerance`.
+inline void checkGrowth(const TriMesh& mesh, double slope, double tolerance = 1)
 {
     SCOPED_TRACE("checkGrowth");
     ASSERT_EQ(mesh.h.size(), mesh.points.size());
@@ -233,7 +310,8 @@ inline void checkGrowth(const TriMesh& mesh, double slope)
             const double edge = length(mesh.points[a], mesh.points[b]);
             const double least = std::min(mesh.h[a], mesh.h[b]);
             // The nearest place that was looked at may be one step farther away.
-            EXPECT_LE(std::max(mesh.h[a], mesh.h[b]), 1.1 * least + slope * (edge + least));
+            EXPECT_LE(std::max(mesh.h[a], mesh.h[b]),
+                      tolerance * (1.1 * least + slope * (edge + least)));
         }
 }
 

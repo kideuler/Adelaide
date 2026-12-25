@@ -16,6 +16,7 @@
 #include <GC_MakeArcOfCircle.hxx>
 #include <GProp_GProps.hxx>
 #include <Geom_BSplineCurve.hxx>
+#include <Geom_BezierCurve.hxx>
 #include <Geom_Plane.hxx>
 #include <NCollection_Array1.hxx>
 #include <NCollection_IndexedMap.hxx>
@@ -34,6 +35,13 @@ using ShapeMap = NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>;
 
 inline const gp_Pln XY(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1));
 
+inline TopoDS_Vertex vertexAt(double x, double y)
+{
+    TopoDS_Vertex vertex;
+    BRep_Builder().MakeVertex(vertex, gp_Pnt(x, y, 0), 1e-7);
+    return vertex;
+}
+
 inline TopoDS_Edge line(const gp_Pnt& a, const gp_Pnt& b) { return BRepBuilderAPI_MakeEdge(a, b); }
 
 inline TopoDS_Edge arc(const gp_Pnt& a, const gp_Pnt& middle, const gp_Pnt& b)
@@ -41,10 +49,24 @@ inline TopoDS_Edge arc(const gp_Pnt& a, const gp_Pnt& middle, const gp_Pnt& b)
     return BRepBuilderAPI_MakeEdge(Handle(Geom_Curve)(GC_MakeArcOfCircle(a, middle, b).Value()));
 }
 
+inline TopoDS_Edge arcBetween(const TopoDS_Vertex& a, const gp_Pnt& middle, const TopoDS_Vertex& b)
+{
+    const GC_MakeArcOfCircle arc(BRep_Tool::Pnt(a), middle, BRep_Tool::Pnt(b));
+    return BRepBuilderAPI_MakeEdge(Handle(Geom_Curve)(arc.Value()), a, b);
+}
+
 /// A whole circle as one edge.
 inline TopoDS_Edge circleEdge(double x, double y, double r)
 {
     return BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(gp_Pnt(x, y, 0), gp_Dir(0, 0, 1)), r));
+}
+
+/// The Bezier curve with these control points.
+inline Handle(Geom_Curve) bezier(const std::vector<gp_Pnt>& points)
+{
+    NCollection_Array1<gp_Pnt> poles(1, int(points.size()));
+    for (std::size_t k = 0; k < points.size(); ++k) poles(int(k) + 1) = points[k];
+    return new Geom_BezierCurve(poles);
 }
 
 /// One closed edge: a cubic spline with these control points.
@@ -85,6 +107,20 @@ inline TopoDS_Wire wireOf(const std::vector<TopoDS_Edge>& edges)
     return wire;
 }
 
+/// A circle around (x, y), split into so many arcs. The first one starts at this angle.
+inline TopoDS_Wire circleWire(double r, int arcs, double start, double x = 0, double y = 0)
+{
+    const gp_Dir up(0, 0, 1), first(std::cos(start), std::sin(start), 0);
+    const gp_Circ whole(gp_Ax2(gp_Pnt(x, y, 0), up, first), r);
+    if (arcs == 1) return wireOf({BRepBuilderAPI_MakeEdge(whole)});
+    std::vector<TopoDS_Vertex> ends;
+    for (const Point3& p : circle(x, y, r, arcs, start)) ends.push_back(vertexAt(p.x, p.y));
+    std::vector<TopoDS_Edge> edges;
+    for (int k = 0; k < arcs; ++k)
+        edges.push_back(BRepBuilderAPI_MakeEdge(whole, ends[k], ends[(k + 1) % arcs]));
+    return wireOf(edges);
+}
+
 inline TopoDS_Wire polygon(const std::vector<gp_Pnt>& points)
 {
     BRepBuilderAPI_MakePolygon wire;
@@ -122,6 +158,29 @@ inline Point3 addVertex(TopoDS_Edge& edge, double fraction, double beside = 0)
     builder.Add(edge, vertex);
     builder.UpdateVertex(vertex, parameter, edge, std::max(1e-7, 2 * beside));
     return {p.X(), p.Y(), p.Z()};
+}
+
+/// The part of a curve between these parameters. Open CASCADE does not check whether it is really
+/// one, or whether it goes from a to b.
+inline TopoDS_Edge rawEdge(const opencascade::handle<Geom_Curve>& curve, double first, double last,
+                           const TopoDS_Vertex& a, const TopoDS_Vertex& b)
+{
+    TopoDS_Edge edge;
+    BRep_Builder builder;
+    builder.MakeEdge(edge, curve, 1e-7);
+    builder.Add(edge, a.Oriented(TopAbs_FORWARD));
+    builder.Add(edge, b.Oriented(TopAbs_REVERSED));
+    builder.Range(edge, first, last);
+    return edge;
+}
+
+inline TopoDS_Wire rawWire(const std::vector<TopoDS_Shape>& edges)
+{
+    TopoDS_Wire wire;
+    BRep_Builder builder;
+    builder.MakeWire(wire);
+    for (const TopoDS_Shape& e : edges) builder.Add(wire, e);
+    return wire;
 }
 
 /// A face whose wires are not checked by Open CASCADE.

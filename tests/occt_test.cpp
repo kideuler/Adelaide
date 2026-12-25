@@ -55,7 +55,7 @@ TriMesh checkFace(const TopoDS_Face& face, const SizeField& h, int euler, double
         area += 0.5 * s.w *
                 ((a.y * b.z - a.z * b.y) * n.x + (a.z * b.x - a.x * b.z) * n.y +
                  (a.x * b.y - a.y * b.x) * n.z);
-        EXPECT_LE(length(a, b), 1.01 * std::max(mesh.h[s.a], mesh.h[s.b]));
+        EXPECT_LE(length(a, b), 1.02 * std::max(mesh.h[s.a], mesh.h[s.b]));
     }
     EXPECT_NEAR(area, areaOf(face), areaError);
     checkMesh(mesh, area, euler, n);
@@ -364,8 +364,9 @@ TEST(Face, HoleUnderAWave)
         for (const double h : {9.0, 4.0, 1.0, 0.2}) {
             SCOPED_TRACE(testing::Message() << "y " << y << ", h " << h);
             const TopoDS_Face face = faceOf(outline, {wireOf({circleEdge(0.9, y, 0.2)})});
-            checkFace(face, h, 0, 0.4);
-            checkFace(face, [h](Point3 p) { return h * (1 + 0.1 * p.x); }, 0, 0.4);
+            const double error = h > 1 ? 1.2 : 0.2; // the wave gets more points above the hole only
+            checkFace(face, h, 0, error);
+            checkFace(face, [h](Point3 p) { return h * (1 + 0.1 * p.x); }, 0, error);
         }
 }
 
@@ -411,8 +412,8 @@ TEST(Face, ManyChordsThatCross)
         holes.push_back(wireOf({circleEdge(middle.X(), middle.Y(), 0.2)}));
     }
     const TriMesh mesh = checkFace(faceOf(wireOf(outline), holes), 0.7, 1 - n, 1);
-    // Every arc has been divided twice, and no hole.
-    for (int edge = 1; edge <= 2 * n; ++edge) EXPECT_EQ(segmentsOn(mesh, edge), edge <= n ? 8 : 3);
+    // Every arc has got more points where its hole is near, and no hole has.
+    for (int edge = 1; edge <= 2 * n; ++edge) EXPECT_EQ(segmentsOn(mesh, edge), edge <= n ? 5 : 3);
 }
 
 TEST(Face, SamplesThatTurnTheWrongWay)

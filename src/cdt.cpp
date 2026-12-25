@@ -3,15 +3,26 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <deque>
+#include <map>
+#include <numeric>
 #include <random>
+#include <set>
 #include <string>
 #include <utility>
 
 namespace adelaide::detail {
 namespace {
 
+/// After so many crossings it is time to give up.
+constexpr std::size_t MANY_CROSSINGS = 1000;
+
 double distance(Vec2 a, Vec2 b) { return std::sqrt(dot(b - a, b - a)); }
+
+/// The same segment in the direction from a, which is one of its ends.
+Segment startingAt(int a, const Segment& s)
+{
+    return s.a == a ? s : Segment{s.b, s.a, s.edge, -s.w, s.matRight, s.matLeft};
+}
 
 /// Position of cell (x, y) along a Hilbert curve through a 2^16 x 2^16 grid.
 std::uint32_t hilbertIndex(std::uint32_t x, std::uint32_t y)
@@ -31,57 +42,79 @@ std::uint32_t hilbertIndex(std::uint32_t x, std::uint32_t y)
     return d;
 }
 
+/// A box around some points.
+struct Bounds {
+    Vec2 low, high;
+
+    explicit Bounds(Vec2 p) : low(p), high(p) {}
+    void add(Vec2 p)
+    {
+        low = {std::min(low.x, p.x), std::min(low.y, p.y)};
+        high = {std::max(high.x, p.x), std::max(high.y, p.y)};
+    }
+    double size() const { return std::max(high.x - low.x, high.y - low.y); }
+};
+
+using Item = std::pair<std::uint32_t, int>; // a cell of a grid, and the number of a point in it
+
+/// Sorts points along a Hilbert curve. Those in the same cell of the grid are sorted along a finer
+/// curve of their own, so clusters of any size do no harm.
+void sortAlongCurve(const std::vector<Vec2>& points, Item* first, Item* last)
+{
+    if (last - first < 2) return;
+    Bounds box(points[first->second]);
+    for (const Item* item = first; item != last; ++item) box.add(points[item->second]);
+    if (!(box.size() > 0)) return;
+    const double cells = 0xffff / box.size();
+    for (Item* item = first; item != last; ++item) {
+        const Vec2 cell = cells * (points[item->second] - box.low);
+        item->first = hilbertIndex(std::uint32_t(cell.x), std::uint32_t(cell.y));
+    }
+    std::sort(first, last);
+    for (Item* end = first; first != last; first = end) {
+        while (end != last && end->first == first->first) ++end;
+        sortAlongCurve(points, first, end);
+    }
+}
+
 /// The order in which to insert points: random rounds of doubling size, each sorted along a
 /// Hilbert curve. Following a smooth boundary instead can take quadratic time.
-std::vector<int> insertionOrder(const std::vector<Vec2>& points, Vec2 corner, double size)
+std::vector<int> insertionOrder(const std::vector<Vec2>& points)
 {
-    struct Item {
-        int round;
-        std::uint32_t place;
-        int k;
-    };
-    std::vector<Item> items;
-    items.reserve(points.size());
-    const double cells = size > 0 ? 0xffff / size : 0;
+    constexpr int LAST = 31; // half of the points are in this round, a quarter in the one before...
+    std::vector<std::vector<Item>> rounds(LAST + 1);
     for (std::size_t k = 0; k < points.size(); ++k) {
         std::uint64_t z = (k + 1) * 0x9e3779b97f4a7c15u; // splitmix64: the same on every platform
         z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9u;
         z = (z ^ (z >> 27)) * 0x94d049bb133111ebu;
         z ^= z >> 31;
-        int round = 0; // half of the points stay in round 0, a quarter in round -1, ...
-        for (; (z & 1) && round > -64; z >>= 1) --round;
-        const Vec2 cell = cells * (points[k] - corner);
-        const std::uint32_t place = hilbertIndex(std::uint32_t(cell.x), std::uint32_t(cell.y));
-        items.push_back({round, place, int(k)});
+        int round = LAST;
+        for (; (z & 1) && round > 0; z >>= 1) --round;
+        rounds[round].emplace_back(0, int(k));
     }
-    std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
-        if (a.round != b.round) return a.round < b.round;
-        if (a.place != b.place) return a.place < b.place;
-        return a.k < b.k;
-    });
-
     std::vector<int> order;
-    order.reserve(items.size());
-    for (const Item& item : items) order.push_back(item.k);
+    order.reserve(points.size());
+    for (std::vector<Item>& round : rounds) {
+        sortAlongCurve(points, round.data(), round.data() + round.size());
+        for (const Item& item : round) order.push_back(item.second);
+    }
     return order;
 }
 
 } // namespace
 
-Cdt::Cdt(std::vector<Vec2> points, std::vector<Segment> segments, double tolerance)
-    : P(std::move(points)), S(std::move(segments)), tolerance_(tolerance)
+Cdt::Cdt(std::vector<Vec2> points, std::vector<Segment> segments, double tolerance,
+         bool zeroIsOutside)
+    : P(std::move(points)), S(std::move(segments)), tolerance_(tolerance),
+      zeroIsOutside_(zeroIsOutside)
 {
-    Vec2 lo = P.at(0), hi = lo;
-    for (const Vec2& p : P) {
-        lo = {std::min(lo.x, p.x), std::min(lo.y, p.y)};
-        hi = {std::max(hi.x, p.x), std::max(hi.y, p.y)};
-    }
-    const double size = std::max(hi.x - lo.x, hi.y - lo.y);
-    const std::vector<int> order = insertionOrder(P, lo, size);
+    Bounds box(P.at(0));
+    for (const Vec2& p : P) box.add(p);
+    const std::vector<int> order = insertionOrder(P);
 
     const int n = int(P.size());
-    const Vec2 c = 0.5 * (lo + hi);
-    const double D = 20 * size;
+    const Vec2 c = 0.5 * (box.low + box.high);
+    const double D = 20 * box.size();
     P.push_back({c.x - D, c.y - D});
     P.push_back({c.x + D, c.y - D});
     P.push_back({c.x, c.y + D});
@@ -94,9 +127,15 @@ Cdt::Cdt(std::vector<Vec2> points, std::vector<Segment> segments, double toleran
     for (const int k : order) {
         const int t = locate(P[k], last);
         vertexOf[k] = k;
-        for (const int v : T[t].v)
-            if (distance(P[v], P[k]) <= tolerance_) vertexOf[k] = v;
-        if (vertexOf[k] == k) insert(P[k], t, k);
+        const auto compare = [&](int v) {
+            if (v < n && distance(P[v], P[k]) <= tolerance_) vertexOf[k] = v;
+        };
+        for (const int v : T[t].v) compare(v);
+        if (vertexOf[k] == k) {
+            dig(P[k], t); // the closest vertex would be a neighbour, so it is at the rim
+            for (const RimEdge& e : rim_) compare(e.a);
+        }
+        if (vertexOf[k] == k) plant(k, 0);
         last = v2t[vertexOf[k]];
     }
 
@@ -104,15 +143,74 @@ Cdt::Cdt(std::vector<Vec2> points, std::vector<Segment> segments, double toleran
         s.a = vertexOf[s.a];
         s.b = vertexOf[s.b];
     }
-    for (int s = 0; s < int(S.size()); ++s) recover(s); // S grows when a segment is split
+    // Many segments are edges already. The others follow in random order: one by one through a
+    // stack of thin layers, for example, can take quadratic time.
+    std::vector<int> rest;
+    for (int s = 0; s < int(S.size()); ++s)
+        if (!setIfEdge(s)) rest.push_back(s);
+    std::minstd_rand random;
+    for (std::size_t k = rest.size(); k > 1; --k) std::swap(rest[k - 1], rest[random() % k]);
+    for (std::size_t k = 0; k < rest.size() && crossings_.size() < MANY_CROSSINGS; ++k)
+        while (!recover(rest[k])) rest.push_back(int(S.size()) - 1); // it was split
+    joinLayers();
     if (!crossings_.empty()) reportCrossings();
 }
 
-int Cdt::apex(Side e) const
+// This is the method of Shewchuk and Brown, with a repair of its own for points that cut a corner.
+Cdt::Cdt(std::vector<Vec2> chain)
+    : P(std::move(chain)), v2t(P.size(), 0), tolerance_(0), zeroIsOutside_(false)
 {
-    const Triangle& u = T[T[e.t].n[e.i]];
-    const int b = T[e.t].v[prev(e.i)]; // the edge runs b -> a in u, so the apex comes before b
-    return u.v[prev(int(std::find(u.v.begin(), u.v.end(), b) - u.v.begin()))];
+    // Take the points out of the chain in random order, until one is left between the ends. But
+    // never take one that is closer to the line than both of its neighbours at that time: the
+    // triangles at the chain would wind around it.
+    const int last = int(P.size()) - 1;
+    std::vector<int> order(last - 1), before(last + 1), after(last + 1);
+    std::iota(order.begin(), order.end(), 1);
+    std::iota(before.begin(), before.end(), -1);
+    std::iota(after.begin(), after.end(), 1);
+    const auto isCloser = [&](int i, int j) { return turn(P[0], P[last], P[j], P[i]) < 0; };
+    std::minstd_rand random;
+    for (std::size_t count = order.size(); count > 1; --count) {
+        std::size_t k;
+        do k = random() % count;
+        while (isCloser(order[k], before[order[k]]) && isCloser(order[k], after[order[k]]));
+        const int i = order[k];
+        after[before[i]] = after[i];
+        before[after[i]] = before[i];
+        std::swap(order[k], order[count - 1]);
+    }
+
+    // Put them back the other way round.
+    T.reserve(last + 1);
+    T.push_back({{order[0], 0, last}});
+    std::vector<Edge> stack;
+    for (std::size_t k = 1; k < order.size(); ++k) {
+        const int i = order[k], a = before[i], b = after[i];
+        const Side e = findEdge(a, b); // it is at the end of the mesh
+        if (orient(P[i], P[a], P[b]) >= 0) {
+            v2t[i] = int(T.size());
+            T[e.t].n[e.i] = v2t[i];
+            T[e.t].s[e.i] = NONE;
+            T.push_back({{i, a, b}, {e.t, NONE, NONE}});
+            stack.push_back(edge(v2t[i], 0));
+            lawson(stack);
+        } else {
+            // The point is inside, and the corner in front of it has to go.
+            dig(P[i], locate(P[i], e.t, a));
+            plant(i, 0);
+            for (const int end : {a, b}) {
+                S.push_back({i, end});
+                recover(int(S.size()) - 1);
+            }
+            remove(findEdge(a, b).t);
+        }
+    }
+}
+
+Side Cdt::across(Side e) const
+{
+    const int u = T[e.t].n[e.i], b = T[e.t].v[prev(e.i)]; // the edge starts at b there
+    return {u, prev(T[u].indexOf(b))};
 }
 
 double Cdt::inCircumcircle(int t, Vec2 x) const
@@ -121,11 +219,22 @@ double Cdt::inCircumcircle(int t, Vec2 x) const
     return incircle(P[tri.v[0]], P[tri.v[1]], P[tri.v[2]], x);
 }
 
-// Bowyer-Watson. The new vertex sees the whole boundary of the cavity: the last test proves it.
-int Cdt::insert(Vec2 x, int seed, int id)
+int Cdt::insert(Vec2 x, int seed)
 {
-    mark_.resize(T.size() + 2, 0);
-    from_.resize(P.size() + 1);
+    if (!dig(x, seed)) return NONE;
+    const int id = int(P.size());
+    P.push_back(x);
+    v2t.push_back(NONE);
+    plant(id, T[seed].mat);
+    return id;
+}
+
+/// Finds the triangles that make way for a new vertex at x, and the rim of their cavity. Returns
+/// false if a segment hides x. This is the method of Bowyer and Watson. The new vertex sees the
+/// whole rim: the test of its edges proves it.
+bool Cdt::dig(Vec2 x, int seed)
+{
+    mark_.resize(T.size(), 0);
     ++stamp_;
 
     cavity_.assign(1, seed);
@@ -143,19 +252,19 @@ int Cdt::insert(Vec2 x, int seed, int id)
                     continue;
                 }
             }
-            rim_.push_back({t.v[next(i)], t.v[prev(i)], u, t.s[i]});
+            const int a = t.v[next(i)], b = t.v[prev(i)];
+            if (orient(P[a], P[b], x) <= 0) return false;
+            rim_.push_back({a, b, u, t.s[i]});
         }
     }
-    for (const RimEdge& e : rim_)
-        if (orient(P[e.a], P[e.b], x) <= 0) return NONE;
+    return true;
+}
 
-    if (id == NONE) {
-        id = int(P.size());
-        P.push_back(x);
-        v2t.push_back(NONE);
-    }
-
-    const int mat = T[seed].mat; // of the whole cavity: there is no segment in it
+/// Fills the cavity with the triangles around vertex `id`. They are of this material, like all
+/// that were there: there was no segment between them.
+void Cdt::plant(int id, int mat)
+{
+    from_.resize(P.size());
     // The rim has two edges more than the cavity had triangles: reuse those and add two.
     cavity_.push_back(int(T.size()));
     cavity_.push_back(int(T.size()) + 1);
@@ -164,9 +273,7 @@ int Cdt::insert(Vec2 x, int seed, int id)
         const auto [a, b, u, s] = rim_[k];
         const int t = cavity_[k];
         T[t] = {{a, b, id}, {NONE, NONE, u}, {NONE, NONE, s}, mat};
-        if (u != NONE)
-            for (int i = 0; i < 3; ++i)
-                if (T[u].v[next(i)] == b && T[u].v[prev(i)] == a) T[u].n[i] = t;
+        if (u != NONE) T[u].n[prev(T[u].indexOf(b))] = t;
         from_[a] = v2t[a] = t;
     }
     for (const int t : cavity_) {
@@ -175,19 +282,34 @@ int Cdt::insert(Vec2 x, int seed, int id)
         T[r].n[1] = t;
     }
     v2t[id] = cavity_[0];
-    return id;
 }
 
-// Walks towards x. In a Delaunay triangulation this cannot run in circles.
+// Walks from t to the triangle that x is in. In a Delaunay triangulation this cannot run in
+// circles.
 int Cdt::locate(Vec2 x, int t) const
 {
     for (int i = 0; i < 3; ++i) {
         const Triangle& tri = T[t];
         if (orient(P[tri.v[next(i)]], P[tri.v[prev(i)]], x) < 0) {
-            if (tri.s[i] != NONE) return NONE;
             t = tri.n[i];
             i = -1;
         }
+    }
+    return t;
+}
+
+/// The same if x can be seen from vertex a. t is the first triangle there, clockwise, and x is not
+/// behind it.
+int Cdt::locate(Vec2 x, int t, int a) const
+{
+    int k = T[t].indexOf(a);
+    while (orient(P[a], P[T[t].v[next(k)]], x) < 0) {
+        t = T[t].n[prev(k)];
+        k = T[t].indexOf(a);
+    }
+    for (Side e{t, k}; orient(P[T[e.t].v[next(e.i)]], P[T[e.t].v[prev(e.i)]], x) < 0; t = e.t) {
+        e = across(e);
+        e.i = orient(P[a], x, P[T[e.t].v[e.i]]) > 0 ? next(e.i) : prev(e.i);
     }
     return t;
 }
@@ -199,7 +321,7 @@ Side Cdt::findEdge(int a, int b) const
         int t = v2t[a];
         do {
             const Triangle& tri = T[t];
-            const int k = int(std::find(tri.v.begin(), tri.v.end(), a) - tri.v.begin());
+            const int k = tri.indexOf(a);
             if (tri.v[next(k)] == b) return {t, prev(k)};
             if (tri.v[prev(k)] == b) return {t, next(k)};
             t = tri.n[ccw ? next(k) : prev(k)];
@@ -209,22 +331,32 @@ Side Cdt::findEdge(int a, int b) const
     return {};
 }
 
+/// Whether there are more triangles around a than around b, or a is at the end of the mesh. Does
+/// not take longer if there are very many around one of them.
+bool Cdt::isBusier(int a, int b) const
+{
+    for (int t = v2t[a], u = v2t[b];;) {
+        u = T[u].n[next(T[u].indexOf(b))];
+        if (u == v2t[b]) return true;
+        if (u == NONE) return false;
+        t = T[t].n[next(T[t].indexOf(a))];
+        if (t == v2t[a]) return false;
+        if (t == NONE) return true;
+    }
+}
+
 void Cdt::setSegment(Side e, int s)
 {
-    const int u = T[e.t].n[e.i];
-    const int b = T[e.t].v[prev(e.i)];
-    T[e.t].s[e.i] = s;
-    for (int i = 0; i < 3; ++i)
-        if (T[u].v[next(i)] == b && T[u].n[i] == e.t) T[u].s[i] = s;
+    const Side other = across(e);
+    T[e.t].s[e.i] = T[other.t].s[other.i] = s;
 }
 
 /// Segment s joins the same points as segment `old`.
 void Cdt::mergeSegments(int old, int s)
 {
     Segment& into = S[old];
-    const Segment& from = S[s];
-    const bool same = into.a == from.a; // the same direction
-    into.w += same ? from.w : -from.w;
+    const Segment from = startingAt(into.a, S[s]);
+    into.w += from.w;
     const auto merge = [&](int& mat, int other) {
         if (mat != 0 && other != 0 && mat != other)
             throw Error(ErrorCode::WrongMaterials,
@@ -233,107 +365,231 @@ void Cdt::mergeSegments(int old, int s)
                         {into.edge});
         if (mat == 0) mat = other;
     };
-    merge(into.matLeft, same ? from.matLeft : from.matRight);
-    merge(into.matRight, same ? from.matRight : from.matLeft);
+    merge(into.matLeft, from.matLeft);
+    merge(into.matRight, from.matRight);
 }
 
-// Sloan's method: flip the edges that cross the segment until none is left. A segment that crosses
-// an earlier one is noted and left out.
-void Cdt::recover(int s)
+/// Whether m is on the straight line from a to b. `side` is twice the area of the three.
+bool Cdt::isOn(int m, int a, int b, double side) const
+{
+    if (side == 0) return dot(P[m] - P[a], P[b] - P[a]) > 0; // it cannot be beyond b
+    const double length = distance(P[a], P[b]);
+    return std::abs(side) <= tolerance_ * length && distance(P[a], P[m]) < length &&
+           distance(P[m], P[b]) < length; // so the parts are shorter: that has an end
+}
+
+/// Edge e joins the ends of segment s. Returns the vertex next to it that is on the segment too,
+/// or NONE.
+int Cdt::vertexOn(int s, Side e) const
 {
     const int a = S[s].a, b = S[s].b;
-    if (a == b) return;
+    if (tolerance_ > 0)
+        for (const Side side : {e, across(e)})
+            if (const int m = T[side.t].v[side.i]; isOn(m, a, b, orient(P[a], P[b], P[m])))
+                return m;
+    return NONE;
+}
 
-    if (const Side e = findEdge(a, b); e.t != NONE) {
-        const int old = T[e.t].s[e.i];
-        if (old == NONE) {
-            setSegment(e, s);
-        } else if (S[old].edge == S[s].edge) { // an edge that is used twice, such as a slit
-            mergeSegments(old, s);
-        } else {
-            crossings_.emplace_back(old, s);
-        }
-        return;
+/// Returns false if there is no edge where segment s is to be, or a vertex is on the segment.
+bool Cdt::setIfEdge(int s)
+{
+    const int a = S[s].a, b = S[s].b;
+    if (a == b) return true;
+    const Side e = isBusier(a, b) ? findEdge(b, a) : findEdge(a, b);
+    if (e.t == NONE || vertexOn(s, e) != NONE) return false;
+    const int old = T[e.t].s[e.i];
+    if (old == NONE) {
+        setSegment(e, s);
+    } else if (S[old].edge == S[s].edge && !zeroIsOutside_) { // a line that is used twice
+        mergeSegments(old, s);
+    } else {
+        covered_.emplace_back(old, s);
     }
+    return true;
+}
 
-    const double length = distance(P[a], P[b]);
-    const auto isOnSegment = [&](int m, double side) { // side: twice the area of (a, b, m)
-        if (side == 0) return dot(P[m] - P[a], P[b] - P[a]) > 0; // it cannot be beyond b
-        return std::abs(side) <= tolerance_ * length && distance(P[a], P[m]) < length &&
-               distance(P[m], P[b]) < length; // so the parts are shorter: that has an end
-    };
-    const auto split = [&](int m) {
-        S.push_back(S[s]);
-        S.back().a = m;
-        S[s].b = m;
-        recover(s);
-    };
-
-    // The triangle at a through which the segment leaves: p on its right, q on its left.
-    int t = v2t[a], p, q;
-    for (;;) {
-        const Triangle& tri = T[t];
-        const int k = int(std::find(tri.v.begin(), tri.v.end(), a) - tri.v.begin());
-        p = tri.v[next(k)];
-        q = tri.v[prev(k)];
-        const double right = orient(P[a], P[b], P[p]), left = orient(P[a], P[b], P[q]);
-        if (isOnSegment(p, right)) return split(p);
-        if (isOnSegment(q, left)) return split(q);
-        if (right < 0 && left > 0) break;
-        t = tri.n[next(k)];
-    }
-
-    std::deque<std::pair<int, int>> crossed;
-    for (;;) {
-        const Triangle& tri = T[t];
-        int i = 0;
-        while (tri.v[next(i)] != p || tri.v[prev(i)] != q) ++i;
-        if (tri.s[i] != NONE) {
-            crossings_.emplace_back(tri.s[i], s);
-            return;
-        }
-        crossed.emplace_back(p, q);
-        const int r = apex({t, i});
-        t = tri.n[i];
-        if (r == b) break;
-        const double side = orient(P[a], P[b], P[r]);
-        if (isOnSegment(r, side)) return split(r);
-        (side > 0 ? q : p) = r;
-    }
-
-    // Some crossing edge can always be removed for good after flips next to one convex corner of
-    // the strip. The random choice makes sure that those get their turn: without it, nothing
-    // rules out that flips from one crossing edge to another undo each other for ever.
-    std::minstd_rand random;
-    std::vector<std::pair<int, int>> fresh;
-    while (!crossed.empty()) {
-        const auto [x, y] = crossed.front();
-        crossed.pop_front();
-        const Side e = findEdge(x, y);
-        const Triangle& tri = T[e.t];
-        const int r = tri.v[e.i], d = apex(e);
-        const bool convex = orient(P[r], P[tri.v[next(e.i)]], P[d]) > 0 &&
-                            orient(P[r], P[d], P[tri.v[prev(e.i)]]) > 0;
-        const bool staysCrossed = r != a && r != b && d != a && d != b &&
-                                  (orient(P[a], P[b], P[r]) > 0) != (orient(P[a], P[b], P[d]) > 0);
-        if (!convex || (staysCrossed && random() % 4 == 0)) {
-            crossed.emplace_back(x, y);
-            continue;
-        }
-        flip(e.t, e.i);
-        if (staysCrossed)
-            crossed.emplace_back(r, d);
+/// Segments are in one place where the layer between them is thinner than the tolerance, as in the
+/// tips of a crescent. They become one that has on either side what is beyond the layers. But if
+/// nothing is known to be between them, then two regions touch without a common edge, and that is
+/// a mistake.
+void Cdt::joinLayers()
+{
+    std::map<int, std::vector<int>> places; // the segments that are there, one or more
+    for (const std::pair<int, int>& pair : covered_) {
+        const int first = pair.first, s = pair.second;
+        std::vector<int>& there = places[first];
+        if (there.empty()) there.push_back(first);
+        const auto isTwin = [&](int other) {
+            return S[other].edge == S[s].edge && !zeroIsOutside_;
+        };
+        const auto twin = std::find_if(there.begin(), there.end(), isTwin);
+        if (twin == there.end())
+            there.push_back(s);
         else
-            fresh.emplace_back(r, d);
+            mergeSegments(*twin, s);
     }
-    setSegment(findEdge(a, b), s);
+    covered_.clear();
 
-    std::vector<Edge> stack;
-    for (const auto& [x, y] : fresh) {
-        const Side e = findEdge(x, y);
-        stack.push_back(edge(e.t, e.i));
+    struct Sides {
+        std::vector<int> left, right; // segments on the left and on the right of a material
+    };
+    for (const auto& [first, there] : places) {
+        Segment joined{S[first].a, S[first].b, S[first].edge, 0};
+        std::map<int, Sides> materials;
+        for (const int s : there) {
+            const Segment turned = startingAt(joined.a, S[s]);
+            joined.w += turned.w;
+            materials[turned.matRight].left.push_back(s);
+            materials[turned.matLeft].right.push_back(s);
+        }
+        if (!zeroIsOutside_) materials.erase(0); // it can be anything
+        std::set<int> besideLayers;
+        for (const auto& [mat, sides] : materials) {
+            const auto& [left, right] = sides;
+            if (left.size() < right.size()) joined.matLeft = mat;
+            if (left.size() > right.size()) joined.matRight = mat;
+            if (left.empty() || right.empty() || (left.size() == 1 && left == right)) continue;
+            besideLayers.insert(left.begin(), left.end());
+            besideLayers.insert(right.begin(), right.end());
+            layers_.push_back({first, mat, {S[left[0]].edge, S[right[0]].edge}});
+        }
+        for (const int s : there)
+            if (s != first && besideLayers.count(s) + besideLayers.count(first) < 2)
+                crossings_.emplace_back(first, s);
+        S[first] = joined;
     }
-    lawson(stack);
+}
+
+// The triangles that the segment crosses make way for others on either side of it. If it crosses
+// others that are there already, that is noted, and it is left out. If there is a vertex on the
+// segment, it becomes the part up to there, the other part is added to S, and the result is false:
+// try again.
+bool Cdt::recover(int s)
+{
+    if (setIfEdge(s)) return true;
+    int a = S[s].a, b = S[s].b;
+    if (isBusier(a, b)) std::swap(a, b);
+
+    const auto splitAt = [&](int m) {
+        S.push_back(S[s]);
+        if (S[s].a == a)
+            S[s].b = S.back().a = m;
+        else
+            S[s].a = S.back().b = m;
+        return false;
+    };
+
+    // Go from a to b. The segment leaves triangle e.t through edge e.i. On either side of it is a
+    // chain of vertices.
+    Side e{v2t[a], 0};
+    for (;; e.t = T[e.t].n[next(e.i)]) {
+        e.i = T[e.t].indexOf(a);
+        const int p = T[e.t].v[next(e.i)], q = T[e.t].v[prev(e.i)];
+        if (p == b) return splitAt(vertexOn(s, {e.t, prev(e.i)}));
+        if (q == b) return splitAt(vertexOn(s, {e.t, next(e.i)}));
+        const double toP = orient(P[a], P[b], P[p]), toQ = orient(P[a], P[b], P[q]);
+        if (isOn(p, a, b, toP)) return splitAt(p);
+        if (isOn(q, a, b, toQ)) return splitAt(q);
+        if (toP < 0 && toQ > 0) break;
+    }
+    Chain left{{a}, {}}, right{{a}, {}};
+    left.add(T[e.t], prev(e.i), next(e.i));
+    right.add(T[e.t], next(e.i), prev(e.i));
+    std::vector<int> crossed;
+    bool isFree = true;
+    for (;;) {
+        crossed.push_back(e.t);
+        if (const int other = T[e.t].s[e.i]; other != NONE) {
+            crossings_.emplace_back(other, s);
+            isFree = false;
+        }
+        e = across(e);
+        const int r = T[e.t].v[e.i];
+        const double side = r == b ? 0 : orient(P[a], P[b], P[r]);
+        if (r != b && isOn(r, a, b, side)) return splitAt(r);
+        if (side >= 0) left.add(T[e.t], e.i, prev(e.i));
+        if (side <= 0) right.add(T[e.t], e.i, next(e.i));
+        if (r == b) break;
+        e.i = side > 0 ? next(e.i) : prev(e.i);
+    }
+    if (!isFree) return true;
+    crossed.push_back(e.t);
+    std::reverse(right.v.begin(), right.v.end());
+    std::reverse(right.beyond.begin(), right.beyond.end());
+    fill(crossed, {left, right}, s);
+    return true;
+}
+
+/// Puts other triangles into the space of those that segment s crosses.
+void Cdt::fill(const std::vector<int>& crossed, const std::array<Chain, 2>& chains, int s)
+{
+    mark_.resize(T.size(), 0);
+    ++stamp_;
+    for (const int t : crossed) mark_[t] = stamp_;
+
+    const int* slot = crossed.data(); // there are as many as before
+    std::vector<Side> middle, inner;
+    for (const Chain& chain : chains) {
+        std::vector<Vec2> points(chain.v.size());
+        std::transform(chain.v.begin(), chain.v.end(), points.begin(), [&](int v) { return P[v]; });
+        const std::vector<Triangle> filling = std::move(Cdt(std::move(points)).T);
+        for (std::size_t k = 0; k < filling.size(); ++k) {
+            const Triangle& from = filling[k];
+            Triangle& t = T[slot[k]];
+            t = {{chain.v[from.v[0]], chain.v[from.v[1]], chain.v[from.v[2]]}};
+            for (int i = 0; i < 3; ++i) {
+                v2t[t.v[i]] = slot[k];
+                const int a = from.v[next(i)], b = from.v[prev(i)];
+                if (from.n[i] != NONE) {
+                    t.n[i] = slot[from.n[i]];
+                } else if (a < b) { // from the first vertex of the chain to the last one
+                    middle.push_back({slot[k], i});
+                } else {
+                    const auto [u, wall] = chain.beyond[b];
+                    t.n[i] = u;
+                    t.s[i] = wall;
+                    if (u != NONE && mark_[u] == stamp_)
+                        inner.push_back({slot[k], i});
+                    else if (u != NONE)
+                        T[u].n[prev(T[u].indexOf(t.v[prev(i)]))] = slot[k];
+                }
+            }
+        }
+        slot += filling.size();
+    }
+
+    // The two sides meet at the segment. Where the segment went around the end of an edge, both
+    // sides of that edge are new.
+    const auto ends = [&](Side e) {
+        const Triangle& t = T[e.t];
+        return std::minmax({t.v[next(e.i)], t.v[prev(e.i)]});
+    };
+    std::sort(inner.begin(), inner.end(), [&](Side e, Side f) { return ends(e) < ends(f); });
+    inner.insert(inner.end(), middle.begin(), middle.end());
+    for (std::size_t k = 0; k < inner.size(); k += 2) {
+        T[inner[k].t].n[inner[k].i] = inner[k + 1].t;
+        T[inner[k + 1].t].n[inner[k + 1].i] = inner[k].t;
+    }
+    setSegment(middle[0], s);
+}
+
+/// Takes a triangle away. The last one gets its number.
+void Cdt::remove(int t)
+{
+    for (int i = 0; i < 3; ++i) {
+        if (T[t].n[i] == NONE) continue;
+        const Side other = across({t, i});
+        T[other.t].n[other.i] = NONE;
+        v2t[T[t].v[next(i)]] = v2t[T[t].v[prev(i)]] = other.t;
+    }
+    const int last = int(T.size()) - 1;
+    T[t] = T[last];
+    T.pop_back();
+    if (t == last) return;
+    for (const int u : T[t].n)
+        if (u != NONE) std::replace(T[u].n.begin(), T[u].n.end(), last, t);
+    for (const int v : T[t].v)
+        if (v2t[v] == last) v2t[v] = t;
 }
 
 // t = (a, b, c) and its neighbour u = (d, c, b) become t = (a, b, d) and u = (a, d, c).
@@ -343,7 +599,7 @@ void Cdt::flip(int t, int i)
     const int u = old.n[i];
     const Triangle opp = T[u];
     const int a = old.v[i], b = old.v[next(i)], c = old.v[prev(i)];
-    const int j = int(std::find(opp.v.begin(), opp.v.end(), c) - opp.v.begin()); // d, c, b
+    const int j = opp.indexOf(c); // d, c, b
     const int d = opp.v[prev(j)];
 
     const int bd = opp.n[j], dc = opp.n[next(j)];       // the neighbours beyond b-d and d-c
@@ -366,7 +622,8 @@ void Cdt::lawson(std::vector<Edge>& stack)
         const Triangle& tri = T[t];
         if (tri.v[next(i)] != p || tri.v[prev(i)] != q) continue;
         if (tri.s[i] != NONE || tri.n[i] == NONE) continue;
-        if (inCircumcircle(t, P[apex({t, i})]) <= 0) continue;
+        const Side other = across({t, i});
+        if (inCircumcircle(t, P[T[other.t].v[other.i]]) <= 0) continue;
         const int u = tri.n[i];
         flip(t, i);
         stack.push_back(edge(t, 0));
@@ -420,11 +677,13 @@ void Cdt::carve(Interior rule)
     }
 
     spreadMaterials(wind);
+    requireLayers(wind);
 
     std::vector<int> kept(T.size(), NONE); // new index of each triangle
     int count = 0;
     for (std::size_t t = 0; t < T.size(); ++t)
         if (wind[t] == 1) kept[t] = count++;
+    if (count == 0) throw Error(ErrorCode::WrongLoops, "the segments do not enclose a domain");
     std::fill(v2t.begin(), v2t.end(), NONE);
     for (std::size_t old = 0; old < T.size(); ++old) {
         const int t = kept[old];
@@ -492,14 +751,83 @@ void Cdt::spreadMaterials(const std::vector<int>& wind)
     }
 }
 
+/// A layer can be too thin to see in some places, but not everywhere: from each of them there must
+/// be a way to its triangles that leads only along others.
+void Cdt::requireLayers(const std::vector<int>& wind) const
+{
+    const auto isAt = [&](int v, int mat) {
+        int t = v2t[v];
+        do {
+            if (T[t].mat == mat && (wind[t] == 1) == (mat != 0)) return true;
+            t = T[t].n[next(T[t].indexOf(v))];
+        } while (t != v2t[v]);
+        return false;
+    };
+    std::map<std::pair<int, int>, std::vector<int>> at; // the layers at each vertex, by material
+    std::vector<int> found;
+    std::vector<bool> isFound(layers_.size(), false);
+    for (int k = 0; k < int(layers_.size()); ++k) {
+        const auto& [s, mat, edges] = layers_[k];
+        for (const int v : {S[s].a, S[s].b}) at[{v, mat}].push_back(k);
+        isFound[k] = isAt(S[s].a, mat) || isAt(S[s].b, mat);
+        if (isFound[k]) found.push_back(k);
+    }
+    for (std::size_t i = 0; i < found.size(); ++i) {
+        const auto [s, mat, edges] = layers_[found[i]];
+        for (const int v : {S[s].a, S[s].b})
+            for (const int k : at[{v, mat}]) {
+                if (!isFound[k]) found.push_back(k);
+                isFound[k] = true;
+            }
+    }
+    const auto lost = std::find(isFound.begin(), isFound.end(), false) - isFound.begin();
+    if (lost == std::ptrdiff_t(layers_.size())) return;
+    const auto [s, mat, edges] = layers_[lost];
+    throw Error(ErrorCode::Crossing,
+                name(s) + " covers another one of edge " +
+                    std::to_string(edges[edges[0] == S[s].edge]) + ": there is nothing left of " +
+                    (mat != 0 ? "material " + std::to_string(mat) : "the gap") + " between them",
+                {edges[0], edges[1]});
+}
+
 std::string Cdt::name(int s) const
 {
     return "segment " + std::to_string(S[s].a) + "-" + std::to_string(S[s].b) + " (edge " +
            std::to_string(S[s].edge) + ")";
 }
 
-void Cdt::reportCrossings() const
+/// Whether the inner parts of two segments have a point in common, or they cover each other.
+bool Cdt::doCross(int s, int t) const
 {
+    const Vec2 a = P[S[s].a], b = P[S[s].b], c = P[S[t].a], d = P[S[t].b];
+    const auto areOpposite = [](double x, double y) {
+        return (x < 0 && y > 0) || (x > 0 && y < 0);
+    };
+    if (std::minmax(S[s].a, S[s].b) == std::minmax(S[t].a, S[t].b)) return S[s].edge != S[t].edge;
+    return areOpposite(orient(a, b, c), orient(a, b, d)) &&
+           areOpposite(orient(c, d, a), orient(c, d, b));
+}
+
+/// Throws an error with all pairs of segments that cross.
+void Cdt::reportCrossings()
+{
+    std::vector<int> leftOut;
+    for (const auto& [other, s] : crossings_) leftOut.push_back(s);
+    std::sort(leftOut.begin(), leftOut.end());
+    leftOut.erase(std::unique(leftOut.begin(), leftOut.end()), leftOut.end());
+    // They can also cross some that came later, and each other.
+    for (const int s : leftOut) recover(s);
+    joinLayers();
+    const std::size_t enough = crossings_.size() + MANY_CROSSINGS;
+    for (auto s = leftOut.begin(); s != leftOut.end(); ++s)
+        for (auto t = leftOut.begin(); t != s && crossings_.size() < enough; ++t)
+            if (doCross(*s, *t)) crossings_.emplace_back(*s, *t);
+
+    for (auto& [s1, s2] : crossings_)
+        if (s2 < s1) std::swap(s1, s2);
+    std::sort(crossings_.begin(), crossings_.end());
+    crossings_.erase(std::unique(crossings_.begin(), crossings_.end()), crossings_.end());
+
     std::vector<int> edges;
     for (const auto& [s1, s2] : crossings_) {
         edges.push_back(S[s1].edge);
@@ -512,6 +840,7 @@ void Cdt::reportCrossings() const
                " (a side that two regions share must have the same edge number in both)";
     if (crossings_.size() > 1)
         what += "; there are " + std::to_string(crossings_.size() - 1) + " more such pairs";
+    if (crossings_.size() >= MANY_CROSSINGS) what += ", or even more";
     throw Error(ErrorCode::Crossing, what, std::move(edges));
 }
 

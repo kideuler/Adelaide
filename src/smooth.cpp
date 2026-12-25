@@ -15,14 +15,17 @@ void smooth(Cdt& mesh, int first, int sweeps)
         return q;
     };
 
-    for (int sweep = 0; sweep < sweeps; ++sweep) {
+    // It takes 10 or 20 sweeps until nothing moves far any more.
+    bool isDone = false;
+    for (int sweep = 0; sweep < std::min(sweeps, 100) && !isDone; ++sweep) {
+        isDone = true;
         for (int v = first; v < int(mesh.P.size()); ++v) {
             ring.clear();
             Vec2 sum;
             int t = mesh.v2t[v];
             do {
                 const Triangle& tri = mesh.T[t];
-                const int k = int(std::find(tri.v.begin(), tri.v.end(), v) - tri.v.begin());
+                const int k = tri.indexOf(v);
                 ring.push_back(mesh.P[tri.v[next(k)]]);
                 sum = sum + ring.back();
                 t = tri.n[next(k)];
@@ -36,6 +39,9 @@ void smooth(Cdt& mesh, int first, int sweeps)
                 const Vec2 moved = old + fraction * step;
                 if (worst(moved) > before) {
                     mesh.P[v] = moved;
+                    const Vec2 toRing = ring[0] - moved;
+                    if (fraction * fraction * dot(step, step) > 1e-4 * dot(toRing, toRing))
+                        isDone = false; // more than a hundredth of the way to a neighbour
                     break;
                 }
             }

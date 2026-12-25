@@ -435,9 +435,11 @@ TEST(TriangulateErrors, NoArea)
     Mesh1D line;
     addLoop(line, {{0, 0}, {1, 0}, {2, 0}});
     EXPECT_EQ(errorOf(line, 1), ErrorCode::WrongLoops);
-    Mesh1D dot;
-    addLoop(dot, {{1, 1}, {1, 1}, {1, 1}});
-    EXPECT_EQ(errorOf(dot, 1), ErrorCode::WrongLoops);
+    for (const double x : {0, 1}) {
+        Mesh1D dot;
+        addLoop(dot, {{x, x}, {x, x}, {x, x}});
+        EXPECT_EQ(errorOf(dot, 1), ErrorCode::WrongLoops);
+    }
     Options options;
     options.interior = Interior::EvenOdd;
     EXPECT_EQ(errorOf(line, 1, options), ErrorCode::WrongLoops);

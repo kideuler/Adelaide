@@ -262,8 +262,8 @@ TEST(Faces, InclusionBehindTheChordOfAnArc)
 {
     // With three segments the outer circle would be a triangle, with the inclusion outside.
     const Faces faces = flatten({{disk(0, 0, 1), 1}, {disk(0.4, 0.7, 0.1), 2}});
-    const TriMesh mesh = checkFaces(faces, 100, 1, 0.6);
-    EXPECT_EQ(mesh.segments.size(), 6u + 3u);
+    const TriMesh mesh = checkFaces(faces, 100, 1, 1.4);
+    EXPECT_EQ(mesh.segments.size(), 4u + 3u);
     EXPECT_NEAR(areas(mesh).at(2), polygonArea(3, 0.1), 1e-9);
 }
 
