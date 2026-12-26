@@ -72,7 +72,9 @@ struct Outline {
     double area = 0;
     double curves = 0; ///< the length of the curved edges
     int holes = -1;
-    int tips = 0; ///< vertices that two wires have in common
+    int tips = 0;               ///< vertices that two wires have in common
+    double gap = 0;             ///< the largest distance between an end of an edge and its vertex
+    std::vector<gp_Pnt> inside; ///< places on the lines in the face
 
     explicit Outline(const TopoDS_Face& face)
     {
@@ -88,14 +90,23 @@ struct Outline {
             }
         }
         for (TopExp_Explorer it(face, TopAbs_EDGE); it.More(); it.Next()) {
-            if (it.Current().Orientation() == TopAbs_INTERNAL) continue; // a line in the face
-            const BRepAdaptor_Curve curve(TopoDS::Edge(it.Current()));
+            const TopoDS_Edge edge = TopoDS::Edge(it.Current());
+            const BRepAdaptor_Curve curve(edge);
             const double first = curve.FirstParameter(), last = curve.LastParameter();
+            const gp_Pnt from = BRep_Tool::Pnt(TopExp::FirstVertex(edge)),
+                         to = BRep_Tool::Pnt(TopExp::LastVertex(edge));
+            gap =
+                std::max({gap, curve.Value(first).Distance(from), curve.Value(last).Distance(to)});
+            if (edge.Orientation() == TopAbs_INTERNAL) { // a line in the face
+                for (int k = 1; k < 64; k += 2)
+                    inside.push_back(curve.Value(first + (last - first) * k / 64));
+                continue;
+            }
             const int n = curve.GetType() == GeomAbs_Line ? 1 : 3000;
             gp_Pnt a = curve.Value(first);
             for (int k = 1; k <= n; ++k) {
                 const gp_Pnt b = curve.Value(first + (last - first) * k / n);
-                const bool isReversed = it.Current().Orientation() == TopAbs_REVERSED;
+                const bool isReversed = edge.Orientation() == TopAbs_REVERSED;
                 lines.emplace_back(isReversed ? b : a, isReversed ? a : b);
                 if (n > 1) curves += a.Distance(b);
                 a = b;
@@ -120,11 +131,14 @@ struct Outline {
     }
 };
 
-/// Whether no place belongs to two faces, and no wire leaves its face. Open CASCADE misses the
-/// intersection of two curves now and then.
-bool areValid(const std::vector<Outline>& outlines)
+/// Whether no place belongs to two faces, no wire leaves its face, and the edges end less than h
+/// from their vertices. Open CASCADE misses the intersection of two curves now and then.
+bool areValid(const std::vector<Outline>& outlines, double h)
 {
-    for (const Outline& outline : outlines)
+    for (const Outline& outline : outlines) {
+        if (outline.gap > h) return false;
+        for (const gp_Pnt& p : outline.inside)
+            if (outline.windingAt(p) != 1) return false;
         for (std::size_t k = 0; k < outline.lines.size(); k += outline.curves > 0 ? 97 : 1) {
             const auto [a, b] = outline.lines[k];
             const gp_Vec along(a, b);
@@ -140,6 +154,7 @@ bool areValid(const std::vector<Outline>& outlines)
                 if (sum > 1) return false;
             }
         }
+    }
     return true;
 }
 
@@ -189,7 +204,7 @@ void checkFaces(Random& random, const std::vector<TopoDS_Face>& shapes, double f
         const auto size = [=](Point3 p) { return std::min(h, low + 0.3 * length(p, fine)); };
         mesh = isFunction ? triangulate(faces, size) : triangulate(faces, h);
     } catch (const Error& e) {
-        EXPECT_FALSE(areValid(outlines)) << e.what();
+        EXPECT_FALSE(areValid(outlines, low / scale)) << e.what();
         return;
     }
 
@@ -223,7 +238,13 @@ void checkFaces(Random& random, const std::vector<TopoDS_Face>& shapes, double f
         EXPECT_NEAR(area, outline.area, error);
         EXPECT_LE(area, 1.35 * outline.area + 1e-6);
     }
-    checkMesh(mesh, areaOf(mesh), ANY, normalOf(faces[0].face));
+    // The edges that Open CASCADE finds may leave the plane by their tolerance.
+    const Point3 n = normalOf(faces[0].face), o = mesh.points[0];
+    for (Point3& p : mesh.points) {
+        const double height = (p.x - o.x) * n.x + (p.y - o.y) * n.y + (p.z - o.z) * n.z;
+        p = {p.x - height * n.x, p.y - height * n.y, p.z - height * n.z};
+    }
+    checkMesh(mesh, areaOf(mesh), ANY, n);
 }
 
 TEST(RandomFaces, PlatesWithHoles)

@@ -458,6 +458,33 @@ TEST(Faces, LooseVertices)
     }
 }
 
+TEST(Faces, LooseEdge)
+{
+    // The common edge of two squares leaves their plane, but by no more than its tolerance. It
+    // depends only on the planes, not on their edges, which way the triangles are turned.
+    const double gap = 0.05;
+    const TopoDS_Vertex a = vertexAt(0, 0), b = vertexAt(1, 0), c = vertexAt(2, 0),
+                        d = vertexAt(2, 1), e = vertexAt(1, 1), f = vertexAt(0, 1);
+    const TopoDS_Edge common = BRepBuilderAPI_MakeEdge(
+        GC_MakeArcOfCircle(gp_Pnt(1, 0, 0), gp_Pnt(1, 0.5, gap), gp_Pnt(1, 1, 0)).Value(), b, e);
+    BRep_Builder().UpdateEdge(common, 1.1 * gap);
+    const auto side = [](const TopoDS_Vertex& from, const TopoDS_Vertex& to) -> TopoDS_Edge {
+        return BRepBuilderAPI_MakeEdge(from, to);
+    };
+    const TopoDS_Face left = rawFace({rawWire({side(a, b), common, side(e, f), side(f, a)})}),
+                      right = rawFace(
+                          {rawWire({side(b, c), side(c, d), side(d, e), common.Reversed()})});
+    // Seen from the other side, or as a face inside of a solid.
+    for (const TopoDS_Shape& other : {right.Reversed(), right.Oriented(TopAbs_INTERNAL)})
+        for (const bool isFirst : {false, true}) {
+            Faces faces{{left, 1}, {TopoDS::Face(other), 2}};
+            if (isFirst) std::swap(faces[0], faces[1]);
+            const TriMesh mesh = triangulate(faces, 0.2);
+            checkMesh(mesh, 2, 1, normalOf(faces[0].face)); // seen from there
+            for (const int mat : {1, 2}) EXPECT_NEAR(areas(mesh).at(mat), 1, 0.01);
+        }
+}
+
 double fineAtTheDisk(Point3 p)
 {
     return 0.01 + 0.2 * std::abs(std::hypot(p.x - 0.7, p.y - 0.5) - 0.3);

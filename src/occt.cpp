@@ -392,36 +392,54 @@ void connect(Domain& domain, const Sizes& sizes, bool severalFaces)
         if (!lastUse[p.owner]) domain.single.push_back(p.owner);
 }
 
+/// The plane of some faces.
+struct Plane {
+    Point3 origin;              ///< the first vertex
+    Point3 normal;              ///< of the first face
+    std::vector<bool> isTurned; ///< for each face whether it looks to the other side
+};
+
 /// Throws NotPlanar if the faces are not in one plane. If `areLoose`, a vertex can also be as far
 /// from it as its own tolerance says: Open CASCADE makes such ones where curves do not quite meet.
-Domain collect(const std::vector<MaterialFace>& faces, const Sizes& sizes, double planeTolerance,
-               bool areLoose = false)
+Plane planeOf(const std::vector<MaterialFace>& faces, const Sizes& sizes, double planeTolerance,
+              bool areLoose)
 {
     if (faces.empty()) throw Error(ErrorCode::InvalidInput, "there are no faces");
-    std::vector<TopoDS_Face> shapes;
-    std::vector<bool> turned;
-    Point3 normal, origin; // the first vertex
+    Plane plane;
     double originTolerance = 0;
     bool isEmpty = true;
+    const auto require = [&](bool isInPlane) {
+        if (!isInPlane)
+            throw Error(ErrorCode::NotPlanar, faces.size() > 1 ? "the faces are not in one plane"
+                                                               : "a vertex is not in the plane");
+    };
     for (const MaterialFace& f : faces) {
         requireSurface(f.face);
         const Point3 n = planeNormal(f.face, leastSize(f.face, sizes), planeTolerance);
-        if (shapes.empty()) normal = n;
-        shapes.push_back(f.face);
-        turned.push_back(detail::dot(n, normal) < 0);
+        if (plane.isTurned.empty()) plane.normal = n;
+        plane.isTurned.push_back(detail::dot(n, plane.normal) < 0);
+        // Few vertices do not tell much if they are not exact.
+        if (areLoose) require(detail::norm(detail::cross(n, plane.normal)) < 1e-3);
         for (TopExp_Explorer it(f.face, TopAbs_VERTEX); it.More(); it.Next()) {
             const Point3 p = placeOf(it.Current());
             const double tolerance =
                 areLoose ? BRep_Tool::Tolerance(TopoDS::Vertex(it.Current())) : 0;
-            if (std::exchange(isEmpty, false)) origin = p, originTolerance = tolerance;
-            if (!(std::abs(detail::dot(p - origin, normal)) <=
-                  2 * planeTolerance * sizes(p) + tolerance + originTolerance))
-                throw Error(ErrorCode::NotPlanar, faces.size() > 1
-                                                      ? "the faces are not in one plane"
-                                                      : "a vertex is not in the plane");
+            if (std::exchange(isEmpty, false)) plane.origin = p, originTolerance = tolerance;
+            require(std::abs(detail::dot(p - plane.origin, plane.normal)) <=
+                    2 * planeTolerance * sizes(p) + tolerance + originTolerance);
         }
     }
-    Domain domain = collect(shapes, turned, sizes);
+    return plane;
+}
+
+Domain collect(const std::vector<MaterialFace>& faces, const Sizes& sizes, double planeTolerance,
+               bool areLoose = false)
+{
+    const Plane plane = planeOf(faces, sizes, planeTolerance, areLoose);
+    std::vector<TopoDS_Face> shapes;
+    for (const MaterialFace& f : faces) shapes.push_back(f.face);
+    Domain domain = collect(shapes, plane.isTurned, sizes);
+    const Point3 origin = plane.origin, normal = plane.normal;
     domain.normal = normal;
     domain.plane =
         gp_Ax2(gp_Pnt(origin.x, origin.y, origin.z), gp_Dir(normal.x, normal.y, normal.z));
@@ -1169,6 +1187,24 @@ TriMesh fillPlane(const std::vector<MaterialFace>& faces, const SizeField& h,
     }
 }
 
+/// If the faces are in one plane, all are turned like the first one. Their edges may be too loose
+/// for fillPlane.
+std::vector<MaterialFace> turnedAlike(std::vector<MaterialFace> faces, const SizeField& h,
+                                      const Options& options)
+{
+    try {
+        const Plane plane = planeOf(faces, Sizes(h), options.planeTolerance, true);
+        for (std::size_t k = 0; k < faces.size(); ++k) {
+            TopoDS_Face& face = faces[k].face; // it can also be INTERNAL
+            const bool isReversed = face.Orientation() == TopAbs_REVERSED;
+            if (plane.isTurned[k]) face.Orientation(isReversed ? TopAbs_FORWARD : TopAbs_REVERSED);
+        }
+    } catch (const Error& e) {
+        if (e.code() != ErrorCode::NotPlanar) throw;
+    }
+    return faces;
+}
+
 } // namespace
 
 Mesh1D sampleFace(const TopoDS_Face& face, const SizeField& h, const std::vector<int>& halvings)
@@ -1228,7 +1264,7 @@ TriMesh triangulate(const std::vector<MaterialFace>& faces, const SizeField& h,
         } catch (const Error& e) {
             if (e.code() != ErrorCode::NotPlanar) throw;
         }
-        return detail::triangulateShell(faces, h, options);
+        return detail::triangulateShell(turnedAlike(faces, h, options), h, options);
     });
 }
 
