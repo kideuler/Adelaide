@@ -33,6 +33,7 @@
 #include <Geom_SphericalSurface.hxx>
 #include <NCollection_Array2.hxx>
 #include <NCollection_List.hxx>
+#include <ShapeUpgrade_ShapeDivideContinuity.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
@@ -798,6 +799,14 @@ TEST(CurvedFaces, CreaseInside)
         EXPECT_NEAR(areaOf(mesh), 2 * std::sqrt(2), 0.5 * h);
         for (const Point3 p : mesh.points) EXPECT_NEAR(p.z, p.x < 1 ? p.x : 2 - p.x, 1e-12);
     }
+
+    // Open CASCADE can divide it there, and then the mesh is exact.
+    ShapeUpgrade_ShapeDivideContinuity divided(face);
+    EXPECT_TRUE(divided.Perform());
+    const TriMesh mesh = triangulate(divided.Result(), 0.3);
+    checkSurface(mesh, 1, false);
+    EXPECT_NEAR(areaOf(mesh), 2 * std::sqrt(2), 1e-12);
+    EXPECT_EQ(areas(mesh).size(), 2);
 }
 
 TEST(CurvedFaces, ShortEdgesAndSmallFaces)

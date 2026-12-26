@@ -637,7 +637,7 @@ lift(O, U, V):
 
 | Quantity | Value |
 | --- | --- |
-| Time for 1.05 M triangles | boundary 0.004 s, front 1.5 s, smoothing 0.6 s |
+| Time for 1.05 M triangles | boundary 0.003 s, front 1.2 s, smoothing 0.5 s |
 | Triangles per cavity | 5.6 on average |
 | Edge length | mean 0.999 `h`, standard deviation 0.015 `h` |
 | Mean quality | 0.9992 after the front, 0.9996 after smoothing |
@@ -648,10 +648,24 @@ The same for a unit square and `h = 0.0052 + 0.005·sin(200x)·sin(170y)`, which
 
 | Quantity | Value |
 | --- | --- |
-| Time | three times as long per triangle; a fifth of that is `splitLongSegments` |
+| Time | 3.6 times as long per triangle; a fifth of that is `splitLongSegments` |
 | Edge length | mean 0.95 `h`, standard deviation 0.10 `h` |
-| Mean quality | 0.971 |
-| Smallest angle | 27° |
+| Mean quality | 0.972 |
+| Smallest angle | 29° |
+
+The same for a million triangles on curved surfaces (§11) with a constant `h`. The numbers in brackets are for a function that does not tell its derivatives.
+
+| Quantity | Sphere | Torus, `R` = 3`r` | B-spline, u is 10 times as fast at one end |
+| --- | --- | --- | --- |
+| Time | 4.0 s (5.6 s) | 4.5 s (5.1 s) | 4.8 s |
+| Evaluations per triangle | 2.6 (7.7) | 2.7 (8.0) | |
+| Edge length, mean | 0.991 `h` | 0.991 `h` | 0.989 `h` |
+| Edge length, standard deviation | 0.043 `h` | 0.050 `h` | 0.052 `h` |
+| Mean quality | 0.997 | 0.996 | 0.995 |
+| Smallest angle | 36° | 37° | 38° |
+| Interior vertices with 6 neighbours | 95 % | 93 % | 93 % |
+
+With 1,400 triangles, so that `h` is 0.15 times the radius of the sphere, the standard deviation is 0.09 `h`, and the smallest angle is still 36°.
 
 ## 11. Curved surfaces
 
@@ -796,7 +810,7 @@ Each face is a part, and its edges are the lines (`src/shell.cpp`). An edge is c
 
 ### 11.8 Limits
 
-- A crease without a line is cut off by the triangles, or gives `TooCoarse`. A pole has to be a side of a part or a line across it, not a single point in the middle.
+- A crease without a line is cut off by the triangles, or gives `TooCoarse`. In CAD faces, `ShapeUpgrade_ShapeDivideContinuity` makes edges of them. A pole has to be a side of a part or a line across it, not a single point in the middle.
 - Only the points of the mesh are on the surface. If two walls are closer to each other than about `h²/8R`, where `R` is their radius, their triangles can cross.
 - Coordinates can be up to 1e12 times as large as `h`, as in §4.
 - A surface with thousands of waves that are much smaller than `h` ends in an error or in very many triangles, and it can take half a minute to tell.

@@ -41,7 +41,7 @@ if(ADELAIDE_WITH_OCCT)
         occt_surface_test.cpp
         occt_test.cpp)
     target_link_libraries(adelaide_tests PRIVATE
-        TKBO TKFillet TKGeomBase TKOffset TKPrim TKTopAlgo)
+        TKBO TKFillet TKGeomBase TKOffset TKPrim TKShHealing TKTopAlgo)
 endif()
 gtest_discover_tests(adelaide_tests)
 

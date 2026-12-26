@@ -45,6 +45,8 @@ const adelaide::TriMesh all = adelaide::triangulate(shape, h); // every face of 
 
 All points of the mesh are on the surface. Where that bends too much for `h`, the edges are shorter. Faces that share an edge share the points on it, so the mesh of a solid is closed. In the mesh of a shape, `matID` is the number of the face; [you can choose it](#materials), too.
 
+If a face has a crease inside, like some imported splines, the triangles cut it off. Let `ShapeUpgrade_ShapeDivideContinuity` of Open CASCADE divide the face there first.
+
 For a face in a plane, `sampleFace(face, h)` gives only the 1D mesh.
 
 ![Meshes of four CAD faces](docs/images/faces.svg)
@@ -309,4 +311,12 @@ The last five also check, from the triangles alone, that the mesh conforms to ev
 
 ## Performance
 
-One million triangles take about 3 seconds on one core, and about three times as long if `h` is a function that varies steeply everywhere. A Python function as `h` takes about a quarter longer than the same one in C++. With a constant `h`, edges are 0.999 ± 0.015 `h` long and 99.4 % of the inner points have six neighbours.
+One core needs this long for a million triangles:
+
+| | Seconds | Edge length | Inner points with six neighbours |
+| --- | --- | --- | --- |
+| Plane, constant `h` | 1.4 | 0.999 ± 0.015 `h` | 99.4 % |
+| Plane, `h` varies steeply everywhere | 5 | 0.95 ± 0.10 `h` | |
+| Curved surface, constant `h` | 4 to 5 | 0.99 ± 0.05 `h` | 93 to 95 % |
+
+A Python function as `h` takes about 15 % longer than the same one in C++.
