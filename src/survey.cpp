@@ -5,6 +5,14 @@
 #include <cstdio>
 
 namespace adelaide::detail {
+
+void failAt(ErrorCode code, const char* what, Point3 p)
+{
+    char text[160];
+    std::snprintf(text, sizeof text, "%s near (%.6g, %.6g, %.6g)", what, p.x, p.y, p.z);
+    throw Error(code, text);
+}
+
 namespace {
 
 /// How much a piece of the surface may turn that counts as flat, in radians.
@@ -14,13 +22,6 @@ constexpr double NOISE = 1e-4;
 /// Pieces that are smaller than this part of the domain show nothing new.
 constexpr double TINY = 1e-9;
 constexpr std::size_t MOST_PIECES = 3000000;
-
-[[noreturn]] void failAt(const char* what, Point3 p)
-{
-    char text[160];
-    std::snprintf(text, sizeof text, "%s near (%.6g, %.6g, %.6g)", what, p.x, p.y, p.z);
-    throw Error(ErrorCode::SamplingFailed, text);
-}
 
 /// Each triangle of the flat mesh is seen as a square whose first side is one point, the corner
 /// that is opposite to the shortest side. So the square is about as long as the triangle in one
@@ -262,7 +263,8 @@ void Surveyor::visit(const Piece& q)
               wider = extents[0].width < extents[1].width;
     const auto canBeHalved = [&](int i) {
         if (extents[i].length <= finest) return false;
-        if (extents[i].width < TINY) failAt("the surface jumps", q.spots[1][1].p);
+        if (extents[i].width < TINY)
+            failAt(ErrorCode::SamplingFailed, "the surface jumps", q.spots[1][1].p);
         return true;
     };
 
@@ -302,7 +304,7 @@ void Surveyor::add(const Piece& q, double most)
         if (most > 0) result.bends.push_back({t, most});
     }
     if (result.triangles.size() > 2 * MOST_PIECES)
-        failAt("the surface has far too many bends", q.spots[1][1].p);
+        failAt(ErrorCode::SamplingFailed, "the surface has far too many bends", q.spots[1][1].p);
 }
 
 } // namespace

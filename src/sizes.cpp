@@ -153,7 +153,7 @@ private:
     std::array<Quad, 2> halvesOf(const std::array<Sample, 3>& t) const;
     bool halve(Quad& q, Quad& other) const;
     void visit(const Quad& q);
-    double guessRest(std::minstd_rand& random) const;
+    double guessRest(std::minstd_rand& random, int tries = 1) const;
 
     static double areaOf(const Quad& q)
     {
@@ -266,22 +266,20 @@ void Sizes::Look::visit(const Quad& q)
 double Sizes::Look::guess() const
 {
     std::minstd_rand random; // the same numbers each time
-    double sum = 0;
-    for (int k = 0; k < 3; ++k) sum += guessRest(random);
-    return sum / 3;
+    return guessRest(random, 3);
 }
 
 /// About how many triangles there will be in what is still to be visited. It is divided in the same
 /// way, but only a few hundred parts are kept each time, chosen at random. One that is kept with
-/// the chance p stands for 1/p parts. See docs/algorithm.md, section 3.3.
-double Sizes::Look::guessRest(std::minstd_rand& random) const
+/// the chance p stands for 1/p parts. The result is the mean of so many tries. See
+/// docs/algorithm.md, section 3.3.
+double Sizes::Look::guessRest(std::minstd_rand& random, int tries) const
 {
     struct Part {
         Quad quad;
         double weight; // the number of parts it stands for
     };
-    std::vector<Part> parts;
-    const auto thinOut = [&] {
+    const auto thinOut = [&](std::vector<Part>& parts) {
         // The more triangles a part seems to have, the better must be its chance. Its area counts
         // too, because the corners do not tell everything.
         double count = 1e-300, area = 1e-300;
@@ -303,27 +301,33 @@ double Sizes::Look::guessRest(std::minstd_rand& random) const
         parts.resize(kept);
     };
 
-    for (const Quad& q : ahead_) parts.push_back({q, 1});
+    std::vector<Part> start;
+    for (const Quad& q : ahead_) start.push_back({q, 1});
+    std::vector<std::vector<Part>> all(tries, start);
     for (std::size_t k = next_; k < domain_.size(); ++k) {
-        for (const Quad& q : halvesOf(domain_[k])) parts.push_back({q, 1});
-        if (parts.size() > 10000) thinOut();
+        const std::array<Quad, 2> halves = halvesOf(domain_[k]);
+        for (std::vector<Part>& parts : all) {
+            for (const Quad& q : halves) parts.push_back({q, 1});
+            if (parts.size() > 10000) thinOut(parts);
+        }
     }
     double sum = 0;
-    while (!parts.empty()) {
-        if (parts.size() > 300) thinOut();
-        std::vector<Part> halves;
-        for (auto& [quad, weight] : parts) {
-            Quad other;
-            if (halve(quad, other)) {
-                halves.push_back({quad, weight});
-                halves.push_back({other, weight});
-            } else {
-                sum += weight * countOf(quad);
+    for (std::vector<Part>& parts : all)
+        while (!parts.empty()) {
+            if (parts.size() > 300) thinOut(parts);
+            std::vector<Part> halves;
+            for (auto& [quad, weight] : parts) {
+                Quad other;
+                if (halve(quad, other)) {
+                    halves.push_back({quad, weight});
+                    halves.push_back({other, weight});
+                } else {
+                    sum += weight * countOf(quad);
+                }
             }
+            parts = std::move(halves);
         }
-        parts = std::move(halves);
-    }
-    return sum;
+    return sum / tries;
 }
 
 Sizes::Sizes(const SizeField& h, const std::vector<std::array<Point3, 3>>& domain,

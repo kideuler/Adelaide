@@ -674,15 +674,15 @@ TEST(FaceErrors, WireRunsClockwise)
     EXPECT_EQ(errorOf(face, 0.1), ErrorCode::WrongLoops);
 }
 
-TEST(FaceErrors, SurfaceIsCurved)
+TEST(FaceErrors, SampledSurfaceIsCurved)
 {
-    // Half a sphere, whose boundary lies in a plane.
+    // Half a sphere, whose boundary lies in a plane. A 1D mesh could not tell what is inside.
     const TopoDS_Shell dome = BRepPrimAPI_MakeSphere(1.0, 0.0, PI / 2, 2 * PI).Shell();
     int curved = 0, flat = 0;
     for (TopExp_Explorer it(dome, TopAbs_FACE); it.More(); it.Next()) {
         const TopoDS_Face face = TopoDS::Face(it.Current());
         if (BRepAdaptor_Surface(face).GetType() == GeomAbs_Sphere) {
-            EXPECT_EQ(errorOf(face, 0.1), ErrorCode::NotPlanar);
+            expectError(ErrorCode::NotPlanar, "not a plane", [&] { sampleFaces({{face}}, 0.1); });
             ++curved;
         } else if (areaOf(face) > 0) {
             checkFace(face, 0.1, 1, 0.01);
@@ -693,7 +693,7 @@ TEST(FaceErrors, SurfaceIsCurved)
     EXPECT_EQ(flat, 1);
 }
 
-TEST(FaceErrors, SurfaceIsCurvedWhereEdgesAreSmall)
+TEST(FaceErrors, SampledSurfaceIsCurvedWhereEdgesAreSmall)
 {
     // A square that is 2e-5 high in the middle. That is nothing for long edges.
     NCollection_Array2<gp_Pnt> poles(1, 3, 1, 3);
@@ -703,9 +703,11 @@ TEST(FaceErrors, SurfaceIsCurvedWhereEdgesAreSmall)
     const TopoDS_Face face =
         BRepBuilderAPI_MakeFace(Handle(Geom_Surface)(new Geom_BezierSurface(poles)), 1e-7);
     checkFace(face, 0.1, 1, 1e-6);
+    sampleFaces({{face}}, 0.1);
     for (const Point3 corner : {Point3{0, 0}, Point3{1, 0}, Point3{1, 1}, Point3{0, 1}})
-        EXPECT_EQ(errorOf(face, [=](Point3 p) { return 0.01 + 0.2 * length(p, corner); }),
-                  ErrorCode::NotPlanar);
+        expectError(ErrorCode::NotPlanar, "not a plane", [&] {
+            sampleFaces({{face}}, [=](Point3 p) { return 0.01 + 0.2 * length(p, corner); });
+        });
 }
 
 TEST(FaceErrors, InputIsUseless)

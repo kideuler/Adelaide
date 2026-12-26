@@ -1,33 +1,21 @@
-// CAD faces in, triangles out (docs/algorithm.md, sections 1 and 3). The only file that needs
-// Open CASCADE.
-#include "adelaide/occt.hpp"
+// CAD faces in, triangles out (docs/algorithm.md, sections 1 and 3). Here they are in one plane, or
+// else see shell.cpp.
+#include "cad.hpp"
 #include "environment.hpp"
-#include "ruler.hpp"
+#include "shell.hpp"
 #include "striptree.hpp"
 #include "triangulate.hpp"
 
-#include <Adaptor3d_Curve.hxx>
-#include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepTools.hxx>
 #include <BRep_Tool.hxx>
-#include <GeomAdaptor_Curve.hxx>
-#include <Geom_BSplineCurve.hxx>
-#include <Geom_BezierCurve.hxx>
-#include <Geom_OffsetCurve.hxx>
-#include <NCollection_Array1.hxx>
-#include <NCollection_IndexedMap.hxx>
 #include <Precision.hxx>
 #include <Standard_Failure.hxx>
 #include <Standard_OutOfMemory.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
-#include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
-#include <TopoDS_Iterator.hxx>
-#include <TopoDS_Vertex.hxx>
-#include <gp.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
@@ -50,12 +38,16 @@ namespace {
 using detail::operator+;
 using detail::operator-;
 using detail::operator*;
+using detail::EdgeCurve;
+using detail::failTooManyPieces;
+using detail::nameOf;
+using detail::placeOf;
+using detail::requireSurface;
+using detail::ShapeMap;
 using detail::Sizes;
 using detail::Strip;
 using detail::Vec2;
-using ShapeMap = NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>;
-
-Point3 toPoint3(const gp_Pnt& p) { return {p.X(), p.Y(), p.Z()}; }
+using Edge = detail::CadEdge;
 
 /// Runs f. What Open CASCADE throws becomes an Error.
 template <class F>
@@ -69,177 +61,6 @@ auto guarded(const F& f)
     } catch (const Standard_Failure&) {
         throw Error(ErrorCode::SamplingFailed, "Open CASCADE cannot evaluate the faces");
     }
-}
-
-[[noreturn]] void fail(ErrorCode code, int edge, const std::string& what)
-{
-    throw Error(code, "edge " + std::to_string(edge) + " " + what, {edge});
-}
-
-[[noreturn]] void failTooManyPieces(int edge)
-{
-    fail(ErrorCode::InvalidInput, edge,
-         "would be cut into more than 10 million pieces: h is too small, or they are halved too "
-         "often");
-}
-
-/// The largest number that occurs when a point of the curve is computed. The center of a flat arc
-/// is far away, for example.
-double largestNumber(const Adaptor3d_Curve& curve)
-{
-    const auto reach = [](const gp_Pnt& p) { return p.Distance(gp::Origin()); };
-    const double ends = std::max(reach(curve.Value(curve.FirstParameter())),
-                                 reach(curve.Value(curve.LastParameter())));
-    const auto farthest = [&](const auto& spline) {
-        double most = 0;
-        for (int k = 1; k <= spline->NbPoles(); ++k) most = std::max(most, reach(spline->Pole(k)));
-        return most;
-    };
-    switch (curve.GetType()) {
-    case GeomAbs_Line: return ends + reach(curve.Line().Location());
-    case GeomAbs_Circle: return reach(curve.Circle().Location()) + curve.Circle().Radius();
-    case GeomAbs_Ellipse: return reach(curve.Ellipse().Location()) + curve.Ellipse().MajorRadius();
-    case GeomAbs_Hyperbola: return ends + reach(curve.Hyperbola().Location());
-    case GeomAbs_Parabola: return ends + reach(curve.Parabola().Location());
-    case GeomAbs_BezierCurve: return farthest(curve.Bezier());
-    case GeomAbs_BSplineCurve: return farthest(curve.BSpline());
-    case GeomAbs_OffsetCurve:
-        return ends + largestNumber(GeomAdaptor_Curve(curve.OffsetCurve()->BasisCurve()));
-    default: return ends;
-    }
-}
-
-/// The curve of an edge, measured along its length.
-/// (GCPnts_UniformAbscissa cuts a curve too, but can take a second for one long spline.)
-class EdgeCurve {
-public:
-    /// `id` is for messages.
-    EdgeCurve(const TopoDS_Edge& edge, int id, const Sizes& sizes)
-        : curve_(edge), ruler_(curve_.FirstParameter())
-    {
-        NCollection_Array1<double> knots(1, curve_.NbIntervals(GeomAbs_CN) + 1);
-        curve_.Intervals(knots, GeomAbs_CN);
-        std::vector<std::size_t> joints; // entries of the table where a smooth part starts
-        for (int i = 2; i <= knots.Upper(); ++i) {
-            const double u = i < knots.Upper() ? knots(i) : curve_.LastParameter();
-            if (u <= ruler_.parameter(ruler_.size() - 1)) continue;
-            joints.push_back(ruler_.size() - 1);
-            ruler_.extend(placeAt(), u, sizes);
-        }
-        if (!(length() <= detail::HUGE_LENGTH))
-            fail(ErrorCode::SamplingFailed, id, "is infinitely long or not defined everywhere");
-        if (sizes.isUniform() && length() > detail::MAX_PIECES * sizes({})) failTooManyPieces(id);
-        for (const std::size_t k : joints)
-            if (k > 0 && isCorner(k, sizes)) corners_.push_back(ruler_.lengthAt(k));
-        // It may have been far away before it was moved to its place.
-        const double moved = 2 * curve_.Trsf().TranslationPart().Modulus();
-        error_ = std::min(2e-15 * (largestNumber(curve_) + moved), Precision::Confusion());
-    }
-
-    bool isStraight() const { return curve_.GetType() == GeomAbs_Line; }
-    double length() const { return ruler_.length(); }
-    /// Rounding errors can change the distance between two points by so much.
-    double error() const { return error_; }
-    /// How far along the curve its corners are. A polyline has some, for example.
-    const std::vector<double>& corners() const { return corners_; }
-    double lengthUpTo(double parameter) const { return ruler_.lengthUpTo(parameter); }
-    double parameterAt(double length) const { return ruler_.parameterAt(length); }
-    Point3 at(double length) const { return placeAt()(parameterAt(length)); }
-
-    /// How long the curve is from one place to another, and rather more than less.
-    double lengthBetween(double from, double to) const
-    {
-        if (isStraight() || curve_.GetType() == GeomAbs_Circle) return to - from;
-        return ruler_.lengthBetween(placeAt(), from, to);
-    }
-
-private:
-    std::function<Point3(double)> placeAt() const
-    {
-        return [this](double parameter) { return toPoint3(curve_.Value(parameter)); };
-    }
-
-    /// Whether entry k of the table is a corner. The curve must turn there by more than 20 degrees
-    /// at once, and the way over the corner must be a detour that matters for the h there. So a
-    /// curve that only trembles has no corners, and there is none right beside the end of an edge.
-    bool isCorner(std::size_t k, const Sizes& sizes) const
-    {
-        const double u = ruler_.parameter(k), before = ruler_.parameter(k - 1),
-                     after = ruler_.parameter(k + 1), along = ruler_.lengthAt(k);
-        const gp_Pnt p = curve_.Value(u);
-        const gp_Vec in(curve_.Value(u - 1e-3 * (u - before)), p),
-            out(p, curve_.Value(u + 1e-3 * (after - u)));
-        if (std::atan2(in.CrossMagnitude(out), in.Dot(out)) < 0.35) return false;
-        const double h = sizes(toPoint3(p));
-        const gp_Pnt a = curve_.Value(parameterAt(along - 0.1 * h)),
-                     b = curve_.Value(parameterAt(along + 0.1 * h));
-        return a.Distance(p) + p.Distance(b) - a.Distance(b) > 0.003 * h;
-    }
-
-    BRepAdaptor_Curve curve_;
-    detail::Ruler ruler_;
-    std::vector<double> corners_;
-    double error_;
-};
-
-/// An edge of the domain, ready to be cut into segments.
-struct Edge {
-    EdgeCurve curve;
-    Segment segment; ///< what all of them have in common
-    /// The points that the segments must go through: how far along the edge they are, and their
-    /// numbers. These are the vertices of the edge and the corners of its curve.
-    std::vector<std::pair<double, int>> stops;
-
-    /// Adds the corners to `points`, which has the `vertices` already.
-    Edge(const TopoDS_Edge& edge, const Segment& like, const Sizes& sizes, const ShapeMap& vertices,
-         std::vector<Point3>& points)
-        : curve(edge, like.edge, sizes), segment(like)
-    {
-        int first = -1, last = -1;
-        for (TopoDS_Iterator it(edge); it.More(); it.Next()) {
-            const TopoDS_Vertex vertex = TopoDS::Vertex(it.Value());
-            const TopAbs_Orientation place = vertex.Orientation();
-            if (place == TopAbs_EXTERNAL) continue;
-            const int index = vertices.FindIndex(vertex) - 1;
-            double along = 0;
-            if (place == TopAbs_FORWARD) first = index;
-            if (place == TopAbs_REVERSED) {
-                last = index;
-                along = curve.length();
-            }
-            if (place == TopAbs_INTERNAL) {
-                along = curve.lengthUpTo(BRep_Tool::Parameter(vertex, edge));
-                stops.emplace_back(along, index);
-            }
-            // The mesh goes through the vertices, so the curve has to do that too.
-            const double gap = detail::norm(curve.at(along) - points[index]);
-            if (!(gap <= BRep_Tool::Tolerance(vertex)) && !(gap <= 0.1 * sizes(points[index])))
-                fail(ErrorCode::SamplingFailed, segment.edge, "does not go through its vertices");
-        }
-        if (first < 0 || last < 0) fail(ErrorCode::SamplingFailed, segment.edge, "has no end");
-        for (const double corner : curve.corners()) {
-            stops.emplace_back(corner, int(points.size()));
-            points.push_back(curve.at(corner));
-        }
-        std::sort(stops.begin(), stops.end());
-        stops.emplace(stops.begin(), 0, first);
-        stops.emplace_back(curve.length(), last);
-    }
-};
-
-void requireSurface(const TopoDS_Face& face)
-{
-    if (face.IsNull() || BRep_Tool::Surface(face).IsNull())
-        throw Error(ErrorCode::InvalidInput, "the face has no surface");
-}
-
-Point3 placeOf(const TopoDS_Shape& vertex)
-{
-    const Point3 p = toPoint3(BRep_Tool::Pnt(TopoDS::Vertex(vertex)));
-    if (!(detail::norm(p) <= detail::HUGE_LENGTH))
-        throw Error(ErrorCode::SamplingFailed,
-                    "a vertex has a coordinate that is not a number up to 1e30");
-    return p;
 }
 
 /// The smallest h at a vertex of a face.
@@ -289,7 +110,6 @@ struct Domain {
     gp_Ax2 plane;  ///< through the first vertex
 
     gp_Vec fromOrigin(const Point3& p) const { return {plane.Location(), gp_Pnt(p.x, p.y, p.z)}; }
-    double height(const Point3& p) const { return fromOrigin(p).Dot(plane.Direction()); }
     Vec2 flat(const Point3& p) const
     {
         const gp_Vec v = fromOrigin(p);
@@ -352,7 +172,8 @@ Domain collect(const std::vector<TopoDS_Face>& faces, const std::vector<bool>& t
         } catch (const Standard_OutOfMemory&) {
             throw;
         } catch (const Standard_Failure&) {
-            fail(ErrorCode::SamplingFailed, id, "cannot be evaluated by Open CASCADE");
+            detail::failAtEdge(ErrorCode::SamplingFailed, id,
+                               "cannot be evaluated by Open CASCADE");
         }
     }
     return domain;
@@ -433,8 +254,6 @@ bool passes(const std::function<Vec2(double)>& at, double s, Vec2 p, double t, V
     return passes(at, s, p, middle, m, x, distance) || passes(at, middle, m, t, q, x, distance);
 }
 
-std::string nameOf(int edge) { return edge == 0 ? "a vertex" : "edge " + std::to_string(edge); }
-
 /// Tells in terms of the CAD model what is wrong with it.
 Error explain(ErrorCode code, const std::vector<int>& edges, bool severalFaces)
 {
@@ -477,18 +296,13 @@ bool areTorn(const Domain& domain, const Span& a, const Span& b, double touching
 
 /// Joins what is in the same place: such vertices become one, and an edge gets a point where it
 /// passes a vertex. Throws Crossing if two faces touch there without a common edge.
-/// A point may be as far from the plane as this tolerance, in units of h.
-void connect(Domain& domain, const Sizes& sizes, double tolerance, bool severalFaces)
+void connect(Domain& domain, const Sizes& sizes, bool severalFaces)
 {
     // Open CASCADE takes what is closer than this for the same place.
     double touching = Precision::Confusion();
     std::vector<Vec2> places;
     for (const Point3& p : domain.points) {
-        const double h = sizes(p);
-        touching = std::min(touching, 1e-6 * h);
-        if (!(std::abs(domain.height(p)) <= tolerance * h))
-            throw Error(ErrorCode::NotPlanar, severalFaces ? "the faces are not in one plane"
-                                                           : "a vertex is not in the plane");
+        touching = std::min(touching, 1e-6 * sizes(p));
         places.push_back(domain.flat(p));
     }
     touching = std::max(touching, domain.error);
@@ -581,20 +395,28 @@ Domain collect(const std::vector<MaterialFace>& faces, const Sizes& sizes, doubl
     if (faces.empty()) throw Error(ErrorCode::InvalidInput, "there are no faces");
     std::vector<TopoDS_Face> shapes;
     std::vector<bool> turned;
-    Point3 normal;
+    Point3 normal, origin; // the first vertex
+    bool isEmpty = true;
     for (const MaterialFace& f : faces) {
         requireSurface(f.face);
         const Point3 n = planeNormal(f.face, leastSize(f.face, sizes), planeTolerance);
         if (shapes.empty()) normal = n;
         shapes.push_back(f.face);
-        turned.push_back(n.x * normal.x + n.y * normal.y + n.z * normal.z < 0);
+        turned.push_back(detail::dot(n, normal) < 0);
+        for (TopExp_Explorer it(f.face, TopAbs_VERTEX); it.More(); it.Next()) {
+            const Point3 p = placeOf(it.Current());
+            if (std::exchange(isEmpty, false)) origin = p;
+            if (!(std::abs(detail::dot(p - origin, normal)) <= 2 * planeTolerance * sizes(p)))
+                throw Error(ErrorCode::NotPlanar, faces.size() > 1
+                                                      ? "the faces are not in one plane"
+                                                      : "a vertex is not in the plane");
+        }
     }
     Domain domain = collect(shapes, turned, sizes);
     domain.normal = normal;
-    if (domain.points.empty()) return domain;
-    const Point3 o = domain.points[0];
-    domain.plane = gp_Ax2(gp_Pnt(o.x, o.y, o.z), gp_Dir(normal.x, normal.y, normal.z));
-    connect(domain, sizes, 2 * planeTolerance, faces.size() > 1);
+    domain.plane =
+        gp_Ax2(gp_Pnt(origin.x, origin.y, origin.z), gp_Dir(normal.x, normal.y, normal.z));
+    connect(domain, sizes, faces.size() > 1);
     return domain;
 }
 
@@ -1304,9 +1126,10 @@ void requireFewTriangles(const Domain& domain, const Sizes& sizes)
     if (expected > 1e10) detail::failTooMany(expected);
 }
 
-TriMesh fill(const std::vector<MaterialFace>& faces, const SizeField& h, const Options& options)
+/// Throws NotPlanar if they are not in one plane.
+TriMesh fillPlane(const std::vector<MaterialFace>& faces, const SizeField& h,
+                  const Options& options)
 {
-    detail::validate(options);
     Sizes sizes = limitSizes(faces, h, options);
     const Domain domain = collect(faces, sizes, options.planeTolerance);
     if (sizes.isUniform()) requireFewTriangles(domain, sizes);
@@ -1367,6 +1190,20 @@ Mesh1D sampleFaces(const std::vector<MaterialFace>& faces, const SizeField& h,
     });
 }
 
+std::vector<MaterialFace> facesOf(const TopoDS_Shape& shape)
+{
+    ShapeMap faces;
+    TopExp::MapShapes(shape, TopAbs_FACE, faces);
+    std::vector<MaterialFace> all;
+    for (int i = 1; i <= faces.Extent(); ++i) all.push_back({TopoDS::Face(faces(i)), i});
+    return all;
+}
+
+TriMesh triangulate(const TopoDS_Shape& shape, const SizeField& h, const Options& options)
+{
+    return triangulate(facesOf(shape), h, options);
+}
+
 TriMesh triangulate(const TopoDS_Face& face, const SizeField& h, const Options& options)
 {
     return triangulate(std::vector<MaterialFace>{{face, 0}}, h, options);
@@ -1375,7 +1212,15 @@ TriMesh triangulate(const TopoDS_Face& face, const SizeField& h, const Options& 
 TriMesh triangulate(const std::vector<MaterialFace>& faces, const SizeField& h,
                     const Options& options)
 {
-    return guarded([&] { return fill(faces, h, options); });
+    return guarded([&] {
+        detail::validate(options);
+        try {
+            return fillPlane(faces, h, options);
+        } catch (const Error& e) {
+            if (e.code() != ErrorCode::NotPlanar) throw;
+        }
+        return detail::triangulateShell(faces, h, options);
+    });
 }
 
 } // namespace adelaide

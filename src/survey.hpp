@@ -24,6 +24,9 @@ struct SurveyRules {
     double width = 8, height = 8;
 };
 
+/// Throws an Error that tells where something is wrong.
+[[noreturn]] void failAt(ErrorCode code, const char* what, Point3 p);
+
 /// Looks all over the surface of a mesh.
 Survey survey(const SurfaceMesh& mesh, const Shape& shape, const Sizes& sizes,
               const SurveyRules& rules);

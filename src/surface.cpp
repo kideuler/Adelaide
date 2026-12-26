@@ -391,45 +391,18 @@ Patchwork Quilt::cut(const Sizes& sizes, const std::vector<Tip>& tips,
         }
         const double length = rulers[0].length();
         const auto placeAt = [&](double along) { return curve(rulers[0].parameterAt(along)); };
-        const auto sizeAt = [&](double along) { return sizes(placeAt(along)); };
-        std::vector<double> jumps;
-        std::vector<double> ends = sizes.isUniform()
-                                       ? divide(0, length, sizeAt(0))
-                                       : divide(0, length, sizeAt, sizes.slope(), jumps);
-        for (const double along : jumps) surprises.push_back({placeAt(along), sizeAt(along)});
+        const std::vector<double> ends =
+            divide({placeAt, 0, length, start, end}, sizes, tips, surprises);
         if (ends.empty())
             throw Error(ErrorCode::InvalidInput,
                         "h is too small: a segment would be cut into more than 10 million pieces",
                         {edge});
-
-        for (const Tip& tip : tips) {
-            if (tip.place != start && tip.place != end) continue;
-            const auto isTooClose = [&](double along) {
-                const Point3 p = placeAt(along);
-                return tip.around(p) < 3 * sizes(p);
-            };
-            ends.erase(std::remove_if(ends.begin(), ends.end() - 1, isTooClose), ends.end() - 1);
-        }
-
-        // Each piece turns into a straight line. That must not be much shorter than the piece: a
-        // circle gets at least three of them.
-        std::vector<double> all{0};
-        const std::function<void(double, int)> add = [&](double to, int depth) {
-            const double from = all.back(), chord = norm(placeAt(to) - placeAt(from));
-            const int n = depth > 10 || chord > 0.8 * (to - from) ? 1
-                          : chord > 0.3 * (to - from)             ? 2
-                                                                  : 3;
-            if (n == 1) return all.push_back(to);
-            for (int i = 1; i <= n; ++i) add(from + (to - from) * i / n, depth + 1);
-        };
-        for (const double to : ends) add(to, 0);
-
-        for (std::size_t i = 1; i + 1 < all.size(); ++i) {
+        for (std::size_t i = 0; i + 1 < ends.size(); ++i) {
             const int place = int(places.size());
-            places.push_back({placeAt(all[i])});
+            places.push_back({placeAt(ends[i])});
             for (std::size_t k = 0; k < sides.size(); ++k) {
                 const Stretch& s = sides[k];
-                const double part = rulers[k].parameterAt(all[i] / length * rulers[k].length());
+                const double part = rulers[k].parameterAt(ends[i] / length * rulers[k].length());
                 cuts[s.part][s.segment].push_back({s.from + part * (s.to - s.from), place});
             }
         }

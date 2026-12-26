@@ -59,7 +59,7 @@ if(ADELAIDE_WITH_OCCT)
             "folder of OpenCASCADEConfig.cmake, or set ADELAIDE_WITH_OCCT=OFF to do without "
             "TopoDS_Face input.")
     endif()
-    target_sources(adelaide PRIVATE src/occt.cpp)
+    target_sources(adelaide PRIVATE src/cad.cpp src/occt.cpp src/shell.cpp)
     target_link_libraries(adelaide PUBLIC TKBRep TKG3d TKMath TKernel)
     # The targets of Open CASCADE 7 do not know their headers. See also AdelaideConfig.cmake.in.
     target_include_directories(adelaide SYSTEM PUBLIC

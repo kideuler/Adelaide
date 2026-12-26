@@ -531,13 +531,18 @@ TEST(FacesErrors, FacesOverlap)
 
 TEST(FacesErrors, DifferentPlanes)
 {
+    // For triangles that is no problem, but there is no 1D mesh in one plane.
     const TopoDS_Face square = rectangleFace(0, 0, 1, 1);
     gp_Trsf up, tilt;
     up.SetTranslation(gp_Vec(2, 0, 0.1));
-    tilt.SetRotation(gp_Ax1(gp_Pnt(1, 0, 0), gp_Dir(0, 1, 0)), 0.5);
+    tilt.SetRotation(gp_Ax1(gp_Pnt(2, 0, 0), gp_Dir(0, 1, 0)), 0.5);
     for (const gp_Trsf& move : {up, tilt}) {
         const TopoDS_Face other = TopoDS::Face(square.Moved(TopLoc_Location(move)));
-        EXPECT_EQ(errorOf({{square, 1}, {other, 2}}, 0.2).code(), ErrorCode::NotPlanar);
+        const Faces faces{{square, 1}, {other, 2}};
+        expectError(ErrorCode::NotPlanar, "not in one plane", [&] { sampleFaces(faces, 0.2); });
+        const std::map<int, double> area = areas(triangulate(faces, 0.2));
+        EXPECT_NEAR(area.at(1), 1, 1e-12);
+        EXPECT_NEAR(area.at(2), 1, 1e-12);
     }
 }
 
