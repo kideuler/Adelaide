@@ -193,7 +193,7 @@ Cdt::Cdt(std::vector<Vec2> chain)
             T[e.t].s[e.i] = NONE;
             T.push_back({{i, a, b}, {e.t, NONE, NONE}});
             stack.push_back(edge(v2t[i], 0));
-            lawson(stack);
+            flipEdges(stack, [this](int t, int k) { return !isDelaunay(t, k); });
         } else {
             // The point is inside, and the corner in front of it has to go.
             dig(P[i], locate(P[i], e.t, a));
@@ -226,6 +226,47 @@ int Cdt::insert(Vec2 x, int seed)
     P.push_back(x);
     v2t.push_back(NONE);
     plant(id, T[seed].mat);
+    return id;
+}
+
+int Cdt::insert(Vec2 x, int t, const std::function<bool(int)>& isInTheWay,
+                const std::function<bool(int, int, int)>& isTooClose)
+{
+    mark_.resize(T.size(), 0);
+    ++stamp_;
+    const auto isIn = [this](int u) { return u != NONE && mark_[u] == stamp_; };
+
+    // x sees all of the rim, always: so a triangle can only be added if x sees its two other edges.
+    // Neither may be at the rim already, or the vertex between them would be lost.
+    cavity_.assign(1, t);
+    mark_[t] = stamp_;
+    for (std::size_t k = 0; k < cavity_.size(); ++k)
+        for (int i = 0; i < 3; ++i) {
+            const Triangle& tri = T[cavity_[k]];
+            const int u = tri.n[i];
+            if (u == NONE || tri.s[i] != NONE || isIn(u)) continue;
+            const Side other = across({cavity_[k], i});
+            if (isIn(T[u].n[next(other.i)]) || isIn(T[u].n[prev(other.i)])) continue;
+            const Vec2 a = P[tri.v[next(i)]], b = P[tri.v[prev(i)]], c = P[T[u].v[other.i]];
+            if (orient(a, c, x) <= 0 || orient(c, b, x) <= 0) continue;
+            if (orient(a, b, x) > 0 && !isInTheWay(u)) continue; // else x is on the edge
+            mark_[u] = stamp_;
+            cavity_.push_back(u);
+        }
+
+    rim_.clear();
+    for (const int k : cavity_)
+        for (int i = 0; i < 3; ++i) {
+            const Triangle& tri = T[k];
+            if (tri.s[i] == NONE && isIn(tri.n[i])) continue;
+            const int a = tri.v[next(i)], b = tri.v[prev(i)];
+            if (orient(P[a], P[b], x) <= 0 || isTooClose(a, b, tri.s[i])) return NONE;
+            rim_.push_back({a, b, tri.n[i], tri.s[i]});
+        }
+    const int id = int(P.size());
+    P.push_back(x);
+    v2t.push_back(NONE);
+    plant(id, T[t].mat);
     return id;
 }
 
@@ -612,36 +653,62 @@ void Cdt::flip(int t, int i)
     v2t[c] = u;
 }
 
+/// Whether the vertex on the other side of edge i is not inside the circumcircle of t.
+bool Cdt::isDelaunay(int t, int i) const
+{
+    const Side other = across({t, i});
+    return inCircumcircle(t, P[T[other.t].v[other.i]]) <= 0;
+}
+
 // An entry that no longer matches its triangle can be skipped: the flip that changed the
 // triangle has pushed the edge again.
-void Cdt::lawson(std::vector<Edge>& stack)
+template <class ShouldFlip>
+void Cdt::flipEdges(std::vector<Edge>& stack, const ShouldFlip& shouldFlip,
+                    std::vector<int>* changed)
 {
     while (!stack.empty()) {
         const auto [t, i, p, q] = stack.back();
         stack.pop_back();
         const Triangle& tri = T[t];
         if (tri.v[next(i)] != p || tri.v[prev(i)] != q) continue;
-        if (tri.s[i] != NONE || tri.n[i] == NONE) continue;
-        const Side other = across({t, i});
-        if (inCircumcircle(t, P[T[other.t].v[other.i]]) <= 0) continue;
+        if (tri.s[i] != NONE || tri.n[i] == NONE || !shouldFlip(t, i)) continue;
         const int u = tri.n[i];
         flip(t, i);
         stack.push_back(edge(t, 0));
         stack.push_back(edge(t, 2));
         stack.push_back(edge(u, 0));
         stack.push_back(edge(u, 1));
+        if (changed) changed->insert(changed->end(), {t, u});
     }
 }
 
-void Cdt::restoreDelaunay()
+template <class ShouldFlip>
+void Cdt::flipAllEdges(const ShouldFlip& shouldFlip)
 {
     std::vector<Edge> stack;
     for (int t = 0; t < int(T.size()); ++t)
         for (int i = 0; i < 3; ++i)
             if (T[t].n[i] > t) { // once per edge
                 stack.push_back(edge(t, i));
-                lawson(stack);
+                flipEdges(stack, shouldFlip);
             }
+}
+
+void Cdt::restoreDelaunay()
+{
+    flipAllEdges([this](int t, int i) { return !isDelaunay(t, i); });
+}
+
+void Cdt::flipAll(const Test& shouldFlip) { flipAllEdges(shouldFlip); }
+
+void Cdt::flipCreated(const Test& shouldFlip)
+{
+    std::vector<Edge> stack;
+    for (const int t : cavity_)
+        for (int i = 0; i < 3; ++i) stack.push_back(edge(t, i));
+    flipEdges(stack, shouldFlip, &cavity_);
+    std::sort(cavity_.begin(), cavity_.end());
+    cavity_.erase(std::unique(cavity_.begin(), cavity_.end()), cavity_.end());
 }
 
 void Cdt::carve(Interior rule)

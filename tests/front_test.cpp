@@ -26,7 +26,7 @@ Mesh1D plateWithHoles()
     addLoop(m, {{0, 0}, {14, 0}, {14, 5}, {8, 5}, {8, 12}, {0, 12}});
     addLoop(m, reversed(circle(4, 8, 2, 13)));
     addLoop(m, reversed(circle(11, 2.5, 1.2, 8)));
-    addLoop(m, reversed(rectangle(2, 2, 5, 2.5)));
+    addLoop(m, reversed(box(2, 2, 5, 2.5)));
     return splitLongSegments(m, 1);
 }
 
@@ -113,7 +113,7 @@ TEST(Front, SeesUpToTheNextSegment)
     // Then a tree of the segments tells whether there is one.
     for (const int n : {10, 5000}) {
         Mesh1D m;
-        addLoop(m, rectangle(0, 0, 10, 10));
+        addLoop(m, box(0, 0, 10, 10));
         for (const double y : {2, 5, 8}) { // walls with a door in the middle
             addInterface(m, {{0, y}, {4, y + 0.5}}, 0, 0);
             addInterface(m, {{10, y}, {6, y - 0.5}}, 0, 0);
@@ -148,7 +148,7 @@ TEST(Front, DistanceToTheSegments)
     std::mt19937 random(9);
     std::uniform_real_distribution<double> u(0, 10);
     Mesh1D m;
-    addLoop(m, rectangle(0, 0, 10, 10));
+    addLoop(m, box(0, 0, 10, 10));
     addLoop(m, reversed(circle(3, 6, 1e-3, 500)));
     for (int k = 1; k < 9; ++k) addInterface(m, {{5, double(k)}, {5 + 0.4 * k, k + 0.5}}, 0, 0);
     Cdt mesh = start(m);
@@ -223,7 +223,7 @@ TEST(Front, SegmentsLongerThanTheTargetAreSafe)
 {
     // Outside the promise of section 7.4, but it must end with a valid mesh.
     Mesh1D m;
-    addLoop(m, rectangle(0, 0, 40, 30));
+    addLoop(m, box(0, 0, 40, 30));
     Cdt mesh = start(m);
     Front front(mesh, 1);
     front.run();

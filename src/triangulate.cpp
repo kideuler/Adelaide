@@ -19,6 +19,21 @@ namespace {
 
 using namespace detail; // vector arithmetic
 
+std::string describe(const Mesh1D& mesh, int k)
+{
+    const Point3 p = mesh.points[k];
+    char text[120];
+    std::snprintf(text, sizeof text, "point %d (%.6g, %.6g, %.6g)", k, p.x, p.y, p.z);
+    return text;
+}
+
+std::string rounded(double x)
+{
+    char text[40];
+    std::snprintf(text, sizeof text, "%.2g", x);
+    return text;
+}
+
 Point3 unit(Point3 a) { return {a.x / norm(a), a.y / norm(a), a.z / norm(a)}; } // exact for axes
 
 /// The same direction with numbers up to 1, so that nothing overflows.
@@ -29,69 +44,6 @@ Point3 scaled(Point3 a)
 }
 
 bool before(Point3 a, Point3 b) { return std::tie(a.x, a.y, a.z) < std::tie(b.x, b.y, b.z); }
-
-std::string describe(const Mesh1D& mesh, int k)
-{
-    const Point3 p = mesh.points[k];
-    char text[120];
-    std::snprintf(text, sizeof text, "point %d (%.6g, %.6g, %.6g)", k, p.x, p.y, p.z);
-    return text;
-}
-
-void validate(const Mesh1D& mesh)
-{
-    const auto fail = [](const std::string& what) { throw Error(ErrorCode::InvalidInput, what); };
-    if (mesh.segments.empty()) fail("the 1D mesh has no segments");
-    const int n = int(mesh.points.size());
-    for (int k = 0; k < n; ++k) {
-        const Point3 p = mesh.points[k];
-        for (const double x : {p.x, p.y, p.z})
-            if (!(std::abs(x) <= HUGE_LENGTH))
-                fail(describe(mesh, k) + " has a coordinate that is not a number up to 1e30");
-    }
-    for (std::size_t s = 0; s < mesh.segments.size(); ++s) {
-        const Segment& seg = mesh.segments[s];
-        if (seg.a < 0 || seg.a >= n || seg.b < 0 || seg.b >= n)
-            fail("segment " + std::to_string(s) + " refers to a point that does not exist");
-        if (seg.w < -1 || seg.w > 1) fail("segment " + std::to_string(s) + " has w outside -1..1");
-    }
-}
-
-/// For each point the first one in the same place, which may be the point itself.
-std::vector<int> weld(const std::vector<Point3>& points, double tolerance)
-{
-    std::vector<int> order(points.size()), first(points.size());
-    std::iota(order.begin(), order.end(), 0);
-    const BoxTree tree(order, [&](int k) { return Box{points[k], points[k]}; });
-    for (int i = 0; i < int(order.size()); ++i) {
-        const int k = first[order[i]] = order[i];
-        double reach = std::max(2 * tolerance, 1e-300);
-        tree.search(points[k], reach, [&](int j) {
-            if (j >= i || !(norm(points[order[j]] - points[k]) <= tolerance)) return;
-            const int candidate = first[order[j]];
-            if (norm(points[candidate] - points[k]) > 2 * tolerance) return; // else a long chain of
-            first[k] = candidate; // points that are close to each other would become one
-            reach = 0;            // this one will do
-        });
-    }
-    return first;
-}
-
-void requireClosedLoops(const Mesh1D& mesh, Interior rule)
-{
-    std::vector<int> balance(mesh.points.size(), 0);
-    for (const Segment& s : mesh.segments) {
-        balance[s.a] += s.w;
-        balance[s.b] -= s.w;
-    }
-    for (std::size_t k = 0; k < balance.size(); ++k) {
-        if (rule == Interior::EvenOdd ? balance[k] % 2 == 0 : balance[k] == 0) continue;
-        std::string what = "the boundary is not closed at " + describe(mesh, int(k));
-        if (rule == Interior::Left && balance[k] % 2 == 0)
-            what += ", or its segments change direction there (then use Interior::EvenOdd)";
-        throw Error(ErrorCode::OpenBoundary, what);
-    }
-}
 
 /// A plane. u and v are unit vectors, u x v is the normal, and o is the point closest to the
 /// origin. In a coordinate plane such as z = 5 the projection only drops one coordinate, so nothing
@@ -176,11 +128,6 @@ Frame fitPlane(const Mesh1D& mesh, const std::vector<double>& h, const Options& 
     return {dot(start + middle, n) * n, u, cross(n, u)};
 }
 
-void requireFew(double triangles)
-{
-    if (triangles > 1e9) failTooMany(triangles);
-}
-
 /// A domain in its plane. The mesh has the points of the boundary, in the same order, and more once
 /// it is filled. Those in the same place all have the position of the first one there.
 struct Domain {
@@ -253,13 +200,6 @@ Domain enclose(const Mesh1D& boundary, const Sizes& sizes, const Options& option
     return {boundary.points, frame, std::move(first), std::move(mesh)};
 }
 
-std::string rounded(double x)
-{
-    char text[40];
-    std::snprintf(text, sizeof text, "%.2g", x);
-    return text;
-}
-
 /// Cuts the segments into pieces that are as long as they are to be. Adds the places to `surprises`
 /// from which h grows much faster than it seemed.
 Mesh1D split(const Mesh1D& boundary, const Sizes& sizes, std::vector<Sample>& surprises)
@@ -330,6 +270,25 @@ Sizes limitSizes(const Mesh1D& boundary, const SizeField& h, const Options& opti
 
 } // namespace
 
+void detail::validate(const Mesh1D& mesh)
+{
+    const auto fail = [](const std::string& what) { throw Error(ErrorCode::InvalidInput, what); };
+    if (mesh.segments.empty()) fail("the 1D mesh has no segments");
+    const int n = int(mesh.points.size());
+    for (int k = 0; k < n; ++k) {
+        const Point3 p = mesh.points[k];
+        for (const double x : {p.x, p.y, p.z})
+            if (!(std::abs(x) <= HUGE_LENGTH))
+                fail(describe(mesh, k) + " has a coordinate that is not a number up to 1e30");
+    }
+    for (std::size_t s = 0; s < mesh.segments.size(); ++s) {
+        const Segment& seg = mesh.segments[s];
+        if (seg.a < 0 || seg.a >= n || seg.b < 0 || seg.b >= n)
+            fail("segment " + std::to_string(s) + " refers to a point that does not exist");
+        if (seg.w < -1 || seg.w > 1) fail("segment " + std::to_string(s) + " has w outside -1..1");
+    }
+}
+
 void detail::validate(const Options& options)
 {
     const Point3 n = options.normal;
@@ -337,12 +296,54 @@ void detail::validate(const Options& options)
         throw Error(ErrorCode::InvalidInput, "Options::normal is not finite");
     if (!(options.planeTolerance >= 0))
         throw Error(ErrorCode::InvalidInput, "Options::planeTolerance must be 0 or more");
+    if (!(options.maxTurn > 0))
+        throw Error(ErrorCode::InvalidInput, "Options::maxTurn must be more than 0");
 }
 
 void detail::failTooMany(double triangles)
 {
     throw Error(ErrorCode::InvalidInput,
                 "h is too small: the mesh would have about " + rounded(triangles) + " triangles");
+}
+
+void detail::requireFew(double triangles)
+{
+    if (triangles > 1e9) failTooMany(triangles);
+}
+
+std::vector<int> detail::weld(const std::vector<Point3>& points, double tolerance)
+{
+    std::vector<int> order(points.size()), first(points.size());
+    std::iota(order.begin(), order.end(), 0);
+    const BoxTree tree(order, [&](int k) { return Box{points[k], points[k]}; });
+    for (int i = 0; i < int(order.size()); ++i) {
+        const int k = first[order[i]] = order[i];
+        double reach = std::max(2 * tolerance, 1e-300);
+        tree.search(points[k], reach, [&](int j) {
+            if (j >= i || !(norm(points[order[j]] - points[k]) <= tolerance)) return;
+            const int candidate = first[order[j]];
+            if (norm(points[candidate] - points[k]) > 2 * tolerance) return; // else a long chain of
+            first[k] = candidate; // points that are close to each other would become one
+            reach = 0;            // this one will do
+        });
+    }
+    return first;
+}
+
+void detail::requireClosedLoops(const Mesh1D& mesh, Interior rule)
+{
+    std::vector<int> balance(mesh.points.size(), 0);
+    for (const Segment& s : mesh.segments) {
+        balance[s.a] += s.w;
+        balance[s.b] -= s.w;
+    }
+    for (std::size_t k = 0; k < balance.size(); ++k) {
+        if (rule == Interior::EvenOdd ? balance[k] % 2 == 0 : balance[k] == 0) continue;
+        std::string what = "the boundary is not closed at " + describe(mesh, int(k));
+        if (rule == Interior::Left && balance[k] % 2 == 0)
+            what += ", or its segments change direction there (then use Interior::EvenOdd)";
+        throw Error(ErrorCode::OpenBoundary, what);
+    }
 }
 
 std::vector<std::array<Point3, 3>> detail::trianglesIn(const Mesh1D& boundary, const Sizes& sizes,

@@ -1,6 +1,8 @@
-// Adelaide: planar triangle meshes by an advancing-front Delaunay method.
+// Adelaide: triangle meshes of planar domains and of surfaces by an advancing-front Delaunay
+// method.
 //
-// Start from a 1D mesh with the functions below, or from a CAD face with adelaide/occt.hpp.
+// Start from a 1D mesh or from a surface that is given as a function with the functions below, or
+// from CAD faces with adelaide/occt.hpp.
 // The method is described in docs/algorithm.md.
 #pragma once
 
@@ -125,6 +127,61 @@ private:
     double number_ = 0;
 };
 
+/// A place on a surface, and the derivatives of that place by u and by v.
+struct SurfacePoint {
+    Point3 p, du, dv;
+};
+
+/// A surface, given as a function of two parameters. A cylinder, for example:
+///
+///     Surface cylinder = [](double u, double v) { return Point3{cos(u), sin(u), v}; };
+///
+/// If the function returns a SurfacePoint, it has to be called only a third as often.
+///
+/// The surface must be smooth, apart from lines that the triangles have to follow (segments with
+/// w = 0 or between patches). It may be stretched, bent or closed in any way, but not be folded
+/// back on itself. At poles, where a whole line of the (u, v) plane is in one place, the function
+/// may be singular. It is only called for places in the domain.
+class Surface {
+public:
+    template <class Function, class = std::enable_if_t<
+                                  !std::is_same_v<Function, Surface> &&
+                                  (std::is_invocable_r_v<Point3, Function&, double, double> ||
+                                   std::is_invocable_r_v<SurfacePoint, Function&, double, double>)>>
+    Surface(Function f)
+        : hasDerivatives_(std::is_invocable_r_v<SurfacePoint, Function&, double, double>)
+    {
+        if constexpr (std::is_invocable_r_v<SurfacePoint, Function&, double, double>)
+            function_ = std::move(f);
+        else
+            function_ = [f = std::move(f)](double u, double v) mutable {
+                return SurfacePoint{f(u, v), {}, {}};
+            };
+    }
+
+    /// The derivatives are 0 if the function does not tell them.
+    SurfacePoint operator()(double u, double v) const { return function_(u, v); }
+    bool hasDerivatives() const { return hasDerivatives_; }
+
+private:
+    std::function<SurfacePoint(double, double)> function_;
+    bool hasDerivatives_;
+};
+
+/// A piece of a surface: all that is inside of a boundary in the (u, v) plane.
+struct Patch {
+    Surface surface;
+    /// Its points are {u, v}. All that is said about Mesh1D is true here too. If the outer loop
+    /// runs counter-clockwise, the triangles face the side that du x dv points to, else the other.
+    Mesh1D boundary;
+    /// The material of the triangles, where the segments name none.
+    int matID = 0;
+};
+
+/// The boundary of a rectangle in the (u, v) plane. Segment::edge is 1 for v = v0, 2 for u = u1,
+/// 3 for v = v1 and 4 for u = u0.
+Mesh1D rectangle(double u0, double u1, double v0, double v1);
+
 /// How the domain follows from the segments of a 1D mesh.
 enum class Interior {
     /// From the direction of the segments, see Segment::w. The normal follows from it too.
@@ -150,6 +207,13 @@ struct Options {
     /// between a chord and its curve, for example in thin layers, and where the chords would make a
     /// face more than a quarter larger.
     int maxHalvings = 20;
+    /// For curved surfaces: by how much they may turn along one edge, in degrees. Where h is too
+    /// long for that, the edges are shorter. With 45 a cylinder has at least 8 around it. Bends
+    /// with a radius of less than h/16 do not count: they are taken for sharp edges.
+    double maxTurn = 45;
+    /// For patches of surfaces: keeps the segments as they are, instead of cutting them. Then they
+    /// must be short enough for the bends of the surface.
+    bool keepSegments = false;
 };
 
 enum class ErrorCode {
@@ -160,6 +224,7 @@ enum class ErrorCode {
     WrongLoops,     ///< The loops do not enclose a domain, for example if one runs the wrong way.
     SamplingFailed, ///< Open CASCADE could not evaluate an edge or the surface.
     WrongMaterials, ///< No segments separate two materials, or one is given for the outside.
+    TooCoarse,      ///< The segments are too long for the bends of a surface.
 };
 
 /// Everything the library throws, apart from std::bad_alloc and what your own h throws.
@@ -189,5 +254,21 @@ TriMesh triangulate(const Mesh1D& boundary, const SizeField& h, const Options& o
 /// Cuts every segment that is longer than h into pieces of at most h. The old points keep their
 /// indices.
 Mesh1D splitLongSegments(const Mesh1D& boundary, const SizeField& h);
+
+/// Covers a piece of a surface with triangles whose edges are about h long. All points of the mesh
+/// are on the surface.
+///
+///     Patch pipe{cylinder, rectangle(0, 2 * pi, 0, 5)};
+///     TriMesh mesh = triangulate(pipe, 0.1);
+///
+/// Segments that are too long are cut into pieces. Sides that meet in space are joined, like
+/// u = 0 and u = 2 pi here, so a closed surface becomes a closed mesh. `source` tells the index of
+/// a point in the boundary.
+TriMesh triangulate(const Patch& patch, const SizeField& h, const Options& options = {});
+
+/// The same for several patches, in one mesh. They are joined where their sides meet. `source`
+/// counts the points of all boundaries, one patch after the other.
+TriMesh triangulate(const std::vector<Patch>& patches, const SizeField& h,
+                    const Options& options = {});
 
 } // namespace adelaide

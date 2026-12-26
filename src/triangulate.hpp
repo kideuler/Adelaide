@@ -23,9 +23,19 @@ constexpr int MOST_ROUNDS = 10;
 
 /// Throws InvalidInput if an option makes no sense.
 void validate(const Options& options);
+/// Throws InvalidInput if a number is not finite, or if a segment refers to no point.
+void validate(const Mesh1D& mesh);
 
 /// Throws InvalidInput because h would lead to so many triangles.
 [[noreturn]] void failTooMany(double triangles);
+/// Does that if they are more than a billion.
+void requireFew(double triangles);
+
+/// For each point the first one in the same place, which may be the point itself.
+std::vector<int> weld(const std::vector<Point3>& points, double tolerance);
+
+/// Throws OpenBoundary if the segments do not form closed loops.
+void requireClosedLoops(const Mesh1D& mesh, Interior rule);
 
 /// Triangles that fill the domain. All their corners are points of its boundary. If that is made
 /// of the edges of CAD faces, `cadTolerance` tells what is in the same place, and the domain ends

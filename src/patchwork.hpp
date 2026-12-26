@@ -1,0 +1,78 @@
+// Meshes of surfaces that consist of several parts (docs/algorithm.md, section 12).
+#pragma once
+
+#include "sheet.hpp"
+#include "survey.hpp"
+
+#include <functional>
+#include <vector>
+
+namespace adelaide::detail {
+
+/// A domain in the (u, v) plane, filled with triangles between the points of its boundary.
+struct Domain {
+    Vec2 scale;             ///< turns (u, v) into coordinates of the mesh, which is about a square
+    std::vector<int> first; ///< for each point the first one in the same place
+    Cdt mesh;
+};
+
+/// Throws an Error if the segments do not enclose a domain.
+Domain enclose(const std::vector<Vec2>& points, std::vector<Segment> segments, Interior rule);
+
+/// A place in a triangle.
+struct Probe {
+    Vec2 x;
+    std::array<Vec2, 3> corners;
+};
+/// Places that are spread evenly over a mesh.
+std::vector<Probe> probesIn(const Cdt& mesh);
+
+/// A place in space where points of a boundary are. At a seam, two points of one part are in the
+/// same place.
+struct Place {
+    Point3 p;
+    int source = -1; ///< see TriMesh::source
+};
+
+/// A part of a surface with its boundary, both in the (u, v) plane.
+struct Part {
+    Shape shape;
+    std::vector<Vec2> points;
+    std::vector<int> places; ///< for each point the number of its place
+    std::vector<Segment> segments;
+    std::vector<bool> isAtPole; ///< for each segment whether all of it is in one place in space
+    int matID = 0;              ///< the material where the segments name none
+    /// The box around it is divided in so many parts at least to see what the surface is like.
+    double width = 8, height = 8;
+};
+
+/// A part that is ready to be filled.
+struct Region {
+    /// Has only the points of the boundary, still without h. Lengths in the flat mesh are about
+    /// those in space.
+    SurfaceMesh mesh;
+    Shape shape; ///< the surface above the flat mesh
+    double width, height;
+};
+
+/// Throws an Error if its segments do not enclose a domain.
+Region regionOf(Part part, const std::vector<Place>& places, Interior rule);
+
+/// A surface that is ready to be filled.
+struct Patchwork {
+    std::vector<Region> regions;
+    std::vector<Place> places;
+};
+
+/// Cuts the boundary of a surface into segments of these sizes. But where a segment comes from a
+/// tip, the first piece has to end where a ring around the tip is at least 3 sizes long. Adds the
+/// places to `surprises` from which h grows much faster than it seemed.
+using Cutter = std::function<Patchwork(const Sizes& sizes, const std::vector<Tip>& tips,
+                                       std::vector<Sample>& surprises)>;
+
+/// Fills a surface with triangles. The segments of `outline` may be long: it only has to tell where
+/// the surface is.
+TriMesh triangulate(Patchwork outline, const Cutter& cut, const SizeField& h,
+                    const Options& options);
+
+} // namespace adelaide::detail

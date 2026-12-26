@@ -25,7 +25,7 @@ TEST(Triangulate, Square)
 {
     for (const int k : {1, 2, 3, 10, 40}) {
         SCOPED_TRACE(k);
-        const Mesh1D boundary = loops({rectangle(0, 0, 1, 1)}, 1.0 / k);
+        const Mesh1D boundary = loops({box(0, 0, 1, 1)}, 1.0 / k);
         ASSERT_EQ(boundary.points.size(), std::size_t(4 * k));
         const TriMesh mesh = triangulate(boundary, 1.0 / k);
         checkMesh(boundary, mesh, 1, 1);
@@ -72,10 +72,9 @@ TEST(Triangulate, LengthsScaleWithTheInput)
 TEST(Triangulate, HolesAndIslands)
 {
     const double h = 0.1;
-    const Mesh1D boundary =
-        loops({rectangle(0, 0, 4, 4), reversed(rectangle(1, 1, 3, 3)),
-               rectangle(1.5, 1.5, 2.5, 2.5), reversed(circle(0.5, 0.5, 0.3, 20))},
-              h);
+    const Mesh1D boundary = loops({box(0, 0, 4, 4), reversed(box(1, 1, 3, 3)),
+                                   box(1.5, 1.5, 2.5, 2.5), reversed(circle(0.5, 0.5, 0.3, 20))},
+                                  h);
     const TriMesh mesh = triangulate(boundary, h);
     checkMesh(boundary, mesh, 16 - 4 + 1 - polygonArea(20, 0.3), 2 - 2);
     EXPECT_GT(measure(mesh).minAngle, 25);
@@ -112,7 +111,7 @@ TEST(Triangulate, CirclesThatAlmostTouch)
 TEST(Triangulate, HoleThatTouchesTheOutline)
 {
     // One common point, given twice.
-    const Mesh1D boundary = loops({rectangle(0, 0, 2, 2), {{0, 0}, {0.5, 1}, {1, 0.5}}}, 0.2);
+    const Mesh1D boundary = loops({box(0, 0, 2, 2), {{0, 0}, {0.5, 1}, {1, 0.5}}}, 0.2);
     const TriMesh mesh = triangulate(boundary, 0.2);
     checkMesh(boundary, mesh, 4 - 0.375, 0);
     EXPECT_EQ(mesh.points.size() + 1,
@@ -172,7 +171,7 @@ TEST(Triangulate, NarrowStrip)
 TEST(Triangulate, LinesAndPointsInside)
 {
     // An open line across the square, a line from the outline, and a single point.
-    Mesh1D boundary = loops({rectangle(0, 0, 1, 1)}, 0.1);
+    Mesh1D boundary = loops({box(0, 0, 1, 1)}, 0.1);
     const double outline = double(boundary.segments.size());
     const int p = int(boundary.points.size());
     boundary.points.insert(boundary.points.end(),
@@ -212,7 +211,7 @@ TEST(Triangulate, HoleTiedToTheOutlineByASlit)
 TEST(Triangulate, RegionsThatShareASide)
 {
     // Two squares side by side. Their common side is used in both directions.
-    const Mesh1D boundary = loops({rectangle(0, 0, 1, 1), rectangle(1, 0, 2, 1)}, 0.125);
+    const Mesh1D boundary = loops({box(0, 0, 1, 1), box(1, 0, 2, 1)}, 0.125);
     const TriMesh mesh = triangulate(boundary, 0.125);
     checkMesh(boundary, mesh, 2, 1);
     int common = 0;
@@ -224,8 +223,7 @@ TEST(Triangulate, RegionsThatShareASide)
     EXPECT_EQ(common, 8);
 
     // Without directions the side counts twice, too.
-    const Mesh1D undirected =
-        loops({rectangle(0, 0, 1, 1), reversed(rectangle(1, 0, 2, 1))}, 0.125);
+    const Mesh1D undirected = loops({box(0, 0, 1, 1), reversed(box(1, 0, 2, 1))}, 0.125);
     Options options;
     options.interior = Interior::EvenOdd;
     checkMesh(undirected, triangulate(undirected, 0.125, options), 2, 1);
@@ -234,7 +232,7 @@ TEST(Triangulate, RegionsThatShareASide)
 TEST(Triangulate, PointOnASegmentSplitsIt)
 {
     // The corner of the hole lies in the middle of a segment of the outline.
-    const Mesh1D boundary = loops({rectangle(0, 0, 3, 3), {{1.5, 0}, {1, 1}, {2, 1}}}, 1);
+    const Mesh1D boundary = loops({box(0, 0, 3, 3), {{1.5, 0}, {1, 1}, {2, 1}}}, 1);
     const TriMesh mesh = triangulate(boundary, 1);
     checkMesh(boundary, mesh, 9 - 0.5, 0);
     EXPECT_EQ(mesh.segments.size(), boundary.segments.size() + 1);
@@ -243,7 +241,7 @@ TEST(Triangulate, PointOnASegmentSplitsIt)
 TEST(Triangulate, AnyPlaneInSpace)
 {
     const double h = 0.15;
-    const Mesh1D flat = loops({rectangle(0, 0, 2, 1), reversed(circle(1, 0.5, 0.25, 12))}, h);
+    const Mesh1D flat = loops({box(0, 0, 2, 1), reversed(circle(1, 0.5, 0.25, 12))}, h);
     const double area = 2 - polygonArea(12, 0.25);
     std::mt19937 random(8);
     std::normal_distribution<double> g;
@@ -277,8 +275,7 @@ TEST(Triangulate, SegmentsWithoutDirection)
 {
     // The segments of a 1D mesh from elsewhere: shuffled, each in a random direction.
     const double h = 0.1;
-    Mesh1D boundary =
-        loops({rectangle(0, 0, 3, 2), circle(1, 1, 0.5, 30), rectangle(2, 0.5, 2.5, 1.5)}, h);
+    Mesh1D boundary = loops({box(0, 0, 3, 2), circle(1, 1, 0.5, 30), box(2, 0.5, 2.5, 1.5)}, h);
     std::mt19937 random(9);
     std::shuffle(boundary.segments.begin(), boundary.segments.end(), random);
     for (Segment& s : boundary.segments)
@@ -307,7 +304,7 @@ TEST(Triangulate, SegmentsWithoutDirection)
 
 TEST(Triangulate, NormalCanBeChosen)
 {
-    const Mesh1D boundary = loops({rectangle(0, 0, 3, 3), reversed(rectangle(1, 1, 2, 2))}, 0.5);
+    const Mesh1D boundary = loops({box(0, 0, 3, 3), reversed(box(1, 1, 2, 2))}, 0.5);
     Options options;
     options.normal = {0, 0, 1};
     checkMesh(boundary, triangulate(boundary, 0.5, options), 8, 0);
@@ -380,7 +377,7 @@ TEST(Triangulate, ResultIsReproducible)
 
 TEST(TriangulateErrors, InvalidInput)
 {
-    const Mesh1D good = loops({rectangle(0, 0, 1, 1)}, 0.5);
+    const Mesh1D good = loops({box(0, 0, 1, 1)}, 0.5);
     const double nan = std::numeric_limits<double>::quiet_NaN();
     const double inf = std::numeric_limits<double>::infinity();
     for (const double h : {0.0, -1.0, nan, inf}) {
@@ -415,7 +412,7 @@ TEST(TriangulateErrors, InvalidInput)
 
 TEST(TriangulateErrors, OpenBoundary)
 {
-    Mesh1D open = loops({rectangle(0, 0, 1, 1)}, 0.5);
+    Mesh1D open = loops({box(0, 0, 1, 1)}, 0.5);
     open.segments.pop_back();
     EXPECT_EQ(errorOf(open, 0.5), ErrorCode::OpenBoundary);
     Options options;
@@ -425,7 +422,7 @@ TEST(TriangulateErrors, OpenBoundary)
 
 TEST(TriangulateErrors, NotPlanar)
 {
-    Mesh1D bent = loops({rectangle(0, 0, 1, 1)}, 0.5);
+    Mesh1D bent = loops({box(0, 0, 1, 1)}, 0.5);
     bent.points[0].z = 0.1;
     EXPECT_EQ(errorOf(bent, 0.5), ErrorCode::NotPlanar);
 }
@@ -448,8 +445,8 @@ TEST(TriangulateErrors, NoArea)
 TEST(TriangulateErrors, CrossingLoopsNameTheirEdges)
 {
     Mesh1D boundary;
-    addLoop(boundary, rectangle(0, 0, 2, 2), 1);
-    addLoop(boundary, rectangle(1, 1, 3, 3), 2);
+    addLoop(boundary, box(0, 0, 2, 2), 1);
+    addLoop(boundary, box(1, 1, 3, 3), 2);
     try {
         triangulate(splitLongSegments(boundary, 0.3), 0.3);
         FAIL();
@@ -461,7 +458,7 @@ TEST(TriangulateErrors, CrossingLoopsNameTheirEdges)
 
 TEST(TriangulateErrors, HoleThatRunsTheWrongWay)
 {
-    const Mesh1D boundary = loops({rectangle(0, 0, 3, 3), rectangle(1, 1, 2, 2)}, 0.5);
+    const Mesh1D boundary = loops({box(0, 0, 3, 3), box(1, 1, 2, 2)}, 0.5);
     EXPECT_EQ(errorOf(boundary, 0.5), ErrorCode::WrongLoops);
     Options options;
     options.interior = Interior::EvenOdd;
@@ -471,7 +468,7 @@ TEST(TriangulateErrors, HoleThatRunsTheWrongWay)
 TEST(SplitLongSegments, KeepsShortOnesAndOldPoints)
 {
     Mesh1D boundary;
-    addLoop(boundary, rectangle(0, 0, 1, 0.3), 4);
+    addLoop(boundary, box(0, 0, 1, 0.3), 4);
     const Mesh1D fine = splitLongSegments(boundary, 0.3);
     EXPECT_EQ(fine.points.size(), 4u + 3 + 3);
     ASSERT_EQ(fine.segments.size(), 4u + 1 + 4 + 1);

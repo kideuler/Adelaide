@@ -49,7 +49,7 @@ Mesh1D twoMaterials(int left, int right)
 
 TEST(Materials, ZeroIfNoneIsGiven)
 {
-    const TriMesh mesh = triangulate(loops({rectangle(0, 0, 1, 1)}, 0.2), 0.2);
+    const TriMesh mesh = triangulate(loops({box(0, 0, 1, 1)}, 0.2), 0.2);
     EXPECT_EQ(mesh.matID, std::vector<int>(mesh.triangles.size(), 0));
 }
 
@@ -118,7 +118,7 @@ TEST(Materials, CurvedLayers)
 TEST(Materials, InclusionsWithCoatings)
 {
     const double h = 0.06;
-    Mesh1D boundary = loops({rectangle(0, 0, 2, 1), reversed(circle(1, 0.5, 0.1, 12))}, h);
+    Mesh1D boundary = loops({box(0, 0, 2, 1), reversed(circle(1, 0.5, 0.1, 12))}, h);
     addInterface(boundary, circle(0.5, 0.5, 0.3, 32), 2, 1, true, 7); // a coated fibre
     addInterface(boundary, circle(0.5, 0.5, 0.25, 26), 3, 2, true, 8);
     addInterface(boundary, reversed(circle(1.5, 0.5, 0.3, 32)), 1, 4, true, 9); // clockwise
@@ -153,7 +153,7 @@ TEST(Materials, RegionsAsLoops)
                 boundary.segments[s].matLeft = mat;
         };
         for (int k = 0; k < 3; ++k) {
-            std::vector<Point3> points = rectangle(k, 0, k + 1, 1);
+            std::vector<Point3> points = box(k, 0, k + 1, 1);
             addRegion(points, 10 + k);
         }
         addRegion({{0, -1}, {3, -1}, {3, 0}, {2, 0}, {1, 0}, {0, 0}}, 20);
@@ -243,7 +243,7 @@ TEST(Materials, LinesWithinOneMaterial)
 {
     // An open line does not separate anything. It may name its material or not.
     for (const int mat : {0, 1}) {
-        Mesh1D boundary = loops({rectangle(0, 0, 1, 1)}, 0.1);
+        Mesh1D boundary = loops({box(0, 0, 1, 1)}, 0.1);
         boundary.segments[3].matLeft = 1;
         addInterface(boundary, {{0.31, 0.37}, {0.67, 0.73}}, mat, mat);
         boundary = splitLongSegments(boundary, 0.1);
@@ -255,7 +255,7 @@ TEST(Materials, SegmentsWithoutDirection)
 {
     // Left and right belong to the direction of the segment, whatever that is.
     const double h = 0.1;
-    Mesh1D boundary = loops({rectangle(0, 0, 3, 2), circle(2.2, 1, 0.4, 25)}, h); // with a hole
+    Mesh1D boundary = loops({box(0, 0, 3, 2), circle(2.2, 1, 0.4, 25)}, h); // with a hole
     for (Segment& s : boundary.segments) s.matLeft = s.edge == 0 && s.a < 4 ? 1 : 0;
     addInterface(boundary, circle(1, 1, 0.5, 30), 2, 1, true);
     std::mt19937 random(9);
@@ -470,7 +470,7 @@ TEST(MaterialsErrors, InterfaceHasAGap)
 {
     // The interface ends just before the outline.
     Mesh1D boundary;
-    addLoop(boundary, rectangle(0, 0, 2, 2), 5);
+    addLoop(boundary, box(0, 0, 2, 2), 5);
     addInterface(boundary, {{1, 0.01}, {1, 1.99}}, 1, 2, false, 6);
     const Error e = errorOf(splitLongSegments(boundary, 0.2), 0.2);
     EXPECT_EQ(e.code(), ErrorCode::WrongMaterials);
@@ -521,8 +521,8 @@ TEST(MaterialsErrors, InclusionThatIsNotAnInterface)
 {
     // With w = 1 the domain would be there twice.
     Mesh1D boundary;
-    addLoop(boundary, rectangle(0, 0, 3, 3));
-    addLoop(boundary, rectangle(1, 1, 2, 2), 1);
+    addLoop(boundary, box(0, 0, 3, 3));
+    addLoop(boundary, box(1, 1, 2, 2), 1);
     const Error e = errorOf(boundary, 0.5);
     EXPECT_EQ(e.code(), ErrorCode::WrongLoops);
     EXPECT_NE(std::string(e.what()).find("w = 0"), std::string::npos) << e.what();

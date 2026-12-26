@@ -30,19 +30,28 @@ private:
     BoxTree tree_;
 };
 
+/// A triangle on a surface that is so curved there that edges may be no longer than `most`.
+struct Bend {
+    std::array<Point3, 3> where;
+    double most;
+};
+
 /// About how many triangles fill an area if their edges are this long. An equilateral one covers
 /// 0.43 h^2.
 inline double countTriangles(double area, double h) { return 2.4 * area / h / h; }
 
-/// h as the mesh uses it: what the caller wants, but lowered where it grows too fast.
+/// h as the mesh uses it: what the caller wants, but lowered where it grows too fast, and where the
+/// surface is too curved for it.
 class Sizes {
 public:
     /// Not lowered. Throws InvalidInput if h cannot be a size. `h` must outlive this.
     explicit Sizes(const SizeField& h);
     explicit Sizes(SizeField&&) = delete;
 
-    /// Lowered as much as h demands in this domain, given as triangles that fill it.
-    Sizes(const SizeField& h, const std::vector<std::array<Point3, 3>>& domain);
+    /// Lowered as much as h demands in this domain, given as triangles that fill it, and as the
+    /// bends in it demand.
+    Sizes(const SizeField& h, const std::vector<std::array<Point3, 3>>& domain,
+          std::vector<Bend> bends = {});
 
     /// Lowers them more, after another look at the same domain: other triangles that fill it can
     /// show more of h. So can places from which h grows too fast, if these are known.
@@ -50,10 +59,11 @@ public:
                    std::vector<Sample> sources = {});
 
     double operator()(Point3 p) const;
-    bool isUniform() const { return !h_->function_; }
+    /// Whether they are the same everywhere.
+    bool isUniform() const { return !h_->function_ && bends_.empty() && sources_.empty(); }
     double slope() const { return slope_; } ///< no size grows faster than this
 
-    /// About how many triangles fill the domain, as far as is known. 0 if h is a number.
+    /// About how many triangles fill the domain, as far as is known. 0 if the sizes are uniform.
     double expectedTriangles() const { return expected_; }
 
 private:
@@ -64,6 +74,7 @@ private:
     Corners cornersOf(const std::vector<std::array<Point3, 3>>& triangles) const;
     Sample ask(Point3 p) const;
     double lower(const Sample& wanted) const;
+    double bendSlope() const;
     void addSources(std::vector<Sample> found);
 
     const SizeField* h_;
@@ -72,6 +83,8 @@ private:
     double expected_ = 0;
     std::vector<Sample> sources_; // places from which h grows too fast
     BoxTree tree_;                // of the sources
+    std::vector<Bend> bends_;
+    BoxTree bendTree_;
 };
 
 /// Of one line.

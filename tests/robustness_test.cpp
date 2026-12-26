@@ -19,7 +19,7 @@ namespace {
 constexpr double INF = std::numeric_limits<double>::infinity();
 constexpr double NOT_A_NUMBER = std::numeric_limits<double>::quiet_NaN();
 
-Mesh1D square(double h) { return loops({rectangle(0, 0, 1, 1)}, h); }
+Mesh1D square(double h) { return loops({box(0, 0, 1, 1)}, h); }
 
 // ---- Numbers ----
 
@@ -90,7 +90,7 @@ TEST(Limits, SpotsThatOnlyTheCutsOfAnEdgeFind)
     // To cut an edge, h is looked at more closely than elsewhere. What shows there must count for
     // the rest, too. Otherwise the edge gets far too many points and a row of needles.
     Mesh1D corners;
-    addLoop(corners, rectangle(0, 0, 1, 1));
+    addLoop(corners, box(0, 0, 1, 1));
     for (const double r : {0.01, 0.002, 0.0005}) {
         SCOPED_TRACE(r);
         const auto h = [&](Point3 p) { return length(p, {0.3, 0}) < r ? 0.05 * r : 0.1; };
@@ -131,7 +131,7 @@ TEST(Limits, RangeOfNumbers)
                     [&] { splitLongSegments(far, 1); });
     }
     for (const double scale : {1e-29, 1e29}) {
-        const Mesh1D shape = loops({rectangle(0, 0, scale, scale)}, 0.1 * scale);
+        const Mesh1D shape = loops({box(0, 0, scale, scale)}, 0.1 * scale);
         checkMesh(shape, triangulate(shape, 0.1 * scale), scale * scale, 1);
     }
 }
@@ -312,11 +312,11 @@ TEST(Limits, ManyPointsThatAreAlmostInOnePlace)
 TEST(Shapes, LoopsThatEncloseNothing)
 {
     // Twice the same square: with Interior::EvenOdd all is outside.
-    const Mesh1D twice = loops({rectangle(0, 0, 1, 1), rectangle(0, 0, 1, 1)}, 0.5);
+    const Mesh1D twice = loops({box(0, 0, 1, 1), box(0, 0, 1, 1)}, 0.5);
     Options evenOdd;
     evenOdd.interior = Interior::EvenOdd;
     // There and back: both are gone.
-    const Mesh1D gone = loops({rectangle(0, 0, 1, 1), reversed(rectangle(0, 0, 1, 1))}, 0.5);
+    const Mesh1D gone = loops({box(0, 0, 1, 1), reversed(box(0, 0, 1, 1))}, 0.5);
     for (const bool isTilted : {false, true}) {
         expectError(ErrorCode::WrongLoops, "do not enclose a domain",
                     [&] { triangulate(isTilted ? tilt(twice) : twice, 0.5, evenOdd); });
@@ -358,7 +358,7 @@ TEST(Shapes, NewPointsStayOffTheSegments)
 TEST(Shapes, EveryCrossingIsReported)
 {
     // Edge 9 crosses edges 1 to 5, and those that are found first must not hide the others.
-    Mesh1D boundary = loops({rectangle(-1, -1, 6, 2)}, 10);
+    Mesh1D boundary = loops({box(-1, -1, 6, 2)}, 10);
     for (int k = 1; k <= 5; ++k)
         addInterface(boundary, {{double(k), 0}, {double(k), 1}}, 0, 0, false, k);
     addInterface(boundary, {{0, 0.4}, {5.5, 0.6}}, 0, 0, false, 9);
@@ -402,8 +402,7 @@ TEST(Interpolate, TrianglesWithoutArea)
 /// What a program may do with the library.
 std::vector<std::function<TriMesh()>> uses()
 {
-    const Mesh1D shape =
-        tilt(loops({rectangle(0, 0, 2, 1), reversed(circle(0.6, 0.5, 0.3, 16))}, 0.1));
+    const Mesh1D shape = tilt(loops({box(0, 0, 2, 1), reversed(circle(0.6, 0.5, 0.3, 16))}, 0.1));
     Mesh1D odd = shape; // with a point that is there twice, and a segment between the two
     odd.points.push_back(odd.points[0]);
     odd.segments[0].a = int(odd.points.size()) - 1;
@@ -537,7 +536,7 @@ TEST(Speed, ManySegmentsInOnePoint)
     const int n = 60000;
     Mesh1D wheel, brush; // with and without a rim
     addLoop(wheel, circle(0, 0, 1, n));
-    addLoop(brush, rectangle(-2, -2, 2, 2));
+    addLoop(brush, box(-2, -2, 2, 2));
     brush.points.push_back({});
     for (const Point3& p : circle(0, 0, 1, n)) brush.points.push_back(p);
     wheel.points.push_back({});
@@ -570,7 +569,7 @@ TEST(Speed, ManyPointsInASmallPlace)
     std::mt19937 random(1);
     std::uniform_real_distribution<double> u(0, 1);
     Mesh1D boundary;
-    addLoop(boundary, rectangle(-1, -1, 1, 1));
+    addLoop(boundary, box(-1, -1, 1, 1));
     for (int k = 0; k < 100000; ++k)
         boundary.points.push_back({0.3 + 1e-6 * u(random), 0.4 + 1e-10 * u(random)});
     expectFast(boundary, 1e9, 4);
@@ -582,7 +581,7 @@ TEST(Speed, PointsOnALineInAnyDirection)
     const int n = 100000;
     for (const auto& [x, y] : {std::pair(1.0, 0.0), {0.0, 1.0}, {0.6337, -0.4811}, {0.7, 0.7}}) {
         Mesh1D boundary;
-        addLoop(boundary, rectangle(-2, -2, 2, 2));
+        addLoop(boundary, box(-2, -2, 2, 2));
         for (int k = 0; k < n; ++k) {
             const double t = -1 + 2.0 * k / n;
             boundary.points.push_back({t * x, t * y});
@@ -596,7 +595,7 @@ TEST(Speed, SideThatWasNotSplit)
     // Many triangles lean on it. A new point beside it would change them all.
     const int n = 300000;
     Mesh1D boundary;
-    addLoop(boundary, rectangle(0, 0, 1, 1));
+    addLoop(boundary, box(0, 0, 1, 1));
     for (int k = 0; k < n; ++k)
         boundary.points.push_back({(k + 0.5) / n, 1e-3 / n * (1 + k * 7919LL % 100)});
     expectFast(boundary, 0.1, 1);
@@ -607,7 +606,7 @@ TEST(Speed, SegmentsInAnUnfortunateOrder)
     // Each one crosses edges that go to the end of the one before.
     const int n = 20000;
     Mesh1D boundary;
-    addLoop(boundary, rectangle(-1, -1, 2, 2));
+    addLoop(boundary, box(-1, -1, 2, 2));
     for (int k = 0; k < n; ++k) {
         const double y = double(k) / n;
         addInterface(boundary, {{0, y}, {1, 1 - std::pow(1 - y, 3)}}, 0, 0);
@@ -633,7 +632,7 @@ TEST(Speed, FineBesideCoarse)
     }
 
     Mesh1D hole;
-    addLoop(hole, rectangle(-100, -100, 100, 100));
+    addLoop(hole, box(-100, -100, 100, 100));
     addLoop(hole, reversed(circle(0, 0, 1e-3, n)));
     for (const double h : {3, 10, 30}) expectFast(hole, h, 40000 - polygonArea(n, 1e-3));
 }

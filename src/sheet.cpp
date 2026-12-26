@@ -1,0 +1,489 @@
+#include "sheet.hpp"
+
+#include "striptree.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+
+namespace adelaide::detail {
+namespace {
+
+/// How close a new point may come to other points and to segments, in units of h.
+constexpr double SPACING = 0.6, MARGIN = 1.0 / 3;
+
+/// How long a ring around a tip must be at least for a new point in it, in units of h.
+constexpr double RING = 2.5;
+
+double length2(Point3 a) { return dot(a, a); }
+
+/// Turns a flat mesh into one that has the right lengths near a place.
+struct Flattening {
+    double a, b, c; // the matrix (a b; 0 c)
+
+    explicit Flattening(Metric m)
+    {
+        const double more = 1e-6 * (m.E + m.G); // at a pole one of the two is 0
+        a = std::sqrt(m.E + more);
+        b = m.F / a;
+        c = std::sqrt(m.G + more - b * b);
+    }
+    Vec2 operator()(Vec2 d) const { return {a * d.x + b * d.y, c * d.y}; }
+};
+
+/// The circumradius of a triangle with these sides.
+double circumradius(Vec2 ab, Vec2 bc, Vec2 ca)
+{
+    return std::sqrt(dot(ab, ab) * dot(bc, bc) * dot(ca, ca)) / (2 * std::abs(cross(ab, bc)));
+}
+double circumradius(Point3 ab, Point3 bc, Point3 ca)
+{
+    return norm(ab) * norm(bc) * norm(ca) / (2 * norm(cross(ab, bc)));
+}
+
+/// The step in the flat mesh that goes along with d on a surface with these derivatives. What is
+/// at right angles to the surface is left out.
+Vec2 stepAlong(Point3 du, Point3 dv, Point3 d)
+{
+    const Metric m(du, dv);
+    const double det = m.E * m.G - m.F * m.F, x = dot(d, du), y = dot(d, dv);
+    return {(m.G * x - m.F * y) / det, (m.E * y - m.F * x) / det};
+}
+
+bool isFinite(Vec2 x) { return std::isfinite(x.x) && std::isfinite(x.y); }
+
+} // namespace
+
+Spot::Spot(const SurfacePoint& s) : p(s.p), du(s.du), dv(s.dv), metric(s.du, s.dv)
+{
+    const Point3 n = cross(du, dv);
+    const double length = norm(n);
+    if (length > 1e-12 * (metric.E + metric.G)) normal = 1 / length * n;
+}
+
+double quality(const Spot& a, const Spot& b, const Spot& c)
+{
+    if (isSamePlace(a, b) || isSamePlace(b, c) || isSamePlace(c, a)) return -1;
+    constexpr double SQRT12 = 3.46410161513775458705;
+    const Point3 ab = b.p - a.p, bc = c.p - b.p, ca = a.p - c.p, n = cross(ab, bc);
+    const double q = SQRT12 * norm(n) / (length2(ab) + length2(bc) + length2(ca));
+    return dot(n, a.normal + b.normal + c.normal) < 0 ? -q : q;
+}
+
+bool SurfaceMesh::isPoleAt(int t, int i) const
+{
+    const int s = flat.T[t].s[i];
+    return s != NONE && isAtPole[s];
+}
+
+int SurfaceMesh::poleSideOf(int t) const
+{
+    for (int i = 0; i < 3; ++i)
+        if (isPoleAt(t, i)) return i;
+    return NONE;
+}
+
+std::array<Point3, 3> SurfaceMesh::cornersOf(int t) const
+{
+    const auto& [a, b, c] = flat.T[t].v;
+    return {spots[a].p, spots[b].p, spots[c].p};
+}
+
+Spot look(const Shape& shape, Vec2 x, const std::array<Vec2, 3>& corners, Vec2 more)
+{
+    std::array<Vec2, 3> way;
+    for (int i = 0; i < 3; ++i) way[i] = corners[i] - x;
+    // How far it is to the nearest side, and to the farthest corner.
+    double room = std::numeric_limits<double>::infinity(), size = 0;
+    for (int i = 0; i < 3; ++i) {
+        const Vec2 side = corners[prev(i)] - corners[next(i)];
+        room = std::min(room, std::abs(cross(way[next(i)], way[prev(i)])) / norm(side));
+        size = std::max(size, norm(way[i]));
+    }
+    // Two steps at right angles tell more about the surface. But if x is on a side, there is only
+    // room for ways to the corners: to the two that are at the widest angle, or almost.
+    if (room > 1e-6 * size) return Spot(shape(x + more, {0.5 * room, 0}, {0, 0.5 * room}));
+    int best = 0;
+    for (int i = 1; i < 3; ++i)
+        if (std::abs(cross(way[next(i)], way[prev(i)])) >
+            std::abs(cross(way[next(best)], way[prev(best)])))
+            best = i;
+    return Spot(shape(x + more, 0.5 * way[next(best)], 0.5 * way[prev(best)]));
+}
+
+Sheet::Sheet(SurfaceMesh& mesh, const Shape& shape, std::function<double(Point3)> h,
+             std::vector<Tip> tips)
+    : all_(mesh), mesh_(mesh.flat), spots_(mesh.spots), shape_(shape), h_(std::move(h)),
+      tips_(std::move(tips)), state_(mesh.flat.T.size()), radius_(mesh.flat.T.size())
+{
+    mesh_.flipAll([this](int t, int i) { return isBetterFlipped(t, i); });
+    for (int t = 0; t < int(mesh_.T.size()); ++t) classify(t);
+    for (int t = 0; t < int(mesh_.T.size()); ++t) enqueueIfFront(t);
+}
+
+std::array<Vec2, 3> Sheet::cornersOf(int t) const
+{
+    const auto& [a, b, c] = mesh_.T[t].v;
+    return {mesh_.P[a], mesh_.P[b], mesh_.P[c]};
+}
+
+// ---- Triangles ----
+
+/// 1 / quality of the triangle between three vertices. The lengths are those in the plane that
+/// touches the surface there, about.
+double Sheet::badness(int a, int b, int c) const
+{
+    constexpr double SQRT48 = 6.92820323027550917411;
+    const Metric m = 1.0 / 3 * (spots_[a].metric + spots_[b].metric + spots_[c].metric);
+    const Vec2 ab = mesh_.P[b] - mesh_.P[a], bc = mesh_.P[c] - mesh_.P[b],
+               ca = mesh_.P[a] - mesh_.P[c];
+    const double sum = m.of(ab) + m.of(bc) + m.of(ca);
+    const double area = 0.5 * cross(ab, bc) * std::sqrt(std::max(m.E * m.G - m.F * m.F, 0.0));
+    return sum / (SQRT48 * std::max(area, 1e-12 * sum));
+}
+
+/// Whether the two triangles at edge i of t become better if the other diagonal divides them. In
+/// the plane that is so if they are not Delaunay. Each flip lowers the sum over all triangles, so
+/// there is an end to it.
+bool Sheet::isBetterFlipped(int t, int i) const
+{
+    const Side other = mesh_.across({t, i});
+    const Triangle& tri = mesh_.T[t];
+    const int a = tri.v[i], b = tri.v[next(i)], c = tri.v[prev(i)], d = mesh_.T[other.t].v[other.i];
+    const std::vector<Vec2>& P = mesh_.P;
+    if (orient(P[a], P[b], P[d]) <= 0 || orient(P[a], P[d], P[c]) <= 0) return false;
+    return badness(a, b, d) + badness(a, d, c) < (1 - 1e-9) * (badness(a, b, c) + badness(d, c, b));
+}
+
+/// Whether the worse one of the two triangles at edge i of t becomes better if the other diagonal
+/// divides them. This looks at the triangles as they are in space.
+bool Sheet::isWorstBetterFlipped(int t, int i) const
+{
+    const Side other = mesh_.across({t, i});
+    const Triangle &tri = mesh_.T[t], &tri2 = mesh_.T[other.t];
+    const int a = tri.v[i], b = tri.v[next(i)], c = tri.v[prev(i)], d = tri2.v[other.i];
+    const std::vector<Vec2>& P = mesh_.P;
+    if (orient(P[a], P[b], P[d]) <= 0 || orient(P[a], P[d], P[c]) <= 0) return false;
+    const Spot &p = spots_[a], &q = spots_[b], &r = spots_[c], &s = spots_[d];
+    if (isSamePlace(p, s)) return false;
+    // A triangle with a side at a pole is as good as any other.
+    const bool atPQ = all_.isPoleAt(t, prev(i)), atRP = all_.isPoleAt(t, next(i)),
+               atQS = all_.isPoleAt(other.t, next(other.i)),
+               atSR = all_.isPoleAt(other.t, prev(other.i));
+    const auto worse = [](double x, double y) { return std::min(x, y); };
+    return worse(atPQ || atQS ? 1 : quality(p, q, s), atSR || atRP ? 1 : quality(p, s, r)) >
+           worse(atPQ || atRP ? 1 : quality(p, q, r), atQS || atSR ? 1 : quality(s, r, q)) + 1e-9;
+}
+
+/// The circumradius of triangle t. The one in space is too small if the triangle is large compared
+/// to the bends of the surface, or if two of its corners are in one place.
+double Sheet::radiusOf(int t) const
+{
+    if (all_.poleSideOf(t) != NONE) return 0;
+    const auto& [a, b, c] = mesh_.T[t].v;
+    const Spot &p = spots_[a], &q = spots_[b], &r = spots_[c];
+    const Flattening flat(1.0 / 3 * (p.metric + q.metric + r.metric));
+    const Vec2 x = mesh_.P[a], y = mesh_.P[b], z = mesh_.P[c];
+    const double flattened = circumradius(flat(y - x), flat(z - y), flat(x - z));
+    if (isSamePlace(p, q) || isSamePlace(q, r) || isSamePlace(r, p)) return flattened;
+    return std::max(flattened, circumradius(q.p - p.p, r.p - q.p, p.p - r.p));
+}
+
+// ---- The front ----
+
+void Sheet::classify(int t)
+{
+    const auto& [a, b, c] = mesh_.T[t].v;
+    radius_[t] = radiusOf(t) / ((spots_[a].h + spots_[b].h + spots_[c].h) / 3);
+    state_[t] = radius_[t] <= R_LIM * (1 + 1e-9) ? State::Done : State::Open;
+}
+
+bool Sheet::isFront(int t, int i) const
+{
+    const Triangle& tri = mesh_.T[t];
+    if (state_[t] != State::Open) return false;
+    if (tri.s[i] == NONE) return tri.n[i] == NONE || state_[tri.n[i]] != State::Open;
+    return !all_.isPoleAt(t, i); // there it is only a point
+}
+
+void Sheet::enqueueIfFront(int t)
+{
+    if (isFront(t, 0) || isFront(t, 1) || isFront(t, 2)) queue_.emplace(radius_[t], t);
+}
+
+/// Triangle t is finished, so the front has reached its neighbours.
+void Sheet::wake(int t)
+{
+    for (int i = 0; i < 3; ++i) {
+        const int u = mesh_.T[t].n[i];
+        if (mesh_.T[t].s[i] == NONE && u != NONE && state_[u] == State::Open)
+            queue_.emplace(radius_[u], u);
+    }
+}
+
+/// The triangle that x is in. NONE if a segment is between x and the middle of edge i of t, or if
+/// x is not on the same side of that edge as t.
+int Sheet::find(int t, int i, Vec2 x) const
+{
+    const std::vector<Vec2>& P = mesh_.P;
+    const Vec2 a = P[mesh_.T[t].v[next(i)]], b = P[mesh_.T[t].v[prev(i)]], middle = 0.5 * (a + b);
+    if (!(orient(a, b, x) > 0)) return NONE;
+    for (;;) {
+        const Triangle& tri = mesh_.T[t];
+        i = orient(middle, x, P[tri.v[i]]) > 0 ? next(i) : prev(i); // the way out
+        if (orient(P[tri.v[next(i)]], P[tri.v[prev(i)]], x) > 0) return t;
+        if (tri.s[i] != NONE) return NONE;
+        const Side other = mesh_.across({t, i});
+        t = other.t;
+        i = other.i;
+    }
+}
+
+/// Finds a place for the apex of a good triangle on edge i of t, but not farther away than the
+/// circumcentre. There is none if a segment hides it, or if the vertex of t is already the natural
+/// apex.
+std::optional<Sheet::Candidate> Sheet::idealPoint(int t, int i) const
+{
+    const Triangle& tri = mesh_.T[t];
+    const int start = tri.v[next(i)], end = tri.v[prev(i)];
+    const Spot &a = spots_[start], &b = spots_[end];
+    const Vec2 pa = mesh_.P[start], pb = mesh_.P[end], po = mesh_.P[tri.v[i]];
+    const Point3 side = b.p - a.p;
+    Candidate c;
+    if (isSamePlace(a, b)) { // The edge leaves a place and comes back to it, so it has to go.
+        c.x = 0.5 * (pa + pb) + 0.01 * (po - 0.5 * (pa + pb));
+        c.t = t;
+        c.spot = look(shape_, c.x, cornersOf(t));
+        c.spot.h = h_(c.spot.p);
+        return c;
+    }
+
+    // What the surface is like at the edge, and the way from there to the middle of the side. A
+    // pole tells nothing about the surface.
+    Vec2 from = 0.5 * (pa + pb);
+    Point3 du = 0.5 * (a.du + b.du), dv = 0.5 * (a.dv + b.dv), normal = a.normal + b.normal, way;
+    Metric metric = 0.5 * (a.metric + b.metric);
+    if (a.isPole && b.isPole) {
+        const Spot m = look(shape_, from, cornersOf(t));
+        du = m.du, dv = m.dv, normal = m.normal, metric = m.metric;
+        way = 0.5 * (a.p + b.p) - m.p;
+    } else if (a.isPole || b.isPole) {
+        const Spot& other = a.isPole ? b : a;
+        from = a.isPole ? pb : pa;
+        du = other.du, dv = other.dv, normal = other.normal;
+        way = (a.isPole ? -0.5 : 0.5) * side;
+    }
+
+    const Flattening flat(metric);
+    const Vec2 ab = flat(pb - pa), oa = flat(pa - po), ob = flat(pb - po);
+    const double q = 0.5 * norm(ab) * dot(oa, ob) / cross(oa, ob); // from middle to circumcentre
+    if (!(q > 0)) return {};
+    const double l2 = length2(side);
+    const auto height = [&](double h) { // of a triangle on this edge whose other sides are h long
+        return std::min(std::sqrt(std::max(h * h - l2 / 4, h * h / 2)), q);
+    };
+    // The h of those sides is the mean of that on the edge and that at the apex, which is not
+    // known until it is placed. One guess is enough.
+    const double onEdge = 0.5 * (a.h + b.h);
+    const Point3 up = cross(normal, side);
+    c.x = from + stepAlong(du, dv, way + height(onEdge) / norm(up) * up);
+    if (!isFinite(c.x)) return {};
+    c.t = find(t, i, c.x);
+    if (c.t == NONE) return {};
+    c.spot = look(shape_, c.x, cornersOf(c.t));
+    const double h = 0.5 * (onEdge + h_(c.spot.p)), high = height(h);
+
+    // That is only exact near the edge. If it cannot be improved, it has to do.
+    const Candidate guess = c;
+    if (!correct(c, a.p, b.p, std::sqrt(high * high + l2 / 4), h, t, i) ||
+        length2(c.spot.p - guess.spot.p) > 0.25 * h * h)
+        c = guess;
+    c.spot.h = h_(c.spot.p);
+    return c;
+}
+
+/// Moves the candidate until its distance to a and to b has this length. That is Newton's method:
+/// one step takes one more look at the surface. The candidate is for edge i of t.
+bool Sheet::correct(Candidate& c, Point3 a, Point3 b, double length, double h, int t, int i) const
+{
+    for (int k = 0;; ++k) {
+        const Point3 da = c.spot.p - a, db = c.spot.p - b;
+        const Vec2 error{length2(da) - length * length, length2(db) - length * length};
+        if (std::max(std::abs(error.x), std::abs(error.y)) <= 2e-3 * h * h) return true;
+        if (k == 6) return false;
+        const Vec2 rowA{2 * dot(da, c.spot.du), 2 * dot(da, c.spot.dv)},
+            rowB{2 * dot(db, c.spot.du), 2 * dot(db, c.spot.dv)};
+        Vec2 step = 1 / cross(rowA, rowB) *
+                    Vec2{error.y * rowA.y - error.x * rowB.y, error.x * rowB.x - error.y * rowA.x};
+        const double size = std::sqrt(c.spot.metric.of(step));
+        if (!isFinite(step) || !std::isfinite(size)) return false;
+        if (size > 0.4 * h) step = 0.4 * h / size * step;
+        c.x = c.x + step;
+        c.t = find(t, i, c.x);
+        if (c.t == NONE) return false;
+        c.spot = look(shape_, c.x, cornersOf(c.t));
+    }
+}
+
+/// Adds a point in front of edge i of t. Returns NONE if there is no room for it.
+int Sheet::insertAt(int t, int i)
+{
+    const std::optional<Candidate> c = idealPoint(t, i);
+    if (!c) return NONE;
+    for (const Tip& tip : tips_)
+        if (tip.around(c->spot.p) < RING * c->spot.h) return NONE;
+    // For what is in its way, the lengths at the new point are the right ones.
+    const Flattening flat(c->spot.metric);
+    const auto seen = [&](int v) { return flat(mesh_.P[v] - c->x); };
+    const auto isInTheWay = [&](int u) {
+        const auto& v = mesh_.T[u].v;
+        return incircle(seen(v[0]), seen(v[1]), seen(v[2]), {0, 0}) > 0;
+    };
+    const double h = c->spot.h;
+    const auto isTooClose = [&](int v, int w, int s) {
+        return norm(spots_[v].p - c->spot.p) < SPACING * h ||
+               (s != NONE && !all_.isAtPole[s] && distance({0, 0}, seen(v), seen(w)) < MARGIN * h);
+    };
+    const int v = mesh_.insert(c->x, c->t, isInTheWay, isTooClose);
+    if (v == NONE) return NONE;
+    spots_.push_back(c->spot);
+    mesh_.flipCreated([this](int u, int k) { return isBetterFlipped(u, k); });
+    return v;
+}
+
+/// Adds a point in front of an edge of t: the shortest front edge that allows it.
+int Sheet::advance(int t)
+{
+    constexpr double SKIP = std::numeric_limits<double>::infinity();
+    const Triangle tri = mesh_.T[t];
+    std::array<double, 3> lengths;
+    for (int i = 0; i < 3; ++i)
+        lengths[i] =
+            isFront(t, i) ? length2(spots_[tri.v[prev(i)]].p - spots_[tri.v[next(i)]].p) : SKIP;
+    for (;;) {
+        const int i = int(std::min_element(lengths.begin(), lengths.end()) - lengths.begin());
+        if (lengths[i] == SKIP) return NONE;
+        lengths[i] = SKIP;
+        if (const int v = insertAt(t, i); v != NONE) return v;
+    }
+}
+
+bool Sheet::step()
+{
+    int t = NONE;
+    while (t == NONE) {
+        if (queue_.empty()) return false;
+        const auto [radius, candidate] = queue_.top();
+        queue_.pop();
+        // A slot that now holds another triangle is recognised by its radius.
+        if (radius == radius_[candidate] &&
+            (isFront(candidate, 0) || isFront(candidate, 1) || isFront(candidate, 2)))
+            t = candidate;
+    }
+
+    if (advance(t) == NONE) {
+        state_[t] = State::Frozen;
+        wake(t);
+        return true;
+    }
+    state_.resize(mesh_.T.size());
+    radius_.resize(mesh_.T.size());
+    const std::vector<int>& created = mesh_.created();
+    for (const int u : created) classify(u);
+    for (const int u : created) {
+        enqueueIfFront(u);
+        if (state_[u] == State::Done) wake(u);
+    }
+    // The point may be so far away that t is still there.
+    if (!std::binary_search(created.begin(), created.end(), t)) enqueueIfFront(t);
+    return true;
+}
+
+bool Sheet::run(double most)
+{
+    while (step())
+        if (double(mesh_.T.size()) > most) return false;
+    return true;
+}
+
+// ---- Smoothing ----
+
+void Sheet::smooth(int first, int sweeps)
+{
+    const auto improve = [&] {
+        mesh_.flipAll([this](int t, int i) { return isWorstBetterFlipped(t, i); });
+    };
+    // The neighbours of a vertex, counter-clockwise, and whether the way from the one before is at
+    // a pole.
+    std::vector<int> ring;
+    std::vector<bool> atPole;
+    const auto worst = [&](const Spot& s) {
+        double q = 1;
+        for (std::size_t k = 0; k < ring.size(); ++k)
+            if (!atPole[k])
+                q = std::min(
+                    q, quality(s, spots_[ring[k > 0 ? k - 1 : ring.size() - 1]], spots_[ring[k]]));
+        return q;
+    };
+    // How far x is from the ring, or 0 if some edge of it cannot be seen from the inside.
+    const auto roomAt = [&](Vec2 x) {
+        double room = std::numeric_limits<double>::infinity();
+        for (std::size_t k = 0; k < ring.size(); ++k) {
+            const Vec2 a = mesh_.P[ring[k]], b = mesh_.P[ring[(k + 1) % ring.size()]];
+            const double area2 = orient(a, b, x);
+            if (!(area2 > 0)) return 0.0;
+            room = std::min(room, area2 / norm(b - a));
+        }
+        return room;
+    };
+
+    improve();
+    bool isDone = false;
+    for (int sweep = 0; sweep < std::min(sweeps, 100) && !isDone; ++sweep) {
+        isDone = true;
+        for (int v = first; v < int(mesh_.P.size()); ++v) {
+            ring.clear();
+            atPole.clear();
+            Point3 sum;
+            int count = 0; // of the places in it: a pole can have several vertices there
+            int t = mesh_.v2t[v];
+            do {
+                const Triangle& tri = mesh_.T[t];
+                const int k = tri.indexOf(v);
+                ring.push_back(tri.v[prev(k)]);
+                atPole.push_back(all_.isPoleAt(t, k));
+                if (!atPole.back()) {
+                    sum = sum + spots_[ring.back()].p;
+                    ++count;
+                }
+                t = tri.n[next(k)];
+            } while (t != mesh_.v2t[v]);
+
+            const Spot old = spots_[v];
+            const Vec2 place = mesh_.P[v];
+            const Point3 d = 1.0 / count * sum - old.p;
+            const Vec2 step = stepAlong(old.du, old.dv, d);
+            if (!isFinite(step)) continue;
+            // Not just 0: the quality is rounded, and a triangle must never turn over.
+            const double before = std::max(worst(old), 1e-10);
+            for (const double fraction : {1.0, 0.5, 0.25}) {
+                const Vec2 x = place + fraction * step;
+                const double room = 0.5 * roomAt(x);
+                if (room == 0) continue;
+                Spot spot(shape_(x, {room, 0}, {0, room}));
+                if (worst(spot) > before) {
+                    spot.h = h_(spot.p);
+                    mesh_.P[v] = x;
+                    spots_[v] = spot;
+                    if (fraction * fraction * length2(d) >
+                        1e-4 * length2(spots_[ring[0]].p - spot.p))
+                        isDone = false; // more than a hundredth of the way to a neighbour
+                    break;
+                }
+            }
+        }
+        improve();
+    }
+}
+
+} // namespace adelaide::detail

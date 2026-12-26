@@ -1,0 +1,623 @@
+#include "patchwork.hpp"
+#include "triangulate.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <map>
+#include <optional>
+#include <random>
+#include <set>
+
+namespace adelaide::detail {
+namespace {
+
+/// The number of segments along a line of the flat mesh that is at a pole. They give the triangles
+/// there different directions.
+constexpr int AT_POLE = 16;
+
+/// The power of two that is closest to x. Nothing is rounded if a number is multiplied by it.
+double powerOf2(double x)
+{
+    return x > 0 && std::isfinite(x) ? std::exp2(std::round(std::log2(x))) : 1;
+}
+
+/// The same surface above a flat mesh that is scaled.
+Shape scaled(const Shape& shape, Vec2 scale)
+{
+    const Vec2 back{1 / scale.x, 1 / scale.y};
+    const auto toUv = [back](Vec2 x) { return Vec2{back.x * x.x, back.y * x.y}; };
+    return [shape, back, toUv](Vec2 x, Vec2 b, Vec2 c) {
+        SurfacePoint s = shape(toUv(x), toUv(b), toUv(c));
+        s.du = back.x * s.du;
+        s.dv = back.y * s.dv;
+        return s;
+    };
+}
+
+/// Divides the lines at poles into several segments.
+void divideAtPoles(Part& part)
+{
+    const auto lengthOf = [&](const Segment& s) {
+        return norm(part.points[s.b] - part.points[s.a]);
+    };
+    std::map<int, double> around; // the length of all lines at each pole
+    for (std::size_t k = 0; k < part.segments.size(); ++k)
+        if (part.isAtPole[k]) around[part.places[part.segments[k].a]] += lengthOf(part.segments[k]);
+    for (std::size_t k = 0, all = part.segments.size(); k < all; ++k) {
+        if (!part.isAtPole[k]) continue;
+        const Segment s = part.segments[k];
+        const int place = part.places[s.a];
+        const Vec2 a = part.points[s.a], b = part.points[s.b];
+        const int n = std::max(1, int(std::ceil(AT_POLE * lengthOf(s) / around[place] - 1e-6)));
+        for (int i = 1; i < n; ++i) {
+            const int point = int(part.points.size());
+            part.points.push_back(a + double(i) / n * (b - a));
+            part.places.push_back(place);
+            Segment& last = i == 1 ? part.segments[k] : part.segments.back();
+            Segment piece = last;
+            last.b = piece.a = point;
+            part.segments.push_back(piece);
+            part.isAtPole.push_back(true);
+        }
+    }
+}
+
+/// The surface beside a pole, seen from both ends of a segment there.
+struct AtPole {
+    int place;
+    std::array<Point3, 2> directions, normals; ///< unit vectors
+};
+
+std::vector<AtPole> looksAtPoles(const Region& region)
+{
+    const Cdt& flat = region.mesh.flat;
+    std::vector<AtPole> looks;
+    for (int t = 0; t < int(flat.T.size()); ++t)
+        for (int i = 0; i < 3; ++i) {
+            if (!region.mesh.isPoleAt(t, i)) continue;
+            const auto& v = flat.T[t].v;
+            const Vec2 a = flat.P[v[next(i)]], b = flat.P[v[prev(i)]], c = flat.P[v[i]];
+            const Spot& pole = region.mesh.spots[v[next(i)]];
+            looks.push_back({pole.place, {}, {}});
+            for (const int k : {0, 1}) {
+                const Vec2 end = k == 0 ? a : b;
+                const Spot s = look(region.shape, end + 1e-3 * (c - end), {a, b, c});
+                const Point3 way = s.p - pole.p;
+                looks.back().normals[k] = s.normal;
+                if (norm(way) > 0) looks.back().directions[k] = 1 / norm(way) * way;
+            }
+        }
+    return looks;
+}
+
+/// Looks for tips. Around a smooth pole there is always space enough.
+std::vector<Tip> findTips(const Patchwork& surface)
+{
+    std::map<int, double> angles;
+    std::map<std::pair<int, int>, int>
+        sides; // how many triangles have a segment between two places
+    for (const Region& region : surface.regions) {
+        for (const AtPole& look : looksAtPoles(region)) {
+            const auto& [a, b] = look.directions;
+            angles[look.place] += std::atan2(norm(cross(a, b)), dot(a, b));
+        }
+        const std::vector<Spot>& spots = region.mesh.spots;
+        for (const Triangle& t : region.mesh.flat.T)
+            for (int i = 0; i < 3; ++i)
+                if (t.s[i] != NONE)
+                    ++sides[std::minmax(spots[t.v[next(i)]].place, spots[t.v[prev(i)]].place)];
+    }
+    std::vector<Tip> tips;
+    for (const auto& [place, angle] : angles) {
+        if (angle > 5) continue;
+        // The surface may end beside the pole. Then no ring has to fit around that.
+        const int pole = place;
+        if (std::none_of(sides.begin(), sides.end(), [&](const auto& side) {
+                const auto [a, b] = side.first;
+                return (a == pole) != (b == pole) && side.second == 1;
+            }))
+            tips.push_back({place, surface.places[place].p, angle});
+    }
+    return tips;
+}
+
+/// A triangle that is turned over, or is in the way of another one, because it is too large for the
+/// bends of the surface there.
+struct Flaw {
+    int region;
+    std::array<Point3, 3> where;
+};
+
+/// Looks for triangles that are wrong in space.
+std::vector<Flaw> findFlaws(const std::vector<SurfaceMesh>& meshes)
+{
+    std::vector<Flaw> flaws;
+    const auto add = [&](int k, int t) { flaws.push_back({k, meshes[k].cornersOf(t)}); };
+    // Edges in the direction in which a triangle uses them, and triangles. Only those that touch
+    // the boundary can have twins.
+    struct Use {
+        std::array<int, 3> points; // For an edge the last one is NONE.
+        int mesh, t;
+        bool isSegment;
+        bool operator<(const Use& other) const { return points < other.points; }
+    };
+    std::vector<Use> uses;
+    int before = 0; // the vertices of the meshes before this one
+    for (int k = 0; k < int(meshes.size()); ++k) {
+        const std::vector<Triangle>& T = meshes[k].flat.T;
+        for (int t = 0; t < int(T.size()); ++t) {
+            if (meshes[k].poleSideOf(t) != NONE) continue;
+            const auto spot = [&](int i) -> const Spot& { return meshes[k].spots[T[t].v[i]]; };
+            if (quality(spot(0), spot(1), spot(2)) < -1e-6) add(k, t);
+            // A place on the boundary has the same number wherever it is used. The others get
+            // numbers that are less than NONE.
+            std::array<int, 3> points;
+            for (int i = 0; i < 3; ++i)
+                points[i] = spot(i).place != NONE ? spot(i).place : NONE - 1 - before - T[t].v[i];
+            if (std::max({points[0], points[1], points[2]}) < NONE) continue;
+            for (int i = 0; i < 3; ++i)
+                if (const int a = points[next(i)], b = points[prev(i)]; std::max(a, b) > NONE)
+                    uses.push_back({{a, b, NONE}, k, t, T[t].s[i] != NONE});
+            std::sort(points.begin(), points.end());
+            uses.push_back({points, k, t, false});
+        }
+        before += int(meshes[k].spots.size());
+    }
+    // Two triangles may only use an edge in the same direction if it is on the boundary for both:
+    // there a surface with one side can touch itself.
+    std::sort(uses.begin(), uses.end());
+    for (std::size_t k = 0, end = 0; k < uses.size(); k = end) {
+        bool areSegments = true;
+        for (end = k; end < uses.size() && uses[end].points == uses[k].points; ++end)
+            areSegments = areSegments && uses[end].isSegment;
+        if (end - k > 1 && !areSegments)
+            for (std::size_t j = k; j < end; ++j) add(uses[j].mesh, uses[j].t);
+    }
+    return flaws;
+}
+
+std::vector<std::array<Point3, 3>> trianglesOf(const SurfaceMesh& mesh)
+{
+    std::vector<std::array<Point3, 3>> triangles;
+    triangles.reserve(mesh.flat.T.size());
+    for (int t = 0; t < int(mesh.flat.T.size()); ++t) triangles.push_back(mesh.cornersOf(t));
+    return triangles;
+}
+
+double areaOf(const std::vector<std::array<Point3, 3>>& triangles)
+{
+    double area = 0;
+    for (const auto& [a, b, c] : triangles) area += 0.5 * norm(cross(b - a, c - a));
+    return area;
+}
+
+/// h as it can be used on a surface.
+class SurfaceSizes {
+public:
+    /// The regions tell what the surface is like. `h` must outlive this.
+    SurfaceSizes(const SizeField& h, std::vector<Region> regions, const Options& options);
+
+    const Sizes& operator()() const { return sizes_; }
+    double area() const { return area_; } ///< of the surface
+    double expectedTriangles() const;     ///< about how many will fill it
+
+    /// Lowers them because of places from which h grows much faster than it seemed.
+    void lower(const std::vector<Sample>& surprises);
+    /// Lowers them where there are flaws.
+    void lower(const std::vector<Flaw>& flaws);
+    /// Lowers them after another look, see Sizes::lookAgain.
+    void lookAgain(const std::vector<std::array<Point3, 3>>& triangles);
+
+private:
+    void look(int region);
+    void update();
+    std::vector<std::array<Point3, 3>> triangles() const;
+
+    const SizeField* h_;
+    std::vector<Region> regions_;
+    double maxTurn_;
+    std::vector<double> finest_; // see SurveyRules
+    std::vector<Survey> surveys_;
+    std::vector<Sample> sources_;
+    Sizes sizes_;
+    double area_ = 0;
+};
+
+} // namespace
+
+// ---- Regions ----
+
+Domain enclose(const std::vector<Vec2>& points, std::vector<Segment> segments, Interior rule)
+{
+    const Vec2 start = points[segments[0].a];
+    Vec2 low = start, high = start;
+    double area = 0; // around which the loops run counter-clockwise
+    for (const Segment& s : segments) {
+        const Vec2 a = points[s.a], b = points[s.b];
+        low = {std::min({low.x, a.x, b.x}), std::min({low.y, a.y, b.y})};
+        high = {std::max({high.x, a.x, b.x}), std::max({high.y, a.y, b.y})};
+        area += s.w * cross(a - start, b - start);
+    }
+    const Vec2 size = high - low;
+    if (!(size.x > 0 && size.y > 0))
+        throw Error(ErrorCode::WrongLoops, "the boundary encloses no area");
+    Vec2 scale{powerOf2(1 / size.x), powerOf2(1 / size.y)};
+    // If they run clockwise, the triangles are to face the other side of the surface.
+    if (rule == Interior::Left && area < 0) scale.x = -scale.x;
+
+    std::vector<Vec2> flat;
+    std::vector<Point3> places;
+    for (const Vec2 x : points) {
+        flat.push_back({scale.x * x.x, scale.y * x.y});
+        places.push_back({flat.back().x, flat.back().y, 0});
+    }
+    double largest = 0;
+    for (const Segment& s : segments)
+        for (const int k : {s.a, s.b})
+            largest = std::max({largest, std::abs(flat[k].x), std::abs(flat[k].y)});
+    const double tolerance = 1e-12 * largest;
+
+    // From here on, points in the same place have the same position.
+    std::vector<int> first = weld(places, tolerance);
+    for (std::size_t k = 0; k < flat.size(); ++k) flat[k] = flat[first[k]];
+    Mesh1D welded; // for messages
+    for (const Vec2 x : points) welded.points.push_back({x.x, x.y, 0});
+    for (Segment& s : segments) {
+        s.a = first[s.a];
+        s.b = first[s.b];
+    }
+    welded.segments = segments;
+    requireClosedLoops(welded, rule);
+    Cdt mesh(std::move(flat), std::move(segments), tolerance);
+    mesh.carve(rule);
+    return {scale, std::move(first), std::move(mesh)};
+}
+
+std::vector<Probe> probesIn(const Cdt& mesh)
+{
+    std::vector<double> areas{0}; // of all triangles up to there
+    for (const Triangle& t : mesh.T) {
+        const Vec2 a = mesh.P[t.v[0]];
+        areas.push_back(areas.back() + cross(mesh.P[t.v[1]] - a, mesh.P[t.v[2]] - a));
+    }
+    std::minstd_rand random; // the same numbers each time
+    const auto part = [&] { return double(random()) / (double(random.max()) + 1); };
+    constexpr int LOOKS = 200;
+    std::vector<Probe> probes;
+    for (int k = 0; k < LOOKS; ++k) {
+        const double at = areas.back() * (k + part()) / LOOKS;
+        const auto t = std::upper_bound(areas.begin() + 1, areas.end() - 1, at) - areas.begin() - 1;
+        const auto& v = mesh.T[t].v;
+        const std::array<Vec2, 3> corners{mesh.P[v[0]], mesh.P[v[1]], mesh.P[v[2]]};
+        double b = part(), c = part();
+        if (b + c > 1) b = 1 - b, c = 1 - c;
+        probes.push_back(
+            {corners[0] + b * (corners[1] - corners[0]) + c * (corners[2] - corners[0]), corners});
+    }
+    return probes;
+}
+
+Region regionOf(Part part, const std::vector<Place>& places, Interior rule)
+{
+    divideAtPoles(part);
+    Domain domain = enclose(part.points, part.segments, rule);
+    Region region{{std::move(domain.mesh), {}, {}}, {}, part.width, part.height};
+    Cdt& mesh = region.mesh.flat;
+    for (Triangle& t : mesh.T)
+        if (t.mat == 0) t.mat = part.matID;
+
+    // From here on, lengths in the flat mesh are about the same as in space.
+    const Shape shape = scaled(part.shape, domain.scale);
+    const std::vector<Probe> probes = probesIn(mesh);
+    Vec2 speed; // the mean length of the two derivatives
+    for (const Probe& probe : probes) {
+        const Spot s = look(shape, probe.x, probe.corners);
+        speed = speed + 1.0 / double(probes.size()) * Vec2{norm(s.du), norm(s.dv)};
+    }
+    const Vec2 more{powerOf2(speed.x), powerOf2(speed.y)};
+    for (Vec2& x : mesh.P) x = {more.x * x.x, more.y * x.y};
+    region.shape = scaled(part.shape, {more.x * domain.scale.x, more.y * domain.scale.y});
+
+    // At each vertex look from the triangle with the widest angle.
+    std::vector<double> widest(mesh.P.size(), -1);
+    std::vector<std::array<Vec2, 2>> ways(mesh.P.size());
+    for (const Triangle& t : mesh.T)
+        for (int i = 0; i < 3; ++i) {
+            const int v = t.v[i];
+            const Vec2 b = mesh.P[t.v[next(i)]] - mesh.P[v], c = mesh.P[t.v[prev(i)]] - mesh.P[v];
+            const double sine = cross(b, c) / (norm(b) * norm(c));
+            if (sine <= widest[v]) continue;
+            widest[v] = sine;
+            ways[v] = {b, c};
+        }
+    std::vector<Spot>& spots = region.mesh.spots;
+    spots.resize(mesh.P.size());
+    for (std::size_t v = 0; v < mesh.P.size(); ++v) {
+        if (mesh.v2t[v] == NONE) continue;
+        spots[v] = Spot(region.shape(mesh.P[v], ways[v][0], ways[v][1]));
+        spots[v].place = part.places[v];
+        spots[v].p = places[spots[v].place].p;
+    }
+
+    // Segments keep their numbers. If one is split, the other pieces come last.
+    region.mesh.isAtPole = part.isAtPole;
+    for (std::size_t k = 0; k < mesh.S.size(); ++k) {
+        Spot &a = spots[mesh.S[k].a], &b = spots[mesh.S[k].b];
+        if (k >= part.segments.size())
+            region.mesh.isAtPole.push_back(a.isPole && b.isPole && isSamePlace(a, b));
+        if (region.mesh.isAtPole[k])
+            for (Spot* s : {&a, &b}) {
+                s->isPole = true;
+                s->normal = {};
+            }
+    }
+    std::map<int, Point3> normals; // one at each pole
+    std::set<int> tips;
+    for (const AtPole& look : looksAtPoles(region))
+        for (const Point3 normal : look.normals)
+            if (norm(normals.emplace(look.place, normal).first->second - normal) > 0.1)
+                tips.insert(look.place);
+    for (Spot& s : spots) s.isTip = s.isPole && tips.count(s.place) > 0;
+    return region;
+}
+
+// ---- Sizes ----
+
+namespace {
+
+SurfaceSizes::SurfaceSizes(const SizeField& h, std::vector<Region> regions, const Options& options)
+    : h_(&h), regions_(std::move(regions)), maxTurn_(options.maxTurn * std::acos(-1.0) / 180),
+      finest_(regions_.size(), 1.0 / 16), surveys_(regions_.size()), sizes_(h)
+{
+    for (std::size_t r = 0; r < regions_.size(); ++r) look(int(r));
+    update();
+}
+
+void SurfaceSizes::look(int r)
+{
+    const Region& region = regions_[r];
+    surveys_[r] = survey(region.mesh, region.shape, Sizes(*h_),
+                         {maxTurn_, finest_[r], region.width, region.height});
+}
+
+void SurfaceSizes::update()
+{
+    std::vector<Bend> bends;
+    for (const Survey& s : surveys_) bends.insert(bends.end(), s.bends.begin(), s.bends.end());
+    const std::vector<std::array<Point3, 3>> domain = triangles();
+    area_ = areaOf(domain);
+    sizes_ = Sizes(*h_, domain, std::move(bends));
+    if (!sources_.empty()) sizes_.lookAgain(domain, sources_);
+}
+
+std::vector<std::array<Point3, 3>> SurfaceSizes::triangles() const
+{
+    std::vector<std::array<Point3, 3>> all;
+    for (const Survey& s : surveys_) all.insert(all.end(), s.triangles.begin(), s.triangles.end());
+    return all;
+}
+
+double SurfaceSizes::expectedTriangles() const
+{
+    const double expected = sizes_.expectedTriangles();
+    return sizes_.isUniform() ? std::max(expected, countTriangles(area_, sizes_({}))) : expected;
+}
+
+void SurfaceSizes::lookAgain(const std::vector<std::array<Point3, 3>>& triangles)
+{
+    sizes_.lookAgain(triangles);
+}
+
+void SurfaceSizes::lower(const std::vector<Sample>& surprises)
+{
+    sources_.insert(sources_.end(), surprises.begin(), surprises.end());
+    sizes_.lookAgain(triangles(), surprises);
+}
+
+void SurfaceSizes::lower(const std::vector<Flaw>& flaws)
+{
+    std::set<int> again; // regions with sharper bends than those that count
+    for (const Flaw& flaw : flaws) {
+        if (!surveys_[flaw.region].isComplete && finest_[flaw.region] > 1e-3) {
+            again.insert(flaw.region);
+            continue;
+        }
+        double longest = 0;
+        for (int i = 0; i < 3; ++i)
+            longest = std::max(longest, norm(flaw.where[next(i)] - flaw.where[i]));
+        for (const Point3 p : flaw.where) {
+            const double h = sizes_(p);
+            sources_.push_back({p, 0.5 * (longest > 0 ? std::min(h, longest) : h)});
+        }
+    }
+    for (const int r : again) {
+        finest_[r] /= 16;
+        look(r);
+    }
+    update();
+}
+
+// ---- Meshes ----
+
+/// How often to lower the sizes because of flaws.
+constexpr int MOST_TRIES = 8;
+
+/// Fills the regions with triangles of these sizes. Returns nothing if it lowers the sizes because
+/// h is much smaller somewhere than it seemed.
+std::optional<std::vector<SurfaceMesh>> fill(const std::vector<Region>& regions,
+                                             const std::vector<Tip>& tips, SurfaceSizes& sizes,
+                                             int sweeps)
+{
+    const auto sizeAt = [&](Point3 p) { return sizes()(p); };
+    const double expected = sizes.expectedTriangles();
+    std::vector<SurfaceMesh> meshes;
+    for (const Region& region : regions) {
+        meshes.push_back(region.mesh);
+        SurfaceMesh& mesh = meshes.back();
+        const int old = int(mesh.spots.size());
+        std::vector<Tip> own;
+        for (int v = 0; v < old; ++v) {
+            Spot& s = mesh.spots[v];
+            if (mesh.flat.v2t[v] == NONE) continue;
+            s.h = sizeAt(s.p);
+            for (const Tip& tip : tips)
+                if (s.isPole && s.place == tip.place &&
+                    (own.empty() || own.back().place != tip.place))
+                    own.push_back(tip);
+        }
+
+        Sheet sheet(mesh, region.shape, sizeAt, std::move(own));
+        // In a small place h can be much smaller than anywhere that has been looked at. If the
+        // front gets there, it could go on almost for ever. But what it has done until then shows
+        // the place.
+        if (!sheet.run(2 * (expected + double(mesh.flat.T.size())) + 1e4)) {
+            const std::vector<std::array<Point3, 3>> triangles = trianglesOf(mesh);
+            if (areaOf(triangles) > 4 * sizes.area())
+                throw Error(ErrorCode::SamplingFailed, "the surface is not smooth");
+            sizes.lookAgain(triangles);
+            return {};
+        }
+        sheet.smooth(old, sweeps);
+    }
+    return meshes;
+}
+
+/// The segment on edge i of triangle t. There can be collapsed triangles beyond that edge. Two
+/// edges of each are in the same place in space, and the segment can be on the last one.
+int segmentOn(const SurfaceMesh& mesh, int t, int i)
+{
+    const std::vector<Triangle>& T = mesh.flat.T;
+    while (T[t].s[i] == NONE && T[t].n[i] != NONE) {
+        const Side other = mesh.flat.across({t, i});
+        const int pole = mesh.poleSideOf(other.t);
+        if (pole == NONE) return NONE;
+        t = other.t;
+        i = 3 - pole - other.i;
+    }
+    return T[t].s[i];
+}
+
+/// Joins the meshes where they have the same places.
+TriMesh join(const std::vector<SurfaceMesh>& meshes, const std::vector<Place>& places,
+             const Sizes& sizes)
+{
+    // The places come first, in their order, then the new points.
+    std::vector<bool> isUsed(places.size(), false);
+    for (const SurfaceMesh& mesh : meshes)
+        for (std::size_t v = 0; v < mesh.spots.size(); ++v)
+            if (mesh.flat.v2t[v] != NONE && mesh.spots[v].place != NONE)
+                isUsed[mesh.spots[v].place] = true;
+    TriMesh out;
+    const auto add = [&](Point3 p, int source) {
+        out.points.push_back(p);
+        out.source.push_back(source);
+        out.h.push_back(sizes(p));
+        return int(out.points.size()) - 1;
+    };
+    std::vector<int> index(places.size(), NONE);
+    for (std::size_t k = 0; k < places.size(); ++k)
+        if (isUsed[k]) index[k] = add(places[k].p, places[k].source);
+
+    // A segment and the sides on which there are triangles.
+    struct Border {
+        Segment s;
+        bool left = false, right = false;
+    };
+    std::map<std::pair<int, int>, std::vector<Border>> borders;
+    for (const SurfaceMesh& mesh : meshes) {
+        std::vector<int> vertex(mesh.spots.size(), NONE);
+        for (std::size_t v = 0; v < vertex.size(); ++v) {
+            if (mesh.flat.v2t[v] == NONE) continue;
+            const Spot& s = mesh.spots[v];
+            vertex[v] = s.place != NONE ? index[s.place] : add(s.p, -1);
+        }
+        std::vector<Border> sides;
+        for (const Segment& s : mesh.flat.S)
+            sides.push_back({{vertex[s.a], vertex[s.b], s.edge, s.w}});
+        for (int t = 0; t < int(mesh.flat.T.size()); ++t) {
+            if (mesh.poleSideOf(t) != NONE) continue;
+            const Triangle& tri = mesh.flat.T[t];
+            const std::array<int, 3> v{vertex[tri.v[0]], vertex[tri.v[1]], vertex[tri.v[2]]};
+            out.triangles.push_back(v);
+            out.matID.push_back(tri.mat);
+            for (int i = 0; i < 3; ++i) {
+                const int s = segmentOn(mesh, t, i);
+                if (s == NONE) continue;
+                Border& side = sides[s];
+                const bool isLeft = side.s.a == v[next(i)];
+                (isLeft ? side.left : side.right) = true;
+                (isLeft ? side.s.matLeft : side.s.matRight) = tri.mat;
+            }
+        }
+        for (Border side : sides) {
+            if (!side.left && !side.right) continue;
+            // If another one is in the same place, the two are one, unless both have triangles on
+            // the same side.
+            std::vector<Border>& others = borders[std::minmax(side.s.a, side.s.b)];
+            const auto isTwin = [&](Border& other) {
+                if (other.s.a != side.s.a) { // look at it in the same direction
+                    std::swap(side.s.a, side.s.b);
+                    std::swap(side.s.matLeft, side.s.matRight);
+                    std::swap(side.left, side.right);
+                    side.s.w = -side.s.w;
+                }
+                return !(side.left && other.left) && !(side.right && other.right);
+            };
+            const auto twin = std::find_if(others.begin(), others.end(), isTwin);
+            if (twin == others.end()) {
+                others.push_back(side);
+                continue;
+            }
+            twin->s.w += side.s.w;
+            (side.left ? twin->s.matLeft : twin->s.matRight) =
+                side.left ? side.s.matLeft : side.s.matRight;
+            (side.left ? twin->left : twin->right) = true;
+        }
+    }
+    for (const auto& [ends, sides] : borders)
+        for (const Border& side : sides) out.segments.push_back(side.s);
+    return out;
+}
+
+[[noreturn]] void failTooCoarse(const Flaw& flaw)
+{
+    const Point3 p = 1.0 / 3 * (flaw.where[0] + flaw.where[1] + flaw.where[2]);
+    char text[160];
+    std::snprintf(text, sizeof text,
+                  "the surface bends too sharply near (%.6g, %.6g, %.6g), or its segments are too "
+                  "long there",
+                  p.x, p.y, p.z);
+    throw Error(ErrorCode::TooCoarse, text);
+}
+
+} // namespace
+
+TriMesh triangulate(Patchwork outline, const Cutter& cut, const SizeField& h,
+                    const Options& options)
+{
+    SurfaceSizes sizes(h, std::move(outline.regions), options);
+    std::optional<std::vector<Tip>> tips;
+    int tries = 0;
+    for (int round = 0;; ++round) {
+        requireFew(sizes.expectedTriangles());
+        std::vector<Sample> surprises;
+        Patchwork surface = cut(sizes(), {}, surprises);
+        if (!surprises.empty() && round < MOST_ROUNDS) {
+            sizes.lower(surprises);
+            continue;
+        }
+        if (!tips) tips = findTips(surface);
+        if (!tips->empty()) surface = cut(sizes(), *tips, surprises);
+        if (const auto meshes = fill(surface.regions, *tips, sizes, options.smoothingSweeps)) {
+            const std::vector<Flaw> flaws = findFlaws(*meshes);
+            if (flaws.empty()) return join(*meshes, surface.places, sizes());
+            if (++tries == MOST_TRIES) failTooCoarse(flaws[0]);
+            sizes.lower(flaws);
+        } else if (round > 3 * MOST_ROUNDS) {
+            throw Error(ErrorCode::SamplingFailed, "the surface is not smooth");
+        }
+    }
+}
+
+} // namespace adelaide::detail

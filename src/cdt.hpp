@@ -5,6 +5,7 @@
 #include "predicates.hpp"
 
 #include <array>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -60,11 +61,27 @@ public:
     /// Returns NONE and changes nothing if a segment hides the point from `seed`.
     int insert(Vec2 x, int seed);
 
+    /// The same for a mesh that need not be Delaunay. The point is in triangle t. That makes way
+    /// for it, and so do others around it if isInTheWay(u) says so, as far as the mesh stays valid.
+    /// Returns NONE and changes nothing if the point is on a segment, or if isTooClose(a, b, s) is
+    /// true for an edge around it. That runs from a to b, and s is its segment or NONE.
+    int insert(Vec2 x, int t, const std::function<bool(int)>& isInTheWay,
+               const std::function<bool(int, int, int)>& isTooClose);
+
     /// The triangles around the last inserted vertex.
     const std::vector<int>& created() const { return cavity_; }
 
     /// Flips edges until the triangulation is Delaunay again after vertices have moved.
     void restoreDelaunay();
+
+    /// Whether to flip edge i of triangle t. It must not be so if one of the two new triangles
+    /// would be flat or turned over, and there must be an end to it.
+    using Test = std::function<bool(int t, int i)>;
+    /// Flips edges as long as there is one to flip.
+    void flipAll(const Test& shouldFlip);
+    /// The same for the edges of the triangles around the last inserted vertex, and then around
+    /// what this changes. After that, created() has all triangles that are new.
+    void flipCreated(const Test& shouldFlip);
 
     /// The edge between a and b, in either direction. Looks at the triangles around a.
     Side findEdge(int a, int b) const;
@@ -120,7 +137,12 @@ private:
     void spreadMaterials(const std::vector<int>& wind);
     void remove(int t);
     void flip(int t, int i);
-    void lawson(std::vector<Edge>& stack);
+    template <class ShouldFlip>
+    void flipEdges(std::vector<Edge>& stack, const ShouldFlip& shouldFlip,
+                   std::vector<int>* changed = nullptr);
+    template <class ShouldFlip>
+    void flipAllEdges(const ShouldFlip& shouldFlip);
+    bool isDelaunay(int t, int i) const;
     Edge edge(int t, int i) const { return {t, i, T[t].v[next(i)], T[t].v[prev(i)]}; }
     double inCircumcircle(int t, Vec2 x) const;
     std::string name(int s) const;

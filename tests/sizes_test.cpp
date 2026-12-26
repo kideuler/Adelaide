@@ -23,7 +23,7 @@ Mesh1D outline(const std::vector<Point3>& points)
     return mesh;
 }
 
-const Mesh1D SQUARE = outline(rectangle(0, 0, 1, 1));
+const Mesh1D SQUARE = outline(box(0, 0, 1, 1));
 
 /// The size grows with this slope from a point, a line and a circle, or it goes up and down.
 const std::vector<std::pair<std::string, Function>> FUNCTIONS{
@@ -151,7 +151,7 @@ TEST(Sizes, LengthsScaleWithTheInput)
         const auto h = [&](Point3 p) {
             return scale * FUNCTIONS[2].second({p.x / scale - 1, p.y / scale - 2});
         };
-        const TriMesh mesh = meshOf(outline(rectangle(scale, 2 * scale, 2 * scale, 3 * scale)), h);
+        const TriMesh mesh = meshOf(outline(box(scale, 2 * scale, 2 * scale, 3 * scale)), h);
         checkMesh(mesh, scale * scale, 1);
         checkSizes(mesh, 0.3);
         EXPECT_NEAR(double(mesh.triangles.size()), double(expected), 0.03 * double(expected));
@@ -321,7 +321,7 @@ TEST(Growth, SpotsAreFoundAnywhere)
         const auto h = [&](Point3 p) {
             return std::hypot(p.x - middle.x, p.y - middle.y) < r ? 0.1 * r : around;
         };
-        const TriMesh mesh = meshOf(outline(rectangle(0, 0, width, height)), h);
+        const TriMesh mesh = meshOf(outline(box(0, 0, width, height)), h);
         checkMesh(mesh, width * height, 1);
         checkGrowth(mesh, 0.3);
         EXPECT_EQ(*std::min_element(mesh.h.begin(), mesh.h.end()), 0.1 * r);
@@ -560,7 +560,7 @@ TEST(Adaptive, LargerDomainThanBefore)
     const TriMesh coarse = meshOf(SQUARE, 0.3);
     std::vector<double> h = coarse.h;
     h[0] = 0.05;
-    const TriMesh mesh = meshOf(outline(rectangle(-1, -1, 2, 2)), interpolate(coarse, h));
+    const TriMesh mesh = meshOf(outline(box(-1, -1, 2, 2)), interpolate(coarse, h));
     checkMesh(mesh, 9, 1);
     checkSizes(mesh, 0.3);
     for (std::size_t v = 0; v < mesh.points.size(); ++v) {

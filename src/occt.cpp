@@ -2,6 +2,7 @@
 // Open CASCADE.
 #include "adelaide/occt.hpp"
 #include "environment.hpp"
+#include "ruler.hpp"
 #include "striptree.hpp"
 #include "triangulate.hpp"
 
@@ -114,64 +115,48 @@ class EdgeCurve {
 public:
     /// `id` is for messages.
     EdgeCurve(const TopoDS_Edge& edge, int id, const Sizes& sizes)
-        : curve_(edge), u_{curve_.FirstParameter()}, s_{0}
+        : curve_(edge), ruler_(curve_.FirstParameter())
     {
         NCollection_Array1<double> knots(1, curve_.NbIntervals(GeomAbs_CN) + 1);
         curve_.Intervals(knots, GeomAbs_CN);
-        gp_Pnt last = curve_.Value(u_[0]);
         std::vector<std::size_t> joints; // entries of the table where a smooth part starts
         for (int i = 2; i <= knots.Upper(); ++i) {
             const double u = i < knots.Upper() ? knots(i) : curve_.LastParameter();
-            if (u <= u_.back()) continue;
-            joints.push_back(u_.size() - 1);
-            const gp_Pnt p = curve_.Value(u);
-            add(last, u, p, sizes, 0);
-            last = p;
+            if (u <= ruler_.parameter(ruler_.size() - 1)) continue;
+            joints.push_back(ruler_.size() - 1);
+            ruler_.extend(placeAt(), u, sizes);
         }
         if (!(length() <= detail::HUGE_LENGTH))
             fail(ErrorCode::SamplingFailed, id, "is infinitely long or not defined everywhere");
         if (sizes.isUniform() && length() > detail::MAX_PIECES * sizes({})) failTooManyPieces(id);
         for (const std::size_t k : joints)
-            if (k > 0 && isCorner(k, sizes)) corners_.push_back(s_[k]);
+            if (k > 0 && isCorner(k, sizes)) corners_.push_back(ruler_.lengthAt(k));
         // It may have been far away before it was moved to its place.
         const double moved = 2 * curve_.Trsf().TranslationPart().Modulus();
         error_ = std::min(2e-15 * (largestNumber(curve_) + moved), Precision::Confusion());
     }
 
     bool isStraight() const { return curve_.GetType() == GeomAbs_Line; }
-    double length() const { return s_.back(); }
+    double length() const { return ruler_.length(); }
     /// Rounding errors can change the distance between two points by so much.
     double error() const { return error_; }
     /// How far along the curve its corners are. A polyline has some, for example.
     const std::vector<double>& corners() const { return corners_; }
-    double lengthUpTo(double parameter) const { return interpolate(u_, s_, parameter); }
-    Point3 at(double length) const { return toPoint3(curve_.Value(parameterAt(length))); }
+    double lengthUpTo(double parameter) const { return ruler_.lengthUpTo(parameter); }
+    double parameterAt(double length) const { return ruler_.parameterAt(length); }
+    Point3 at(double length) const { return placeAt()(parameterAt(length)); }
 
-    /// How long the curve is from one place to another, and rather more than less. It would not do
-    /// to subtract them: between two entries of the table they are not so exact, because the speed
-    /// of the curve is not quite constant.
+    /// How long the curve is from one place to another, and rather more than less.
     double lengthBetween(double from, double to) const
     {
         if (isStraight() || curve_.GetType() == GeomAbs_Circle) return to - from;
-        const double u = parameterAt(from), v = parameterAt(to);
-        const auto part = [&](double a, double b) {
-            return lengthOf(curve_.Value(a), curve_.Value(0.5 * (a + b)), curve_.Value(b), 1);
-        };
-        const std::size_t first = std::upper_bound(u_.begin(), u_.end(), u) - u_.begin(),
-                          end = std::lower_bound(u_.begin(), u_.end(), v) - u_.begin();
-        if (first >= end) return part(u, v); // there is no entry between them
-        return part(u, u_[first]) + (s_[end - 1] - s_[first]) + part(u_[end - 1], v);
+        return ruler_.lengthBetween(placeAt(), from, to);
     }
 
 private:
-    double parameterAt(double length) const { return interpolate(s_, u_, length); }
-
-    /// The length of a short curve through three points: that of the chords, and a bit more. With
-    /// twice as many chords the error is about a quarter, so the sum would end at a third more.
-    static double lengthOf(const gp_Pnt& a, const gp_Pnt& b, const gp_Pnt& c, double more = 1.0 / 3)
+    std::function<Point3(double)> placeAt() const
     {
-        const double two = a.Distance(b) + b.Distance(c);
-        return two + more * (two - a.Distance(c));
+        return [this](double parameter) { return toPoint3(curve_.Value(parameter)); };
     }
 
     /// Whether entry k of the table is a corner. The curve must turn there by more than 20 degrees
@@ -179,51 +164,20 @@ private:
     /// curve that only trembles has no corners, and there is none right beside the end of an edge.
     bool isCorner(std::size_t k, const Sizes& sizes) const
     {
-        const double u = u_[k];
+        const double u = ruler_.parameter(k), before = ruler_.parameter(k - 1),
+                     after = ruler_.parameter(k + 1), along = ruler_.lengthAt(k);
         const gp_Pnt p = curve_.Value(u);
-        const gp_Vec in(curve_.Value(u - 1e-3 * (u - u_[k - 1])), p),
-            out(p, curve_.Value(u + 1e-3 * (u_[k + 1] - u)));
+        const gp_Vec in(curve_.Value(u - 1e-3 * (u - before)), p),
+            out(p, curve_.Value(u + 1e-3 * (after - u)));
         if (std::atan2(in.CrossMagnitude(out), in.Dot(out)) < 0.35) return false;
         const double h = sizes(toPoint3(p));
-        const gp_Pnt a = curve_.Value(parameterAt(s_[k] - 0.1 * h)),
-                     b = curve_.Value(parameterAt(s_[k] + 0.1 * h));
+        const gp_Pnt a = curve_.Value(parameterAt(along - 0.1 * h)),
+                     b = curve_.Value(parameterAt(along + 0.1 * h));
         return a.Distance(p) + p.Distance(b) - a.Distance(b) > 0.003 * h;
     }
 
-    /// Extends the table to parameter u in steps so small that the curve is almost straight, and
-    /// that its speed hardly changes: between two entries a place is wrong by |a - b| / 8.
-    void add(const gp_Pnt& first, double u, const gp_Pnt& last, const Sizes& sizes, int depth)
-    {
-        const double uMiddle = 0.5 * (u_.back() + u);
-        const gp_Pnt middle = curve_.Value(uMiddle);
-        const double a = first.Distance(middle), b = middle.Distance(last);
-        const bool isFinite = a + b <= detail::HUGE_LENGTH;
-        const double h = isFinite ? sizes(toPoint3(middle)) : 1;
-        const bool isUneven = std::abs(a - b) > std::min(0.004 * h, 0.1 * (a + b));
-        const bool coarse = a + b > 1e-4 * h && a + b < detail::MAX_PIECES * h &&
-                            (isUneven || a + b > 1.0001 * first.Distance(last));
-        if (isFinite && (depth < 3 || (coarse && depth < 20 && u_.size() < 10000000))) {
-            add(first, uMiddle, middle, sizes, depth + 1);
-            add(middle, u, last, sizes, depth + 1);
-        } else {
-            const double longer = a + b > 0 ? lengthOf(first, middle, last) / (a + b) : 1;
-            u_.push_back(uMiddle);
-            s_.push_back(s_.back() + longer * a);
-            u_.push_back(u);
-            s_.push_back(s_.back() + longer * b);
-        }
-    }
-
-    static double interpolate(const std::vector<double>& x, const std::vector<double>& y, double at)
-    {
-        const std::size_t k = std::lower_bound(x.begin(), x.end(), at) - x.begin();
-        if (k == 0) return y.front();
-        if (k == x.size()) return y.back();
-        return y[k - 1] + (y[k] - y[k - 1]) * (at - x[k - 1]) / (x[k] - x[k - 1]);
-    }
-
     BRepAdaptor_Curve curve_;
-    std::vector<double> u_, s_; // parameters, and the length of the curve up to there
+    detail::Ruler ruler_;
     std::vector<double> corners_;
     double error_;
 };

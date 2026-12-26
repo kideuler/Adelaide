@@ -72,6 +72,13 @@ std::array<double, 3> closestPlace(Point3 p, Point3 a, Point3 b, Point3 c)
     return {u / (u + v + w), v / (u + v + w), w / (u + v + w)};
 }
 
+Box boxAround(const std::array<Point3, 3>& t)
+{
+    const auto& [a, b, c] = t;
+    return {{std::min({a.x, b.x, c.x}), std::min({a.y, b.y, c.y}), std::min({a.z, b.z, c.z})},
+            {std::max({a.x, b.x, c.x}), std::max({a.y, b.y, c.y}), std::max({a.z, b.z, c.z})}};
+}
+
 } // namespace
 
 MeshFunction::MeshFunction(const TriMesh& mesh, const std::vector<double>& values)
@@ -80,10 +87,8 @@ MeshFunction::MeshFunction(const TriMesh& mesh, const std::vector<double>& value
     for (const auto& [a, b, c] : mesh.triangles)
         triangles_.push_back({Sample{mesh.points[a], values[a]}, Sample{mesh.points[b], values[b]},
                               Sample{mesh.points[c], values[c]}});
-    tree_ = BoxTree(triangles_, [](const std::array<Sample, 3>& t) -> Box {
-        const Point3 a = t[0].p, b = t[1].p, c = t[2].p;
-        return {{std::min({a.x, b.x, c.x}), std::min({a.y, b.y, c.y}), std::min({a.z, b.z, c.z})},
-                {std::max({a.x, b.x, c.x}), std::max({a.y, b.y, c.y}), std::max({a.z, b.z, c.z})}};
+    tree_ = BoxTree(triangles_, [](const std::array<Sample, 3>& t) {
+        return boxAround({t[0].p, t[1].p, t[2].p});
     });
 }
 
@@ -126,6 +131,11 @@ public:
     /// The domain is given as triangles that fill it, with h at their corners. If `isLinear`, that
     /// tells what h is between them.
     Look(const Sizes& sizes, const Corners& domain, bool isLinear);
+
+    /// Looks at all of it.
+    void run();
+    /// Only guesses how many triangles there will be.
+    double guess() const;
 
     std::vector<Sample> found;
     double triangles = 0; ///< about how many the mesh will have
@@ -172,8 +182,12 @@ Sizes::Look::Look(const Sizes& sizes, const Corners& domain, bool isLinear)
 {
     for (const auto& t : domain)
         for (const Sample& s : t) farthest_ = std::max(farthest_, 0.1 * norm(s.p - domain[0][0].p));
-    while (next_ < domain.size()) {
-        const auto [first, second] = halvesOf(domain[next_++]);
+}
+
+void Sizes::Look::run()
+{
+    while (next_ < domain_.size()) {
+        const auto [first, second] = halvesOf(domain_[next_++]);
         ahead_ = {second, first};
         while (!ahead_.empty()) {
             Quad q = ahead_.back(), other;
@@ -249,6 +263,14 @@ void Sizes::Look::visit(const Quad& q)
                     "h is too small: the mesh would have far too many triangles");
 }
 
+double Sizes::Look::guess() const
+{
+    std::minstd_rand random; // the same numbers each time
+    double sum = 0;
+    for (int k = 0; k < 3; ++k) sum += guessRest(random);
+    return sum / 3;
+}
+
 /// About how many triangles there will be in what is still to be visited. It is divided in the same
 /// way, but only a few hundred parts are kept each time, chosen at random. One that is kept with
 /// the chance p stands for 1/p parts. See docs/algorithm.md, section 3.3.
@@ -304,9 +326,20 @@ double Sizes::Look::guessRest(std::minstd_rand& random) const
     return sum;
 }
 
-Sizes::Sizes(const SizeField& h, const std::vector<std::array<Point3, 3>>& domain) : Sizes(h)
+Sizes::Sizes(const SizeField& h, const std::vector<std::array<Point3, 3>>& domain,
+             std::vector<Bend> bends)
+    : Sizes(h)
 {
-    if (isUniform()) return;
+    bends_ = std::move(bends);
+    bendTree_ = BoxTree(bends_, [&](const Bend& bend) {
+        Box box = boxAround(bend.where);
+        box.offset = bend.most / bendSlope();
+        return box;
+    });
+    if (!h.function_) {
+        if (!bends_.empty()) expected_ = Look(*this, cornersOf(domain), true).guess();
+        return;
+    }
     // For smaller sizes the coordinates would not be exact enough. One that is the same everywhere,
     // as in the plane z = 5, does not matter.
     const auto raiseSmallest = [&](const auto& triangles, const auto& placeOf) {
@@ -334,7 +367,10 @@ void Sizes::lookAgain(const std::vector<std::array<Point3, 3>>& domain, std::vec
 {
     if (!sources.empty()) addSources(std::move(sources));
     if (domain.empty()) return;
-    look(cornersOf(domain), false);
+    if (h_->function_)
+        look(cornersOf(domain), false);
+    else if (!isUniform())
+        expected_ = Look(*this, cornersOf(domain), true).guess();
     expected_ = std::max(expected_, double(domain.size()));
 }
 
@@ -353,6 +389,7 @@ void Sizes::look(const Corners& triangles, bool isLinear)
     // there and can find more, for example the rest of a thin line. Mostly the third finds nothing.
     for (int pass = 0; pass < 10; ++pass) {
         Look look(*this, triangles, isLinear);
+        look.run();
         expected_ = look.triangles;
         if (look.found.empty()) return;
         addSources(std::move(look.found));
@@ -387,14 +424,15 @@ double Sizes::operator()(Point3 p) const { return isUniform() ? h_->number_ : lo
 /// What h is at p.
 Sample Sizes::ask(Point3 p) const
 {
+    if (!h_->function_) return {p, h_->number_};
     if (!h_->mesh_) return {p, h_->function_(p)};
     // Outside another mesh its sizes go on as they are at the edge of it, lowered ones too.
     const Sample s = h_->mesh_->nearest(p);
     return norm(s.p - p) > 0 ? Sample{p, lower(s)} : s;
 }
 
-/// Checks a size that is wanted, and lowers it: from each source on it may only grow with this
-/// slope.
+/// Checks a size that is wanted, and lowers it: from each source and each bend on it may only grow
+/// with this slope.
 double Sizes::lower(const Sample& wanted) const
 {
     const Point3 p = wanted.p;
@@ -413,8 +451,22 @@ double Sizes::lower(const Sample& wanted) const
             reach = size / slope_;
         }
     });
+    reach = size / bendSlope();
+    bendTree_.search(p, reach, [&](int k) {
+        const auto& [a, b, c] = bends_[k].where;
+        const auto [u, v, w] = closestPlace(p, a, b, c);
+        const double limit = bends_[k].most + bendSlope() * norm(u * a + v * b + w * c - p);
+        if (limit < size) {
+            size = limit;
+            reach = size / bendSlope();
+        }
+    });
     return size;
 }
+
+/// A bend lowers the sizes around it even if the slope is infinite, because the places on the
+/// surface are not exactly in the triangles.
+double Sizes::bendSlope() const { return std::min(slope_, 1.0); }
 
 // ---- Lines ----
 

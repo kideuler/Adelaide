@@ -445,7 +445,7 @@ TEST(Random, FineDetailsAreNotSlow)
 {
     // Up to thousands of points in places that are far smaller than the triangles.
     runCases(60, [](Random& random) {
-        Mesh1D boundary = loops({rectangle(-1, -1, 1, 1)}, random.oneIn(2) ? 1 : 1e-3);
+        Mesh1D boundary = loops({box(-1, -1, 1, 1)}, random.oneIn(2) ? 1 : 1e-3);
         for (int place = random.below(9); place < 9; place += 1 + random.below(5)) {
             const double x = 0.6 * (place % 3 - 1), y = 0.6 * (place / 3 - 1),
                          size = random.size(1e-5, 0.25);
