@@ -209,24 +209,27 @@ int segmentOn(const SurfaceMesh& mesh, int t, int i)
 /// bends of the surface there.
 struct Flaw {
     int region, t;
+    /// Its corners. If only one of its edges is in the way, two of them are the same.
     std::array<Point3, 3> where;
-    std::array<Vec2, 3> flat; ///< in the flat mesh
+    std::array<Vec2, 3> flat; ///< the corners in the flat mesh
 };
 
 /// Looks for triangles that are wrong in space.
 std::vector<Flaw> findFlaws(const std::vector<SurfaceMesh>& meshes)
 {
     std::vector<Flaw> flaws;
-    const auto add = [&](int k, int t) {
+    const auto add = [&](int k, int t, int side = NONE) {
         const Cdt& flat = meshes[k].flat;
         const auto& v = flat.T[t].v;
-        flaws.push_back({k, t, meshes[k].cornersOf(t), {flat.P[v[0]], flat.P[v[1]], flat.P[v[2]]}});
+        std::array<Point3, 3> where = meshes[k].cornersOf(t);
+        if (side != NONE) where[side] = where[next(side)];
+        flaws.push_back({k, t, where, {flat.P[v[0]], flat.P[v[1]], flat.P[v[2]]}});
     };
     // Edges in the direction in which a triangle uses them, and triangles. Only those that touch
     // the boundary can have twins.
     struct Use {
         std::array<int, 3> points; // For an edge the last one is NONE.
-        int mesh, t;
+        int mesh, t, side;         // The last one is NONE for a triangle.
         bool isSegment;
         bool operator<(const Use& other) const { return points < other.points; }
     };
@@ -248,9 +251,9 @@ std::vector<Flaw> findFlaws(const std::vector<SurfaceMesh>& meshes)
             if (std::max({points[0], points[1], points[2]}) < NONE) continue;
             for (int i = 0; i < 3; ++i)
                 if (const int a = points[next(i)], b = points[prev(i)]; std::max(a, b) > NONE)
-                    uses.push_back({{a, b, NONE}, k, t, segmentOn(meshes[k], t, i) != NONE});
+                    uses.push_back({{a, b, NONE}, k, t, i, segmentOn(meshes[k], t, i) != NONE});
             std::sort(points.begin(), points.end());
-            uses.push_back({points, k, t, false});
+            uses.push_back({points, k, t, NONE, false});
         }
         for (std::size_t v = 0; v < isUsed.size(); ++v)
             if (!isUsed[v] && meshes[k].spots[v].place == NONE && meshes[k].flat.v2t[v] != NONE)
@@ -265,7 +268,7 @@ std::vector<Flaw> findFlaws(const std::vector<SurfaceMesh>& meshes)
         for (end = k; end < uses.size() && uses[end].points == uses[k].points; ++end)
             areSegments = areSegments && uses[end].isSegment;
         if (end - k > 1 && !areSegments)
-            for (std::size_t j = k; j < end; ++j) add(uses[j].mesh, uses[j].t);
+            for (std::size_t j = k; j < end; ++j) add(uses[j].mesh, uses[j].t, uses[j].side);
     }
     return flaws;
 }

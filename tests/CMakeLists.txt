@@ -37,8 +37,10 @@ if(ADELAIDE_WITH_OCCT)
         occt_materials_test.cpp
         occt_random_test.cpp
         occt_robustness_test.cpp
+        occt_surface_test.cpp
         occt_test.cpp)
-    target_link_libraries(adelaide_tests PRIVATE TKBO TKPrim TKTopAlgo TKGeomBase)
+    target_link_libraries(adelaide_tests PRIVATE
+        TKBO TKFillet TKGeomBase TKOffset TKPrim TKTopAlgo)
 endif()
 gtest_discover_tests(adelaide_tests)
 

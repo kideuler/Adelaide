@@ -4,6 +4,9 @@
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAlgoAPI_BuilderAlgo.hxx>
+#include <BRepAlgoAPI_Common.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
@@ -280,6 +283,61 @@ TEST(RandomFaces, SectionsOfSolids)
             faces.push_back(TopoDS::Face(it.Value()));
         if (faces.empty()) return; // no solid is there
         checkFaces(random, faces, 1e-3);
+    });
+}
+
+TEST(RandomSolids, CutAndJoined)
+{
+    runCases(60, [](Random& random) {
+        TopoDS_Shape shape = anySolid(random);
+        for (int k = random.below(4); k > 0; --k) {
+            const TopoDS_Shape other = anySolid(random);
+            TopoDS_Shape result;
+            switch (random.below(4)) {
+            case 0: result = BRepAlgoAPI_Cut(shape, other); break;
+            case 1: result = BRepAlgoAPI_Common(shape, other); break;
+            case 2: result = BRepAlgoAPI_Fuse(shape, other); break;
+            default: { // several solids that share faces
+                NCollection_List<TopoDS_Shape> both;
+                both.Append(shape);
+                both.Append(other);
+                BRepAlgoAPI_BuilderAlgo fuse;
+                fuse.SetArguments(both);
+                fuse.Build();
+                result = fuse.Shape();
+            }
+            }
+            if (!result.IsNull() && !facesOf(result).empty()) shape = result;
+        }
+        if (!BRepCheck_Analyzer(shape).IsValid()) return; // Open CASCADE made a mistake
+
+        const double h = random.size(0.03, 1);
+        const Point3 fine{random.number(-1, 1), random.number(-1, 1), random.number(-1, 1)};
+        const bool isFunction = random.oneIn(3);
+        TriMesh mesh;
+        try {
+            const auto size = [&](Point3 p) { return h * (0.2 + 0.5 * norm(p - fine)); };
+            mesh = isFunction ? triangulate(shape, size) : triangulate(shape, h);
+        } catch (const Error& e) {
+            // Sometimes the curves of Open CASCADE are full of loops near a pole, or do not end
+            // where they should. Then the tolerance of the edges or of the vertices is large.
+            const double tolerance = std::max(BRep_Tool::MaxTolerance(shape, TopAbs_EDGE),
+                                              BRep_Tool::MaxTolerance(shape, TopAbs_VERTEX));
+            EXPECT_GT(tolerance, 1e-3) << e.what();
+            return;
+        }
+        checkSurface(mesh, ANY, true);
+        const std::map<int, double> found = areas(mesh);
+        const double largest = *std::max_element(mesh.h.begin(), mesh.h.end());
+        for (const MaterialFace& f : facesOf(shape)) {
+            // Triangles are plane, and so are the pieces of the edges.
+            GProp_GProps edges;
+            BRepGProp::LinearProperties(f.face, edges);
+            const double area = areaOf(f.face), error = 0.15 * area + 0.12 * largest * edges.Mass();
+            const auto it = found.find(f.matID);
+            EXPECT_NEAR(it == found.end() ? 0 : it->second, area, error) << "face " << f.matID;
+        }
+        checkSolids(mesh, shape, 0.15 * largest);
     });
 }
 

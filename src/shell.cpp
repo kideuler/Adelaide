@@ -52,6 +52,38 @@ UvSurface uvSurfaceOf(const TopoDS_Face& face)
     };
 }
 
+/// The place near x where the surface is closest to p. Nothing if that is not so near, or beside a
+/// pole.
+std::optional<Vec2> closestTo(const UvSurface& surface, Point3 p, Vec2 x)
+{
+    constexpr int MOST_STEPS = 10;
+    const SurfacePoint start = surface(x);
+    SurfacePoint here = start;
+    const Vec2 from = x;
+    for (int step = 0; step < MOST_STEPS; ++step) {
+        const Metric m(here.du, here.dv);
+        const Point3 way = p - here.p;
+        const double along = dot(way, here.du), across = dot(way, here.dv),
+                     width = m.E * m.G - m.F * m.F;
+        if (!(width > 1e-12 * m.E * m.G)) return {};
+        const Vec2 next =
+            x + 1 / width * Vec2{m.G * along - m.F * across, m.E * across - m.F * along};
+        const SurfacePoint there = surface(next);
+        const double before = norm(way), after = norm(p - there.p);
+        if (!(after < before)) break;
+        x = next;
+        here = there;
+        if (after > 0.99 * before) break;
+    }
+    // Is the way there about as long in space as the derivatives tell at both of its ends?
+    const Vec2 way = x - from;
+    const double length = 1.25 * norm(here.p - start.p);
+    if (Metric(start.du, start.dv).of(way) > length * length ||
+        Metric(here.du, here.dv).of(way) > length * length)
+        return {};
+    return x;
+}
+
 /// In how many parts to divide the range of a parameter to see what a surface is like. The knots
 /// are where its smooth parts end.
 double partsIn(const NCollection_Array1<double>& knots, double from, double to)
@@ -98,7 +130,7 @@ std::vector<int> findCrossings(const std::vector<Vec2>& points,
 Error explain(const Error& e, int face, bool areSeveral)
 {
     std::string what = areSeveral ? "faces[" + std::to_string(face) + "]: " : "";
-    if (e.code() == ErrorCode::Crossing && e.edges().size() == 2)
+    if (e.code() == ErrorCode::Crossing && e.edges().size() >= 2)
         what += nameOf(e.edges()[0]) + " crosses or covers " + nameOf(e.edges()[1]);
     else if (e.code() == ErrorCode::WrongLoops || e.code() == ErrorCode::OpenBoundary)
         what += "the wires do not enclose a domain";
@@ -144,6 +176,7 @@ private:
         opencascade::handle<Geom2d_Curve> curve;
         double first = 0, last = 0;         ///< parameters where the edge starts and ends
         std::shared_ptr<const Ruler> ruler; ///< if they do not run along with those of the edge
+        UvSurface surface; ///< if the curve has to be moved on it to where the edge is in space
         bool isStraight = false;
         bool isAtPole = false;
     };
@@ -185,7 +218,7 @@ private:
     void match(Use& use, const UvSurface& surface, const TopoDS_Edge& edge,
                const CadEdge& curve) const;
     int pointAt(Face& face, int place, Vec2 x) const;
-    void addPoles(Face& face) const;
+    void closeGaps(Face& face) const;
     void addVertices(Face& face, const TopoDS_Face& shape) const;
     Cuts start(const Sizes& sizes) const;
     Vec2 uvAt(const Use& use, const CadEdge& edge, double along) const;
@@ -339,17 +372,35 @@ void Shell::match(Use& use, const UvSurface& surface, const TopoDS_Edge& edge,
         }
         return most;
     };
-    // The tolerance of an edge covers the gap. But that can be a large one if a conversion failed.
-    const double tolerance = 2 * BRep_Tool::Tolerance(edge), before = gap();
+    const double tolerance = 2 * BRep_Tool::Tolerance(edge), h = sizes_(line.curve.at(length / 2)),
+                 before = gap();
     if (BRep_Tool::SameParameter(edge) && before <= std::min(tolerance, 1e-4 * length)) return;
     // Their parameters do not run along with each other. But they have the same length.
     auto ruler = std::make_shared<Ruler>(use.first);
     ruler->extend([&](double t) { return surface(toVec2(use.curve->Value(t))).p; }, use.last,
                   sizes_);
     use.ruler = std::move(ruler);
-    if (gap() > before) use.ruler.reset();
-    if (!(gap() <=
-          std::max(std::min(tolerance, 0.05 * length), 0.1 * sizes_(line.curve.at(0.5 * length)))))
+    double now = gap();
+    if (now > before) {
+        use.ruler.reset();
+        now = before;
+    }
+    if (now > 1e-4 * length && now <= std::max(tolerance, h)) {
+        // The curves are apart. Move the one in the (u, v) plane, if it is easy to tell where to.
+        constexpr int LOOKS = 32;
+        bool isEasy = true;
+        for (int k = 0; k < LOOKS && isEasy; ++k) {
+            const double along = (k + 0.5) / LOOKS * length;
+            isEasy = closestTo(surface, line.curve.at(along), uvAt(use, line, along)).has_value();
+        }
+        if (isEasy) {
+            use.surface = surface;
+            use.isStraight = false;
+            now = gap();
+        }
+    }
+    // The tolerance can be a large one if a conversion failed.
+    if (!(now <= std::max(std::min(tolerance, 1e-3 * length), h)))
         failAtEdge(ErrorCode::SamplingFailed, use.edge,
                    "is not where its curve in the (u, v) plane of a face is (ShapeFix_Edge may "
                    "help)");
@@ -426,7 +477,7 @@ void Shell::addFace(const MaterialFace& f, const Cuts& cuts)
         std::remove_if(face.uses.begin(), face.uses.end(),
                        [](const Use& use) { return use.isAtPole && use.start == use.end; }),
         face.uses.end());
-    addPoles(face);
+    closeGaps(face);
     addVertices(face, shape);
 
     const BRepAdaptor_Surface surface(shape, false);
@@ -450,9 +501,11 @@ void Shell::addFace(const MaterialFace& f, const Cuts& cuts)
     faces_.push_back(std::move(face));
 }
 
-/// Some programs leave out the edges at poles. Then a loop ends at a vertex and goes on somewhere
-/// else, but above the straight line between these points the surface never leaves that vertex.
-void Shell::addPoles(Face& face) const
+/// A loop can end at a vertex and go on at another point above the same vertex. If this is not far
+/// away, the curves do not meet exactly, and the two points become one. Or a program has left out
+/// the edge at a pole: above the straight line between the points the surface never leaves the
+/// vertex.
+void Shell::closeGaps(Face& face) const
 {
     std::vector<int> balance(face.points.size(), 0);
     for (const Use& use : face.uses) {
@@ -463,20 +516,30 @@ void Shell::addPoles(Face& face) const
         for (std::size_t b = 0; b < balance.size() && balance[a] < 0; ++b) {
             if (balance[b] <= 0 || face.places[a] != face.places[b]) continue;
             const Point3 p = points_[face.places[a]];
-            const double near =
-                10 * BRep_Tool::Tolerance(TopoDS::Vertex(vertices_(face.places[a] + 1)));
-            bool isAtPole = true;
-            for (const double t : {0.25, 0.5, 0.75}) {
-                const Vec2 x = face.points[a] + t * (face.points[b] - face.points[a]);
-                isAtPole = isAtPole && norm(face.surface(x).p - p) <= near;
+            const Vec2 way = face.points[b] - face.points[a];
+            double away = 0;
+            for (const double t : {0.25, 0.5, 0.75})
+                away = std::max(away, norm(face.surface(face.points[a] + t * way).p - p));
+            const TopoDS_Vertex vertex = TopoDS::Vertex(vertices_(face.places[a] + 1));
+            const double tolerance = BRep_Tool::Tolerance(vertex), h = sizes_(p);
+            const bool isShort =
+                std::abs(way.x) <= 0.05 * face.size.x && std::abs(way.y) <= 0.05 * face.size.y;
+            if (isShort && away <= std::min(2 * tolerance, h)) {
+                face.points[a] = face.points[a] + 0.5 * way;
+                for (Use& use : face.uses) {
+                    if (use.start == int(b)) use.start = int(a);
+                    if (use.end == int(b)) use.end = int(a);
+                }
+            } else if (away <= std::min(10 * tolerance, 0.02 * h)) {
+                Use use;
+                use.w = 1;
+                use.start = int(a);
+                use.end = int(b);
+                use.isStraight = use.isAtPole = true;
+                face.uses.push_back(use);
+            } else {
+                continue;
             }
-            if (!isAtPole) continue;
-            Use use;
-            use.w = 1;
-            use.start = int(a);
-            use.end = int(b);
-            use.isStraight = use.isAtPole = true;
-            face.uses.push_back(use);
             ++balance[a];
             --balance[b];
         }
@@ -513,6 +576,14 @@ Shell::Cuts Shell::start(const Sizes& sizes) const
         }
         for (const auto& [along, point] : cuts.edges[id]->stops)
             cuts.nodes[id].push_back({along, point < int(first_.size()) ? first_[point] : point});
+        // A vertex can be farther from its edges than h if its tolerance is large.
+        const EdgeCurve& curve = cuts.edges[id]->curve;
+        const auto& stops = cuts.edges[id]->stops;
+        for (const auto& [along, point] : {stops.front(), stops.back()}) {
+            const double h = sizes_(points[point]);
+            if (!(norm(curve.at(along) - points[point]) <= std::max(h, 1e-3 * curve.length())))
+                failAtEdge(ErrorCode::SamplingFailed, int(id), "does not go through its vertices");
+        }
     }
     for (const Point3& p : points) cuts.places.push_back({p, int(cuts.places.size())});
     return cuts;
@@ -531,7 +602,8 @@ Vec2 Shell::uvAt(const Use& use, const CadEdge& edge, double along) const
         if (from != use.first || to != use.last)
             t = use.first + (t - from) / (to - from) * (use.last - use.first);
     }
-    return toVec2(use.curve->Value(t));
+    const Vec2 x = toVec2(use.curve->Value(t));
+    return use.surface ? closestTo(use.surface, curve.at(along), x).value_or(x) : x;
 }
 
 Shell::Polygon Shell::polygonOf(const Face& face, const Cuts& cuts) const

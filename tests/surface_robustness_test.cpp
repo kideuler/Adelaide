@@ -95,6 +95,18 @@ TEST(SurfaceLimits, SizesFarLargerThanTheSurface)
         // One corner is a pole there.
         checkSurface(triangulate(Patch{sphere(), rectangle(0, 0.1, PI / 2 - 0.1, PI / 2)}, h), 1,
                      false, fromSphere);
+        // All rulings of a cone are straight, but it bends around its tip.
+        for (const double slope : {0.5, 1.0, 3.0}) {
+            SCOPED_TRACE(slope);
+            const Surface lid = [](double u, double v) {
+                return Point3{v * std::sin(u), v * std::cos(u), 1};
+            };
+            const TriMesh mesh = triangulate({{cone(slope), rectangle(0, 2 * PI, 0, 1), 1},
+                                              {lid, rectangle(PI / 2, 5 * PI / 2, 0, slope), 2}},
+                                             h);
+            checkSurface(mesh, 2, true);
+            EXPECT_GT(volumeOf(mesh), 0.85 * PI * slope * slope / 3);
+        }
     }
 }
 
@@ -684,6 +696,25 @@ TEST(Strips, ThatAreMuchNarrowerThanTheTriangles)
                 EXPECT_GT(edgeLengths(mesh).most, 0.7); // it is not refined to the width
                 EXPECT_LT(mesh.triangles.size(), 200 + 60 / (h * h));
             }
+}
+
+TEST(Strips, NecksBetweenTheSamePoints)
+{
+    // Two patches touch each other in two points, and both are so narrow there that an edge would
+    // go straight across. It would be the same one for both.
+    for (const double width : {0.2, 0.05, 7e-3, 1e-3, 1e-5}) {
+        SCOPED_TRACE(width);
+        const double w = width / 2;
+        Mesh1D sandglass;
+        addLoop(sandglass, {{-1, -1}, {1, -1}, {w, 0}, {1, 1}, {-1, 1}, {-w, 0}});
+        const Surface flat = [](double u, double v) { return Point3{u, v}; };
+        const Surface bent = [=](double u, double v) { return Point3{u, w * w - u * u, v}; };
+        for (const double h : {0.3, 0.1}) {
+            const TriMesh mesh = triangulate({{flat, sandglass, 1}, {bent, sandglass, 2}}, h);
+            checkSurface(mesh, 0, false); // two disks that share two points
+            EXPECT_LT(mesh.triangles.size(), 3000 + 20 / (h * h));
+        }
+    }
 }
 
 TEST(Strips, TinyPatchesAroundAPole)

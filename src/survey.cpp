@@ -71,8 +71,8 @@ private:
 
     // The triangle that is looked at. The first corner is the point where the square starts.
     std::array<Vec2, 3> corners_;
-    std::array<const Spot*, 3> known_; // of its corners
-    std::array<bool, 3> isPole_;       // its sides, opposite to the corners
+    std::array<Spot, 3> known_;  // of its corners
+    std::array<bool, 3> isPole_; // its sides, opposite to the corners
 };
 
 Surveyor::Surveyor(const SurfaceMesh& mesh, const Shape& shape, const Sizes& sizes,
@@ -103,17 +103,17 @@ Spot Surveyor::spotAt(double along, double across) const
 {
     Spot s;
     if (along == 0)
-        s = *known_[0];
+        s = known_[0];
     else if (along == 1 && across == 0)
-        s = *known_[1];
+        s = known_[1];
     else if (along == 1 && across == 1)
-        s = *known_[2];
+        s = known_[2];
     else {
         s = look(shape_, placeOf(along, across), corners_);
         for (const int side : {0, 1, 2}) {
             const bool isOnIt = side == 0 ? along == 1 : side == 1 ? across == 1 : across == 0;
             if (!isOnIt || !isPole_[side]) continue;
-            const Spot& pole = *known_[next(side)];
+            const Spot& pole = known_[next(side)];
             s.p = pole.p;
             s.normal = {};
             s.isPole = true;
@@ -180,9 +180,11 @@ void Surveyor::lookAt(int t)
     for (int k = 0; k < 3; ++k) {
         const int i = (first + k) % 3;
         corners_[k] = mesh_.flat.P[tri.v[i]];
-        known_[k] = &mesh_.spots[tri.v[i]];
+        known_[k] = mesh_.spots[tri.v[i]];
         isPole_[k] = mesh_.isPoleAt(t, i);
     }
+    // The point of an edge can be a little beside the surface.
+    for (int k = 0; k < 3; ++k) known_[k].p = look(shape_, corners_[k], corners_).p;
     Piece all{{0, 0}, {1, 1}, {}};
     for (int i = 0; i < 3; ++i)
         for (int j = 0; j < 3; ++j) all.spots[i][j] = spotAt(0.5 * i, 0.5 * j);
@@ -286,7 +288,9 @@ void Surveyor::visit(const Piece& q)
         isCrease = true;
         isSharp = isSharp || extents[i].turn > FLAT;
     }
-    if (isAtTip && extents[longer].length > h) return split(q, longer);
+    // The outer half is not at the tip, so it can tell how much the surface bends around it.
+    const bool isWhole = q.from[longer] == 0 && q.to[longer] == 1;
+    if (isAtTip && extents[longer].length > (isWhole ? shortest : h)) return split(q, longer);
 
     // How long may an edge be there?
     double most = h;

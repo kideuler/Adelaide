@@ -2,7 +2,7 @@
 #pragma once
 
 #include "adelaide/occt.hpp"
-#include "support.hpp"
+#include "surface_support.hpp"
 
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
@@ -20,6 +20,8 @@
 #include <Geom_Plane.hxx>
 #include <NCollection_Array1.hxx>
 #include <NCollection_IndexedMap.hxx>
+#include <TopExp.hxx>
+#include <TopExp_Explorer.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
@@ -195,11 +197,19 @@ inline TopoDS_Face rawFace(const std::vector<TopoDS_Shape>& wires)
 
 // ---- Properties ----
 
-inline double areaOf(const TopoDS_Face& face)
+// By default Open CASCADE is wrong by up to 1 % for splines, so tell it how exact to be.
+inline double areaOf(const TopoDS_Shape& shape)
 {
     GProp_GProps properties;
-    BRepGProp::SurfaceProperties(face, properties);
+    BRepGProp::SurfaceProperties(shape, properties, 1e-6);
     return std::abs(properties.Mass());
+}
+
+inline double volumeOf(const TopoDS_Shape& shape)
+{
+    GProp_GProps properties;
+    BRepGProp::VolumeProperties(shape, properties, 1e-6);
+    return properties.Mass();
 }
 
 inline Point3 normalOf(const TopoDS_Face& face)
@@ -216,6 +226,53 @@ inline int segmentsOn(const TriMesh& mesh, int edge)
 {
     return int(std::count_if(mesh.segments.begin(), mesh.segments.end(),
                              [edge](const Segment& s) { return s.edge == edge; }));
+}
+
+/// What every solid gets of this mesh of a whole shape is closed, also where it shares a face with
+/// another one, and encloses the same volume as the solid if triangles may be so far `away` from
+/// the surface.
+inline void checkSolids(const TriMesh& mesh, const TopoDS_Shape& shape, double away)
+{
+    SCOPED_TRACE("checkSolids");
+    ShapeMap faces;
+    TopExp::MapShapes(shape, TopAbs_FACE, faces);
+    for (TopExp_Explorer solid(shape, TopAbs_SOLID); solid.More(); solid.Next()) {
+        std::map<int, int> sides;   // 1 if the solid is behind the face of the map, -1 if before it
+        std::map<int, int> balance; // of the edges, 0 if the faces are turned the right way
+        ShapeMap edges;
+        for (TopExp_Explorer it(solid.Current(), TopAbs_FACE); it.More(); it.Next()) {
+            const TopAbs_Orientation way = it.Current().Orientation();
+            if (way == TopAbs_INTERNAL || way == TopAbs_EXTERNAL) continue;
+            const int id = faces.FindIndex(it.Current());
+            sides[id] = way == faces(id).Orientation() ? 1 : -1;
+            for (TopExp_Explorer edge(it.Current(), TopAbs_EDGE); edge.More(); edge.Next()) {
+                const TopAbs_Orientation direction = edge.Current().Orientation();
+                if (!BRep_Tool::Degenerated(TopoDS::Edge(edge.Current())))
+                    balance[edges.Add(edge.Current())] +=
+                        (direction == TopAbs_FORWARD) - (direction == TopAbs_REVERSED);
+            }
+        }
+        const bool isRight = std::all_of(balance.begin(), balance.end(),
+                                         [](const auto& edge) { return edge.second == 0; });
+        std::map<std::pair<int, int>, int> open;
+        double volume = 0;
+        for (std::size_t k = 0; k < mesh.triangles.size(); ++k) {
+            const auto side = sides.find(mesh.matID[k]);
+            if (side == sides.end()) continue;
+            const std::array<int, 3>& t = mesh.triangles[k];
+            volume += side->second *
+                      dot(mesh.points[t[0]], cross(mesh.points[t[1]], mesh.points[t[2]])) / 6;
+            for (int i = 0; i < 3; ++i) {
+                const int a = t[i], b = t[(i + 1) % 3];
+                open[std::minmax(a, b)] += (a < b ? 1 : -1) * side->second;
+            }
+        }
+        for (const auto& [edge, count] : open)
+            ASSERT_EQ(isRight ? count : count % 2, 0) << "a solid is open";
+        if (isRight) {
+            EXPECT_NEAR(volume, volumeOf(solid.Current()), away * areaOf(solid.Current()));
+        }
+    }
 }
 
 } // namespace adelaide
