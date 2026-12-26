@@ -58,7 +58,8 @@ private:
     }
 
     /// Extends the table to parameter u in steps so small that the curve is almost straight, and
-    /// that its speed hardly changes: between two entries a place is wrong by |a - b| / 8.
+    /// that its speed hardly changes: between two entries a place is wrong by |a - b| / 8. But not
+    /// all curves get straight, however small the steps are.
     template <class Curve>
     void add(const Curve& curve, Point3 first, double u, Point3 last, const Sizes& sizes, int depth)
     {
@@ -70,10 +71,11 @@ private:
         const bool isUneven = std::abs(a - b) > std::min(0.004 * h, 0.1 * (a + b));
         const bool coarse = a + b > 1e-4 * h && a + b < MAX_PIECES * h &&
                             (isUneven || a + b > 1.0001 * norm(last - first));
-        if (isFinite && (depth < 3 || (coarse && depth < 20 && u_.size() < 10000000))) {
+        if (isFinite && (depth < 3 || (coarse && depth < 20 && bent_ < 10000))) {
             add(curve, first, uMiddle, middle, sizes, depth + 1);
             add(curve, middle, u, last, sizes, depth + 1);
         } else {
+            if (coarse) ++bent_;
             const double longer = a + b > 0 ? lengthOf(first, middle, last) / (a + b) : 1;
             u_.push_back(uMiddle);
             s_.push_back(s_.back() + longer * a);
@@ -91,6 +93,7 @@ private:
     }
 
     std::vector<double> u_, s_; // parameters, and the length of the curve up to there
+    int bent_ = 0;              // the number of the smallest steps that are not straight
 };
 
 } // namespace adelaide::detail

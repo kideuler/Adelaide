@@ -24,10 +24,10 @@ struct Flattening {
 
     explicit Flattening(Metric m)
     {
-        const double more = 1e-6 * (m.E + m.G); // at a pole one of the two is 0
-        a = std::sqrt(m.E + more);
+        const double tiny = 1e-30 * (m.E + m.G); // at a pole one of the two is 0
+        a = std::sqrt(m.E + tiny);
         b = m.F / a;
-        c = std::sqrt(m.G + more - b * b);
+        c = std::sqrt(std::max(m.G - b * b, 1e-14 * m.G) + tiny);
     }
     Vec2 operator()(Vec2 d) const { return {a * d.x + b * d.y, c * d.y}; }
 };
@@ -91,26 +91,51 @@ std::array<Point3, 3> SurfaceMesh::cornersOf(int t) const
     return {spots[a].p, spots[b].p, spots[c].p};
 }
 
-Spot look(const Shape& shape, Vec2 x, const std::array<Vec2, 3>& corners, Vec2 more)
+void Room::stopAt(Vec2 line, double area2)
+{
+    if (line.y > 0) right = std::min(right, area2 / line.y);
+    if (line.y < 0) left = std::min(left, area2 / -line.y);
+    if (line.x > 0) down = std::min(down, area2 / line.x);
+    if (line.x < 0) up = std::min(up, area2 / -line.x);
+}
+
+void Surroundings::add(const std::array<Vec2, 3>& corners)
 {
     std::array<Vec2, 3> way;
-    for (int i = 0; i < 3; ++i) way[i] = corners[i] - x;
-    // How far it is to the nearest side, and to the farthest corner.
-    double room = std::numeric_limits<double>::infinity(), size = 0;
+    std::array<double, 3> area2; // of x with each side
+    for (int i = 0; i < 3; ++i) way[i] = corners[i] - x_;
+    for (int i = 0; i < 3; ++i) area2[i] = cross(way[next(i)], way[prev(i)]);
+    const double sign = area2[0] + area2[1] + area2[2] < 0 ? -1 : 1; // clockwise?
+    Room room;
     for (int i = 0; i < 3; ++i) {
-        const Vec2 side = corners[prev(i)] - corners[next(i)];
-        room = std::min(room, std::abs(cross(way[next(i)], way[prev(i)])) / norm(side));
-        size = std::max(size, norm(way[i]));
+        const Vec2 b = way[next(i)], c = way[prev(i)];
+        room.stopAt(sign * (c - b), std::max(sign * area2[i], 0.0));
+        if (const double longer = std::max(norm(b), norm(c));
+            std::abs(area2[i]) > height_ * longer) {
+            height_ = std::abs(area2[i]) / longer;
+            b_ = b;
+            c_ = c;
+        }
     }
-    // Two steps at right angles tell more about the surface. But if x is on a side, there is only
-    // room for ways to the corners: to the two that are at the widest angle, or almost.
-    if (room > 1e-6 * size) return Spot(shape(x + more, {0.5 * room, 0}, {0, 0.5 * room}));
-    int best = 0;
-    for (int i = 1; i < 3; ++i)
-        if (std::abs(cross(way[next(i)], way[prev(i)])) >
-            std::abs(cross(way[next(best)], way[prev(best)])))
-            best = i;
-    return Spot(shape(x + more, 0.5 * way[next(best)], 0.5 * way[prev(best)]));
+    room_ = {std::max(room_.left, room.left), std::max(room_.right, room.right),
+             std::max(room_.down, room.down), std::max(room_.up, room.up)};
+}
+
+Spot Surroundings::look(const Shape& shape) const
+{
+    // Steps along the axes tell more about the surface: often it does not change at all in one of
+    // these directions, or almost, and these are the directions of poles. But if x is at a corner,
+    // there may be no room for them.
+    const Vec2 b = room_.alongX(), c = room_.alongY();
+    if (std::min(norm(b), norm(c)) > 0.01 * height_) return Spot(shape(x_, 0.5 * b, 0.5 * c));
+    return Spot(shape(x_, 0.5 * b_, 0.5 * c_));
+}
+
+Spot look(const Shape& shape, Vec2 x, const std::array<Vec2, 3>& corners)
+{
+    Surroundings around(x);
+    around.add(corners);
+    return around.look(shape);
 }
 
 double Tip::lengthOf(const std::vector<Ring>& rings, double distance)
@@ -499,16 +524,16 @@ void Sheet::smooth(int first, int sweeps)
                     q, quality(s, spots_[ring[k > 0 ? k - 1 : ring.size() - 1]], spots_[ring[k]]));
         return q;
     };
-    // How far x is from the ring, or 0 if some edge of it cannot be seen from the inside.
-    const auto roomAt = [&](Vec2 x) {
-        double room = std::numeric_limits<double>::infinity();
+    // The surface at x, or nothing if some edge of the ring cannot be seen from there.
+    const auto lookAt = [&](Vec2 x) -> std::optional<Spot> {
+        Room room;
         for (std::size_t k = 0; k < ring.size(); ++k) {
             const Vec2 a = mesh_.P[ring[k]], b = mesh_.P[ring[(k + 1) % ring.size()]];
             const double area2 = orient(a, b, x);
-            if (!(area2 > 0)) return 0.0;
-            room = std::min(room, area2 / norm(b - a));
+            if (!(area2 > 0)) return {};
+            room.stopAt(b - a, area2);
         }
-        return room;
+        return Spot(shape_(x, 0.5 * room.alongX(), 0.5 * room.alongY()));
     };
 
     improve();
@@ -542,15 +567,13 @@ void Sheet::smooth(int first, int sweeps)
             const double before = std::max(worst(old), 1e-10);
             for (const double fraction : {1.0, 0.5, 0.25}) {
                 const Vec2 x = place + fraction * step;
-                const double room = 0.5 * roomAt(x);
-                if (room == 0) continue;
-                Spot spot(shape_(x, {room, 0}, {0, room}));
-                if (worst(spot) > before) {
-                    spot.h = h_(spot.p);
+                std::optional<Spot> spot = lookAt(x);
+                if (spot && worst(*spot) > before) {
+                    spot->h = h_(spot->p);
                     mesh_.P[v] = x;
-                    spots_[v] = spot;
+                    spots_[v] = *spot;
                     if (fraction * fraction * length2(d) >
-                        1e-4 * length2(spots_[ring[0]].p - spot.p))
+                        1e-4 * length2(spots_[ring[0]].p - spot->p))
                         isDone = false; // more than a hundredth of the way to a neighbour
                     break;
                 }

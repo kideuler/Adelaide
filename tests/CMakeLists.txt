@@ -25,6 +25,7 @@ add_executable(adelaide_tests
     robustness_test.cpp
     sizes_test.cpp
     striptree_test.cpp
+    surface_robustness_test.cpp
     surface_test.cpp
     triangulate_test.cpp)
 target_include_directories(adelaide_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)

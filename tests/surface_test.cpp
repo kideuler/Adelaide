@@ -120,7 +120,7 @@ std::vector<Shape> shapes()
                        4 * PI * slope * std::hypot(1, slope),
                        0,
                        [=](Point3 p) { return std::hypot(p.x, p.y) - slope * p.z; },
-                       degrees == 5 ? 5.0 : 20.0});
+                       degrees == 5 ? 5.0 : 15.0});
     }
 
     // With one side only. There the triangles change their direction at the seam.

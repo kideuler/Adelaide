@@ -172,6 +172,28 @@ inline void checkSurface(const TriMesh& mesh, const Shape& shape)
     checkSurface(mesh, shape.euler, shape.isClosed, shape.away);
 }
 
+/// For surfaces that no mesh can follow in one place. If the vertices happen to be in the right
+/// places there is a mesh all the same, which is checked. Else there must be an Error that says
+/// where. Returns the number of errors.
+inline int meshOrFlaw(const Patch& patch, const std::vector<double>& sizes, int euler,
+                      bool isClosed)
+{
+    int errors = 0;
+    for (const double h : sizes) {
+        SCOPED_TRACE(h);
+        try {
+            checkSurface(triangulate(patch, h), euler, isClosed);
+        } catch (const Error& error) {
+            ++errors;
+            const std::string text = error.what();
+            EXPECT_TRUE(error.code() == ErrorCode::SamplingFailed ||
+                        error.code() == ErrorCode::TooCoarse);
+            EXPECT_NE(text.find(" near ("), std::string::npos) << text;
+        }
+    }
+    return errors;
+}
+
 /// How long the edges are, compared to mesh.h.
 struct EdgeLengths {
     double mean = 0, deviation = 0, least = 0, most = 0;

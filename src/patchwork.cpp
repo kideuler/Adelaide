@@ -43,17 +43,18 @@ Shape flatten(const UvSurface& surface, Vec2 scale, Vec2 size)
             s.dv = back.y * s.dv;
             return s;
         }
-        // The angle between the two ways can be very small. So make them equally long: then the
-        // bend of the surface changes both differences in the same way. If they are at an obtuse
-        // angle, take one between them first that is at right angles to b.
+        // If the two ways are at an obtuse angle, take one between them that is at right angles to
+        // b. If the angle is very small, they have to be equally long: then the bend of the surface
+        // changes both differences in the same way.
         s.du = s.dv = {};
         if (const double k = -dot(b, c) / dot(b, b); k > 0) c = 1 / (1 + k) * (c + k * b);
         const auto lengthFor = [&](Vec2 d) {
             return std::min(1.0, 1e-5 / shareOf(d, size)) * norm(d);
         };
-        const double length = std::min(lengthFor(b), lengthFor(c));
-        b = length / norm(b) * b;
-        c = length / norm(c) * c;
+        double lengthB = lengthFor(b), lengthC = lengthFor(c);
+        if (dot(b, c) > 1e-6 * norm(b) * norm(c)) lengthB = lengthC = std::min(lengthB, lengthC);
+        b = lengthB / norm(b) * b;
+        c = lengthC / norm(c) * c;
         const double area2 = cross(b, c);
         if (area2 == 0 || !std::isfinite(area2)) return s;
         const Point3 toB = at(x + b).p - s.p, toC = at(x + c).p - s.p;
@@ -460,23 +461,14 @@ Region regionOf(Part part, const std::vector<Place>& places)
     }
     lookFromAbove();
 
-    // At each vertex look from the triangle with the widest angle.
-    std::vector<double> widest(mesh.P.size(), -1);
-    std::vector<std::array<Vec2, 2>> ways(mesh.P.size());
+    std::vector<Surroundings> around(mesh.P.begin(), mesh.P.end());
     for (const Triangle& t : mesh.T)
-        for (int i = 0; i < 3; ++i) {
-            const int v = t.v[i];
-            const Vec2 b = mesh.P[t.v[next(i)]] - mesh.P[v], c = mesh.P[t.v[prev(i)]] - mesh.P[v];
-            const double sine = cross(b, c) / (norm(b) * norm(c));
-            if (sine <= widest[v]) continue;
-            widest[v] = sine;
-            ways[v] = {b, c};
-        }
+        for (const int v : t.v) around[v].add({mesh.P[t.v[0]], mesh.P[t.v[1]], mesh.P[t.v[2]]});
     std::vector<Spot>& spots = region.mesh.spots;
     spots.resize(mesh.P.size());
     for (std::size_t v = 0; v < mesh.P.size(); ++v) {
         if (mesh.v2t[v] == NONE) continue;
-        spots[v] = Spot(region.shape(mesh.P[v], ways[v][0], ways[v][1]));
+        spots[v] = around[v].look(region.shape);
         spots[v].place = part.places[v];
         spots[v].p = places[spots[v].place].p;
     }

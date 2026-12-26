@@ -70,10 +70,37 @@ struct SurfaceMesh {
 /// 0 <= s <= 1.
 using Shape = std::function<SurfacePoint(Vec2 x, Vec2 b, Vec2 c)>;
 
-/// The surface at x, which is inside of a triangle with these corners or on a side of it. `more` is
-/// added to x, but the ways that are left in the domain are those from x. So if these are short
-/// steps, differences between them are exact.
-Spot look(const Shape& shape, Vec2 x, const std::array<Vec2, 3>& corners, Vec2 more = {});
+/// How far one can go from a place in the directions of the axes.
+struct Room {
+    static constexpr double FAR = std::numeric_limits<double>::infinity();
+    double left = FAR, right = FAR, down = FAR, up = FAR;
+
+    /// Stops at a line in this direction. The place is to the left of it or on it, and `area2` is
+    /// twice the area of the triangle between the two.
+    void stopAt(Vec2 line, double area2);
+    /// A way along the first axis and one along the second one, to the side with more room.
+    Vec2 alongX() const { return {left > right ? -left : right, 0}; }
+    Vec2 alongY() const { return {0, down > up ? -down : up}; }
+};
+
+/// What is known about the flat mesh around a place x: some triangles that have x inside, on a side
+/// or at a corner. There one can look at the surface to see how it changes.
+class Surroundings {
+public:
+    explicit Surroundings(Vec2 x) : x_(x) {}
+
+    void add(const std::array<Vec2, 3>& corners);
+    /// The surface at x.
+    Spot look(const Shape& shape) const;
+
+private:
+    Vec2 x_, b_, c_;    // two ways inside of a triangle
+    double height_ = 0; // of the triangle between them
+    Room room_{0, 0, 0, 0};
+};
+
+/// The surface at x, which is inside of a triangle with these corners or on a side of it.
+Spot look(const Shape& shape, Vec2 x, const std::array<Vec2, 3>& corners);
 
 /// A slender tip, as that of a cone. Around it there is so little space that a ring needs some
 /// distance to have at least three points.
