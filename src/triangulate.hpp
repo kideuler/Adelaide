@@ -26,6 +26,10 @@ void validate(const Options& options);
 /// Throws InvalidInput if a number is not finite, or if a segment refers to no point.
 void validate(const Mesh1D& mesh);
 
+/// Throws InvalidInput if h is less than this part of the largest coordinate. Numbers as large as
+/// that are not exact enough for it.
+void requireExact(double largest, double h, double part = 1e-12);
+
 /// Throws InvalidInput because h would lead to so many triangles.
 [[noreturn]] void failTooMany(double triangles);
 /// Does that if they are more than a billion.

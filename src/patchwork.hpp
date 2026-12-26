@@ -26,6 +26,8 @@ struct Probe {
     Vec2 x;
     std::array<Vec2, 3> corners;
 };
+/// The size of a step in a domain, compared to that of the domain.
+double shareOf(Vec2 step, Vec2 size);
 /// Places that are spread evenly over a mesh.
 std::vector<Probe> probesIn(const Cdt& mesh);
 
@@ -49,6 +51,8 @@ struct Part {
     int matID = 0;              ///< the material where the segments name none
     /// The box around it is divided in so many parts at least to see what the surface is like.
     double width = 8, height = 8;
+    /// Two looks at the same place can be so far from each other.
+    double noise = 0;
 };
 
 /// A part that is ready to be filled.
@@ -56,9 +60,9 @@ struct Region {
     /// Has only the points of the boundary, still without h. Lengths in the flat mesh are about
     /// those in space.
     SurfaceMesh mesh;
-    Shape shape;          ///< the surface above the flat mesh
-    Vec2 size;            ///< of the box around the flat mesh
-    double width, height; ///< see Part
+    Shape shape;                 ///< the surface above the flat mesh
+    Vec2 size;                   ///< of the box around the flat mesh
+    double width, height, noise; ///< see Part
 };
 
 /// Throws an Error if its segments do not enclose a domain. w tells on which side of them it is.

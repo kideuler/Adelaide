@@ -112,8 +112,7 @@ Frame fitPlane(const Mesh1D& mesh, const std::vector<double>& h, const Options& 
         const Point3 q = isTilted ? p : p - dot(p, n) * n;
         largest = std::max({largest, std::abs(q.x), std::abs(q.y), std::abs(q.z)});
     }
-    if (*std::min_element(h.begin(), h.end()) < (isTilted ? 1e-12 : 2e-15) * largest)
-        throw Error(ErrorCode::InvalidInput, "h is too small for coordinates as large as these");
+    requireExact(largest, *std::min_element(h.begin(), h.end()), isTilted ? 1e-12 : 2e-15);
     for (std::size_t k = 0; k < points.size(); ++k)
         if (!(std::abs(dot(points[k] - start - middle, n)) <=
               options.planeTolerance * std::min(h[k], norm(far))))
@@ -298,6 +297,12 @@ void detail::validate(const Options& options)
         throw Error(ErrorCode::InvalidInput, "Options::planeTolerance must be 0 or more");
     if (!(options.maxTurn > 0))
         throw Error(ErrorCode::InvalidInput, "Options::maxTurn must be more than 0");
+}
+
+void detail::requireExact(double largest, double h, double part)
+{
+    if (h < part * largest)
+        throw Error(ErrorCode::InvalidInput, "h is too small for coordinates as large as these");
 }
 
 void detail::failTooMany(double triangles)

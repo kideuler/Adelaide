@@ -21,22 +21,19 @@ double powerOf2(double x)
     return x > 0 && std::isfinite(x) ? std::exp2(std::round(std::log2(x))) : 1;
 }
 
-/// The size of a step in a domain, compared to that of the domain.
-double shareOf(Vec2 step, Vec2 size)
-{
-    return std::max(std::abs(step.x) / size.x, std::abs(step.y) / size.y);
-}
-
 bool isFinite(Point3 p) { return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z); }
 
 /// A surface above a flat mesh, which is the (u, v) plane multiplied by `scale`. The domain has
 /// this size there. If the derivatives are not known, they follow from two more places near by.
-/// These are at most a hundred thousandth of the size of the domain away.
-Shape flatten(const UvSurface& surface, Vec2 scale, Vec2 size)
+/// These are at most a millionth of the size of the domain away, but farther if the noise would be
+/// too large for that.
+Shape flatten(const UvSurface& surface, Vec2 scale, Vec2 size, double noise)
 {
     const Vec2 back{1 / scale.x, 1 / scale.y};
+    constexpr double LEAST = 1e-6;
+    const double farthest = std::clamp(std::sqrt(noise / norm(size)), LEAST, 1e-2);
     const auto at = [surface, back](Vec2 x) { return surface({back.x * x.x, back.y * x.y}); };
-    return [at, back, size](Vec2 x, Vec2 b, Vec2 c) {
+    return [at, back, size, farthest](Vec2 x, Vec2 b, Vec2 c) {
         SurfacePoint s = at(x);
         if (isFinite(s.du) && isFinite(s.dv)) {
             s.du = back.x * s.du;
@@ -49,15 +46,26 @@ Shape flatten(const UvSurface& surface, Vec2 scale, Vec2 size)
         s.du = s.dv = {};
         if (const double k = -dot(b, c) / dot(b, b); k > 0) c = 1 / (1 + k) * (c + k * b);
         const auto lengthFor = [&](Vec2 d) {
-            return std::min(1.0, 1e-5 / shareOf(d, size)) * norm(d);
+            return std::min(1.0, farthest / shareOf(d, size)) * norm(d);
         };
+        const double longestB = norm(b), longestC = norm(c);
         double lengthB = lengthFor(b), lengthC = lengthFor(c);
         if (dot(b, c) > 1e-6 * norm(b) * norm(c)) lengthB = lengthC = std::min(lengthB, lengthC);
         b = lengthB / norm(b) * b;
         c = lengthC / norm(c) * c;
+        if (cross(b, c) == 0 || !std::isfinite(cross(b, c))) return s;
+        Point3 toB = at(x + b).p - s.p, toC = at(x + c).p - s.p;
+        // Near a pole the same step is shorter in space, so there is more noise in it.
+        const auto lengthen = [&](Vec2& step, double longest, Point3& way) {
+            const double more =
+                std::min({longest / norm(step), farthest * norm(size) / norm(way), 10.0});
+            if (!(farthest > LEAST && more > 2)) return;
+            step = more * step;
+            way = at(x + step).p - s.p;
+        };
+        lengthen(b, longestB, toB);
+        lengthen(c, longestC, toC);
         const double area2 = cross(b, c);
-        if (area2 == 0 || !std::isfinite(area2)) return s;
-        const Point3 toB = at(x + b).p - s.p, toC = at(x + c).p - s.p;
         s.du = 1 / area2 * (c.y * toB - b.y * toC);
         s.dv = 1 / area2 * (b.x * toC - c.x * toB);
         return s;
@@ -513,6 +521,11 @@ Domain enclose(const std::vector<Vec2>& points, std::vector<Segment> segments, I
     return {size, scale, std::move(first), std::move(mesh)};
 }
 
+double shareOf(Vec2 step, Vec2 size)
+{
+    return std::max(std::abs(step.x) / size.x, std::abs(step.y) / size.y);
+}
+
 std::vector<Probe> probesIn(const Cdt& mesh)
 {
     std::vector<double> areas{0}; // of all triangles up to there
@@ -541,7 +554,7 @@ Region regionOf(Part part, const std::vector<Place>& places)
 {
     divideAtPoles(part);
     Domain domain = enclose(part.points, part.segments, Interior::Left);
-    Region region{{std::move(domain.mesh), {}, {}}, {}, {}, part.width, part.height};
+    Region region{{std::move(domain.mesh), {}, {}}, {}, {}, part.width, part.height, part.noise};
     Cdt& mesh = region.mesh.flat;
     for (Triangle& t : mesh.T)
         if (t.mat == 0) t.mat = part.matID;
@@ -550,7 +563,7 @@ Region regionOf(Part part, const std::vector<Place>& places)
     Vec2 scale = domain.scale;
     const auto lookFromAbove = [&] {
         region.size = {std::abs(scale.x) * domain.size.x, scale.y * domain.size.y};
-        region.shape = flatten(part.surface, scale, region.size);
+        region.shape = flatten(part.surface, scale, region.size, part.noise);
     };
     for (int round = 0; round < 2; ++round) {
         lookFromAbove();
@@ -633,7 +646,7 @@ void SurfaceSizes::look(int r)
 {
     const Region& region = regions_[r];
     surveys_[r] = survey(region.mesh, region.shape, Sizes(*h_),
-                         {maxTurn_, leastRadius_[r], region.width, region.height});
+                         {maxTurn_, leastRadius_[r], region.width, region.height, region.noise});
     Point3 low = region.mesh.spots[region.mesh.flat.T[0].v[0]].p, high = low;
     for (const auto& triangle : surveys_[r].triangles)
         for (const Point3 p : triangle) {
@@ -695,8 +708,8 @@ void SurfaceSizes::lower(const std::vector<Flaw>& flaws, const std::vector<Fold>
         for (int i = 0; i < 3; ++i)
             longest = std::max(longest, norm(flaw.where[next(i)] - flaw.where[i]));
         for (const Point3 p : flaw.where) {
-            const double h = sizes_(p);
-            sources_.push_back({p, 0.5 * (longest > 0 ? std::min(h, longest) : h)});
+            const double h = sizes_(p), lower = 0.5 * (longest > 0 ? std::min(h, longest) : h);
+            sources_.push_back({p, std::max(lower, std::min(h, 20 * regions_[r].noise))});
         }
     }
     for (const Flaw& flaw : flaws) hadFlaws_[flaw.region] = true;
@@ -712,18 +725,22 @@ void SurfaceSizes::lower(const std::vector<Flaw>& flaws, const std::vector<Fold>
 /// How often to lower the sizes because of flaws.
 constexpr int MOST_TRIES = 6, MOST_TRIES_AT_FOLDS = 4;
 
+struct Filling {
+    std::vector<SurfaceMesh> meshes;
+    bool isComplete = true; ///< otherwise the front got lost in the last mesh
+};
+
 /// Fills the regions with triangles of these sizes. Returns nothing if it lowers the sizes because
 /// h is much smaller somewhere than it seemed.
-std::optional<std::vector<SurfaceMesh>> fill(const std::vector<Region>& regions,
-                                             const std::vector<Tip>& tips, SurfaceSizes& sizes,
-                                             int sweeps)
+std::optional<Filling> fill(const std::vector<Region>& regions, const std::vector<Tip>& tips,
+                            SurfaceSizes& sizes, int sweeps)
 {
     const auto sizeAt = [&](Point3 p) { return sizes()(p); };
     const double expected = sizes.expectedTriangles();
-    std::vector<SurfaceMesh> meshes;
+    Filling all;
     for (const Region& region : regions) {
-        meshes.push_back(region.mesh);
-        SurfaceMesh& mesh = meshes.back();
+        all.meshes.push_back(region.mesh);
+        SurfaceMesh& mesh = all.meshes.back();
         const int old = int(mesh.spots.size());
         std::vector<Tip> own;
         for (int v = 0; v < old; ++v) {
@@ -742,14 +759,16 @@ std::optional<std::vector<SurfaceMesh>> fill(const std::vector<Region>& regions,
         // the place.
         if (!sheet.run(2 * (expected + double(mesh.flat.T.size())) + 1e4)) {
             const std::vector<std::array<Point3, 3>> triangles = trianglesOf(mesh);
-            if (areaOf(triangles) > 4 * sizes.area())
-                throw Error(ErrorCode::SamplingFailed, "the surface is not smooth");
+            if (sheet.isLost() || areaOf(triangles) > 4 * sizes.area()) {
+                all.isComplete = false;
+                return all;
+            }
             sizes.lookAgain(triangles);
             return {};
         }
         sheet.smooth(old, sweeps);
     }
-    return meshes;
+    return all;
 }
 
 /// Joins the meshes where they have the same places.
@@ -841,7 +860,9 @@ TriMesh triangulate(Patchwork outline, const Cutter& cut, const SizeField& h,
 {
     SurfaceSizes sizes(h, std::move(outline.regions), options);
     std::optional<std::vector<Tip>> tips;
+    const double first = std::max(sizes.expectedTriangles(), 1e4);
     int tries = 0;
+    std::size_t before = 0; // the flaws in the last try
     for (int round = 0;; ++round) {
         requireFew(sizes.expectedTriangles());
         std::vector<Sample> surprises;
@@ -852,21 +873,32 @@ TriMesh triangulate(Patchwork outline, const Cutter& cut, const SizeField& h,
         }
         if (!tips) tips = findTips(surface);
         if (!tips->empty()) surface = cut(sizes(), *tips, surprises);
-        if (const auto meshes = fill(surface.regions, *tips, sizes, options.smoothingSweeps)) {
-            const std::vector<Flaw> flaws = findFlaws(*meshes);
-            if (flaws.empty()) return join(*meshes, surface.places, sizes());
-            const std::vector<Fold> folds = findFolds(flaws, surface.regions, *meshes);
+        const auto filling = fill(surface.regions, *tips, sizes, options.smoothingSweeps);
+        const std::vector<Flaw> flaws = filling ? findFlaws(filling->meshes) : std::vector<Flaw>{};
+        if (filling && filling->isComplete && flaws.empty())
+            return join(filling->meshes, surface.places, sizes());
+        if (!flaws.empty()) {
+            const std::vector<Fold> folds = findFolds(flaws, surface.regions, filling->meshes);
             ++tries;
             if (!folds.empty() && tries >= MOST_TRIES_AT_FOLDS)
                 failAt(ErrorCode::SamplingFailed, folds[0].what, folds[0].p);
-            if (tries == MOST_TRIES) {
+            // If there are ever more of them, or if the surface is full of such sharp bends that
+            // it takes far more triangles than it seemed, smaller ones are no solution.
+            bool isHopeless = tries == MOST_TRIES;
+            if (tries > 1 && flaws.size() > std::max<std::size_t>(1000, 10 * before))
+                isHopeless = true;
+            before = flaws.size();
+            if (!isHopeless) {
+                sizes.lower(flaws, folds);
+                isHopeless = sizes.expectedTriangles() > 100 * first;
+            }
+            if (isHopeless) {
                 const auto& [a, b, c] = flaws[0].where;
                 failAt(ErrorCode::TooCoarse,
                        "the surface bends too sharply, or its segments are too long,",
                        1.0 / 3 * (a + b + c));
             }
-            sizes.lower(flaws, folds);
-        } else if (round > 3 * MOST_ROUNDS) {
+        } else if (filling || round > 3 * MOST_ROUNDS) {
             throw Error(ErrorCode::SamplingFailed, "the surface is not smooth");
         }
     }

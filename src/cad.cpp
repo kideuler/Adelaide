@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
 namespace adelaide::detail {
 
@@ -76,6 +77,14 @@ double largestNumber(const Adaptor3d_Curve& curve)
     default: return ends;
     }
 }
+
+/// How far a line or a circle moves per unit of its parameter.
+std::optional<double> constantSpeed(const Adaptor3d_Curve& curve)
+{
+    if (curve.GetType() == GeomAbs_Line) return 1;
+    if (curve.GetType() == GeomAbs_Circle) return curve.Circle().Radius();
+    return {};
+}
 } // namespace
 
 EdgeCurve::EdgeCurve(const TopoDS_Edge& edge, int id, const Sizes& sizes)
@@ -88,7 +97,10 @@ EdgeCurve::EdgeCurve(const TopoDS_Edge& edge, int id, const Sizes& sizes)
         const double u = i < knots.Upper() ? knots(i) : curve_.LastParameter();
         if (u <= ruler_.parameter(ruler_.size() - 1)) continue;
         joints.push_back(ruler_.size() - 1);
-        ruler_.extend(placeAt(), u, sizes);
+        if (const std::optional<double> speed = constantSpeed(curve_))
+            ruler_.extend(u, *speed * (u - ruler_.parameter(ruler_.size() - 1)));
+        else
+            ruler_.extend(placeAt(), u, sizes);
     }
     if (!(length() <= HUGE_LENGTH))
         failAtEdge(ErrorCode::SamplingFailed, id, "is infinitely long or not defined everywhere");

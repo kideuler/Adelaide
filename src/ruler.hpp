@@ -1,10 +1,12 @@
 // Measures curves along their length (docs/algorithm.md, section 3).
 #pragma once
 
+#include "middle.hpp"
 #include "point3.hpp"
 #include "sizes.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <vector>
 
@@ -14,13 +16,22 @@ namespace adelaide::detail {
 /// a parameter into a Point3. It is always the same one.
 class Ruler {
 public:
-    explicit Ruler(double start) : u_{start}, s_{0} {}
+    /// Two looks at the same place on the curve can be so far from each other.
+    explicit Ruler(double start, double noise = 0) : noise_(noise), u_{start}, s_{0} {}
 
     /// Extends the table to parameter `to`. The curve is smooth up to there.
     template <class Curve>
     void extend(const Curve& curve, double to, const Sizes& sizes)
     {
-        add(curve, curve(u_.back()), to, curve(to), sizes, 0);
+        const double from = u_.back();
+        add(curve, stepBetween(curve, from, curve(from), to, curve(to)), sizes, 0);
+    }
+
+    /// The same for a part of the curve with constant speed that is known to be so long.
+    void extend(double to, double length)
+    {
+        u_.push_back(to);
+        s_.push_back(s_.back() + length);
     }
 
     double length() const { return s_.back(); }
@@ -40,7 +51,8 @@ public:
     {
         const double u = parameterAt(from), v = parameterAt(to);
         const auto part = [&](double a, double b) {
-            return lengthOf(curve(a), curve(0.5 * (a + b)), curve(b), 1);
+            const Point3 p = curve(a), q = curve(0.5 * (a + b)), r = curve(b);
+            return 2 * (norm(q - p) + norm(r - q)) - norm(r - p);
         };
         const std::size_t first = std::upper_bound(u_.begin(), u_.end(), u) - u_.begin(),
                           end = std::lower_bound(u_.begin(), u_.end(), v) - u_.begin();
@@ -49,39 +61,74 @@ public:
     }
 
 private:
-    /// The length of a short curve through three points: that of the chords, and a bit more. With
-    /// twice as many chords the error is about a quarter, so the sum would end at a third more.
-    static double lengthOf(Point3 a, Point3 b, Point3 c, double more = 1.0 / 3)
+    /// A step along the curve: its ends and a place near its middle, at this part of the way.
+    struct Step {
+        double from, to, part;
+        Point3 a, b, c;
+
+        double middle() const { return from + part * (to - from); }
+        double length() const { return norm(b - a) + norm(c - b); }
+    };
+
+    template <class Curve>
+    Step stepBetween(const Curve& curve, double from, Point3 a, double to, Point3 c)
     {
-        const double two = norm(b - a) + norm(c - b);
-        return two + more * (two - norm(c - a));
+        Step step{from, to, nearMiddle_(), a, a, c};
+        step.b = curve(step.middle());
+        return step;
     }
 
-    /// Extends the table to parameter u in steps so small that the curve is almost straight, and
-    /// that its speed hardly changes: between two entries a place is wrong by |a - b| / 8. But not
-    /// all curves get straight, however small the steps are.
-    template <class Curve>
-    void add(const Curve& curve, Point3 first, double u, Point3 last, const Sizes& sizes, int depth)
+    /// Whether the curve is not straight there, or its speed changes: between two entries of the
+    /// table a place is wrong by about uneven / 8.
+    bool isBent(const Step& s, double h) const
     {
-        const double uMiddle = 0.5 * (u_.back() + u);
-        const Point3 middle = curve(uMiddle);
-        const double a = norm(middle - first), b = norm(last - middle);
-        const bool isFinite = a + b <= HUGE_LENGTH;
-        const double h = isFinite ? sizes(middle) : 1;
-        const bool isUneven = std::abs(a - b) > std::min(0.004 * h, 0.1 * (a + b));
-        const bool coarse = a + b > 1e-4 * h && a + b < MAX_PIECES * h &&
-                            (isUneven || a + b > 1.0001 * norm(last - first));
-        if (isFinite && (depth < 3 || (coarse && depth < 20 && bent_ < 10000))) {
-            add(curve, first, uMiddle, middle, sizes, depth + 1);
-            add(curve, middle, u, last, sizes, depth + 1);
-        } else {
-            if (coarse) ++bent_;
-            const double longer = a + b > 0 ? lengthOf(first, middle, last) / (a + b) : 1;
-            u_.push_back(uMiddle);
-            s_.push_back(s_.back() + longer * a);
-            u_.push_back(u);
-            s_.push_back(s_.back() + longer * b);
+        const double a = norm(s.b - s.a), b = norm(s.c - s.b), chord = norm(s.c - s.a),
+                     bulge = norm(s.b - (s.a + s.part * (s.c - s.a))),
+                     uneven = 0.5 * std::abs(a / s.part - b / (1 - s.part));
+        return a + b > 1e-4 * h && bulge > 3 * noise_ &&
+               (uneven > std::min(0.004 * h, 0.1 * (a + b)) || a + b > 1.0001 * chord);
+    }
+
+    /// Extends the table by a step. It is divided until both of its halves are straight: a single
+    /// one can seem so by chance. But not all curves get straight, however small the steps are.
+    /// They are not longer than h either, unless there would be more than about a thousand of them.
+    template <class Curve>
+    void add(const Curve& curve, const Step& step, const Sizes& sizes, int depth)
+    {
+        const double u = step.middle();
+        const std::array<Step, 2> halves{stepBetween(curve, step.from, step.a, u, step.b),
+                                         stepBetween(curve, u, step.b, step.to, step.c)};
+        bool isCoarse = depth < 2;
+        double bent = 0, pieces = 0;
+        for (const Step& half : halves) {
+            const double length = half.length();
+            if (!(length <= HUGE_LENGTH)) continue;
+            const double h = sizes(half.b);
+            if (length >= MAX_PIECES * h) continue;
+            pieces += length / h;
+            bent += isBent(half, h);
+            isCoarse = isCoarse || bent > 0 || (length > h && depth < 9);
         }
+        if (isCoarse && depth < 19 && bent_ < 10000 + 100 * pieces_) {
+            for (const Step& half : halves) add(curve, half, sizes, depth + 1);
+            return;
+        }
+        bent_ += bent;
+        pieces_ += pieces;
+        for (const Step& half : halves) add(half);
+    }
+
+    /// Adds a step that is short enough. A piece of a curve is longer than its chord, by about the
+    /// third power of its length. The chord of both pieces tells by how much.
+    void add(const Step& s)
+    {
+        const double a = norm(s.b - s.a), b = norm(s.c - s.b), less = a + b - norm(s.c - s.a);
+        const auto lengthOf = [&](double one, double other) {
+            return one + std::min(1.0, one * one / (3 * other * (one + other))) * less;
+        };
+        const bool isMoving = a > 0 && b > 0;
+        extend(s.middle(), isMoving ? lengthOf(a, b) : a);
+        extend(s.to, isMoving ? lengthOf(b, a) : b);
     }
 
     static double interpolate(const std::vector<double>& x, const std::vector<double>& y, double at)
@@ -92,8 +139,11 @@ private:
         return y[k - 1] + (y[k] - y[k - 1]) * (at - x[k - 1]) / (x[k] - x[k - 1]);
     }
 
+    double noise_;
     std::vector<double> u_, s_; // parameters, and the length of the curve up to there
-    int bent_ = 0;              // the number of the smallest steps that are not straight
+    double bent_ = 0;           // the number of the smallest steps that are not straight
+    double pieces_ = 0;         // about how many pieces the curve will get
+    NearMiddle nearMiddle_;
 };
 
 } // namespace adelaide::detail

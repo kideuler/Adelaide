@@ -22,6 +22,8 @@ struct SurveyRules {
     double leastRadius = 0.1;
     /// The box around the domain is divided in so many parts at least, in both directions.
     double width = 8, height = 8;
+    /// Two looks at the same place can be so far from each other.
+    double noise = 0;
 };
 
 /// Throws an Error that tells where something is wrong.

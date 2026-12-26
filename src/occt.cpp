@@ -2,6 +2,7 @@
 // else see shell.cpp.
 #include "cad.hpp"
 #include "environment.hpp"
+#include "middle.hpp"
 #include "shell.hpp"
 #include "striptree.hpp"
 #include "triangulate.hpp"
@@ -89,7 +90,8 @@ Point3 planeNormal(const TopoDS_Face& face, double h, double tolerance)
     constexpr int N = 8;
     for (int i = 0; i <= N && !isPlane; ++i)
         for (int j = 0; j <= N; ++j) {
-            const gp_Vec d(middle, surface.Value(u0 + (u1 - u0) * i / N, v0 + (v1 - v0) * j / N));
+            const gp_Vec d(middle, surface.Value(u0 + (u1 - u0) * detail::spread(i, N),
+                                                 v0 + (v1 - v0) * detail::spread(j, N)));
             height = std::max(height, std::abs(d.Dot(normal)));
             size = std::max(size, d.Magnitude());
         }

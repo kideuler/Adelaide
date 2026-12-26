@@ -1,7 +1,9 @@
 #include "shell.hpp"
 #include "cad.hpp"
+#include "middle.hpp"
 #include "patchwork.hpp"
 #include "striptree.hpp"
+#include "triangulate.hpp"
 
 #include <BRepAdaptor_Surface.hxx>
 #include <BRep_Tool.hxx>
@@ -253,10 +255,15 @@ Shell::Shell(const std::vector<MaterialFace>& faces, const Sizes& sizes, const O
         TopExp::MapShapes(f.face, TopAbs_EDGE, edges_);
         TopExp::MapShapes(f.face, TopAbs_VERTEX, vertices_);
     }
+    double largest = 0, least = HUGE_LENGTH;
     for (int i = 1; i <= vertices_.Extent(); ++i) {
-        points_.push_back(placeOf(vertices_(i)));
+        const Point3 p = placeOf(vertices_(i));
+        points_.push_back(p);
         first_.push_back(i - 1);
+        largest = std::max({largest, std::abs(p.x), std::abs(p.y), std::abs(p.z)});
+        least = std::min(least, sizes_(p));
     }
+    requireExact(largest, least);
     isUsed_.resize(edges_.Extent() + 1, false);
     isAtPole_ = isUsed_;
     neighbours_.resize(isUsed_.size());
@@ -290,7 +297,7 @@ bool Shell::isSamePlace(const Cuts& cuts, int a, int b, double near) const
     if (std::abs(curve.length() - other.length()) > 1e-2 * curve.length()) return false;
     std::array<double, CHECKS> onA, onB;
     for (int k = 0; k < CHECKS; ++k) {
-        onA[k] = (k + 0.5) / CHECKS * curve.length();
+        onA[k] = spread(k + 1, CHECKS + 1) * curve.length();
         onB[k] = other.closestTo(curve.at(onA[k]));
         if (norm(other.at(onB[k]) - curve.at(onA[k])) > near) return false;
     }
@@ -367,7 +374,7 @@ void Shell::match(Use& use, const UvSurface& surface, const TopoDS_Edge& edge,
     const auto gap = [&] {
         double most = 0;
         for (int k = 0; k < CHECKS; ++k) {
-            const double along = (k + 0.5) / CHECKS * length;
+            const double along = spread(k + 1, CHECKS + 1) * length;
             most = std::max(most, norm(surface(uvAt(use, line, along)).p - line.curve.at(along)));
         }
         return most;
@@ -390,7 +397,7 @@ void Shell::match(Use& use, const UvSurface& surface, const TopoDS_Edge& edge,
         constexpr int LOOKS = 32;
         bool isEasy = true;
         for (int k = 0; k < LOOKS && isEasy; ++k) {
-            const double along = (k + 0.5) / LOOKS * length;
+            const double along = spread(k + 1, LOOKS + 1) * length;
             isEasy = closestTo(surface, line.curve.at(along), uvAt(use, line, along)).has_value();
         }
         if (isEasy) {
@@ -450,7 +457,8 @@ void Shell::addFace(const MaterialFace& f, const Cuts& cuts)
             Geom2dAdaptor_Curve(use.curve, use.first, use.last).GetType() == GeomAbs_Line;
         constexpr int LOOKS = 16;
         for (int k = 0; k <= LOOKS; ++k) {
-            const Vec2 x = toVec2(use.curve->Value(use.first + (use.last - use.first) * k / LOOKS));
+            const double t = use.first + (use.last - use.first) * spread(k, LOOKS);
+            const Vec2 x = toVec2(use.curve->Value(t));
             if (!(std::abs(x.x) <= HUGE_LENGTH && std::abs(x.y) <= HUGE_LENGTH))
                 failAtEdge(ErrorCode::SamplingFailed, use.edge,
                            "is infinitely long in the (u, v) plane of its face");

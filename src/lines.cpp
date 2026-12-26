@@ -1,5 +1,6 @@
 #include "lines.hpp"
 #include "boxtree.hpp"
+#include "middle.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -31,15 +32,23 @@ std::vector<double> divideOne(const Line& line, const Sizes& sizes, const std::v
     }
 
     // Each piece turns into a straight line. That must not be much shorter than the piece: a circle
-    // gets at least three of them.
+    // gets at least three of them. But it may leave out waves that are much smaller than the piece.
+    const auto hasOnlySmallWaves = [&](double from, double to) {
+        const Point3 a = line.at(from), way = line.at(to) - a;
+        for (int k = 1; k < 20; ++k) {
+            const Point3 q = line.at(from + spread(k, 20) * (to - from)) - a;
+            const double along = std::clamp(dot(q, way) / dot(way, way), 0.0, 1.0);
+            if (norm(q - along * way) > 0.05 * (to - from)) return false;
+        }
+        return true;
+    };
     std::vector<double> all;
     double last = line.from;
     const std::function<void(double, int)> add = [&](double to, int depth) {
         const double from = last, chord = norm(line.at(to) - line.at(from));
-        const int n = depth > 10 || chord > 0.8 * (to - from) ? 1
-                      : chord > 0.3 * (to - from)             ? 2
-                                                              : 3;
-        if (n == 1) return all.push_back(last = to);
+        const int n = chord > 0.3 * (to - from) ? 2 : 3;
+        if (depth > 10 || chord > 0.8 * (to - from) || (n == 2 && hasOnlySmallWaves(from, to)))
+            return all.push_back(last = to);
         for (int i = 1; i <= n; ++i) add(from + (to - from) * i / n, depth + 1);
     };
     for (const double to : ends) add(to, 0);
@@ -61,6 +70,17 @@ Box boxOf(const Piece& q)
     return {Point3{std::min(q.a.x, q.b.x), std::min(q.a.y, q.b.y), std::min(q.a.z, q.b.z)} - margin,
             Point3{std::max(q.a.x, q.b.x), std::max(q.a.y, q.b.y), std::max(q.a.z, q.b.z)} +
                 margin};
+}
+
+/// Whether a part of a line stays at least so far away from p. This is much faster than to look for
+/// the closest place: no place is farther from the middle than half of the length.
+bool staysAway(const Line& line, double from, double to, Point3 p, double distance, int depth = 0)
+{
+    const double middle = 0.5 * (from + to), away = norm(line.at(middle) - p);
+    if (away < distance || depth > 4) return false;
+    return away - 0.5 * (to - from) > distance ||
+           (staysAway(line, from, middle, p, distance, depth + 1) &&
+            staysAway(line, middle, to, p, distance, depth + 1));
 }
 
 /// Finds where lines need points opposite to those on other lines.
@@ -119,6 +139,11 @@ bool Matcher::look()
             if (q.line == line || (line == NONE && (place == other.start || place == other.end)))
                 return;
             const double reach = 1.5 * norm(q.bulge);
+            if (line != NONE) {
+                const auto known = beside_[line].find(q.line);
+                if (known != beside_[line].end() && known->second >= reach) return;
+            }
+            if (staysAway(other, q.from, q.to, p, reach)) return;
             const auto [distance, along] = closest(other.at, q.from, q.to, p);
             if (!(distance > 0) || distance >= reach) return;
             if (std::min(along - q.from, q.to - along) < 0.5 * distance) return; // near a point
@@ -165,6 +190,7 @@ std::set<double> Matcher::placesOn(int line) const
             const Point3 p = lines_[other].at(ends_[other][i]);
             Touch best{0, reach};
             tree.search(p, best.distance, [&](int k) {
+                if (staysAway(l, pieces[k].from, pieces[k].to, p, best.distance)) return;
                 const auto [distance, along] = closest(l.at, pieces[k].from, pieces[k].to, p);
                 if (distance < best.distance) best = {along, distance};
             });

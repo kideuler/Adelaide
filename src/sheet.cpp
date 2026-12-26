@@ -160,7 +160,8 @@ double Tip::lengthOf(const std::vector<Ring>& rings, double distance)
 Sheet::Sheet(SurfaceMesh& mesh, const Shape& shape, std::function<double(Point3)> h,
              std::vector<Tip> tips)
     : all_(mesh), mesh_(mesh.flat), spots_(mesh.spots), shape_(shape), h_(std::move(h)),
-      tips_(std::move(tips)), state_(mesh.flat.T.size()), radius_(mesh.flat.T.size())
+      tips_(std::move(tips)), state_(mesh.flat.T.size()), radius_(mesh.flat.T.size()),
+      before_(mesh.flat.T.size())
 {
     flipAll(false);
     if (std::all_of(mesh.isAtPole.begin(), mesh.isAtPole.end(), [](bool is) { return is; })) seed();
@@ -363,6 +364,7 @@ int Sheet::find(int t, int i, Vec2 x) const
         const Side other = mesh_.across({t, i});
         t = other.t;
         i = other.i;
+        ++steps_;
     }
 }
 
@@ -600,9 +602,11 @@ bool Sheet::step()
 bool Sheet::run(double most)
 {
     while (step())
-        if (double(mesh_.T.size()) > most) return false;
+        if (double(mesh_.T.size()) > most || isLost()) return false;
     return true;
 }
+
+bool Sheet::isLost() const { return steps_ > 1e7 + 1000 * double(mesh_.T.size() - before_); }
 
 // ---- Smoothing ----
 

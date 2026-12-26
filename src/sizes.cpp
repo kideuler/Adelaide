@@ -81,6 +81,13 @@ Box boxAround(const std::array<Point3, 3>& t)
 
 } // namespace
 
+double distance(Point3 p, const std::array<Point3, 3>& triangle)
+{
+    const auto& [a, b, c] = triangle;
+    const auto [u, v, w] = closestPlace(p, a, b, c);
+    return norm(u * a + v * b + w * c - p);
+}
+
 MeshFunction::MeshFunction(const TriMesh& mesh, const std::vector<double>& values)
 {
     triangles_.reserve(mesh.triangles.size());
@@ -153,6 +160,7 @@ private:
     std::array<Quad, 2> halvesOf(const std::array<Sample, 3>& t) const;
     bool halve(Quad& q, Quad& other) const;
     void visit(const Quad& q);
+    std::vector<std::pair<std::size_t, double>> chooseFromDomain(std::minstd_rand& random) const;
     double guessRest(std::minstd_rand& random, int tries = 1) const;
 
     static double areaOf(const Quad& q)
@@ -269,6 +277,43 @@ double Sizes::Look::guess() const
     return guessRest(random, 3);
 }
 
+/// Triangles of the domain that are still to be visited, and how many of them each one stands for.
+/// If there are very many, only some are chosen at random, by what one of their corners tells.
+std::vector<std::pair<std::size_t, double>>
+Sizes::Look::chooseFromDomain(std::minstd_rand& random) const
+{
+    std::vector<std::pair<std::size_t, double>> chosen;
+    const std::size_t rest = domain_.size() - next_;
+    if (rest <= 20000) {
+        for (std::size_t k = next_; k < domain_.size(); ++k) chosen.push_back({k, 1});
+        return chosen;
+    }
+    // The area and the number of triangles in each of them, and in all
+    std::vector<std::array<double, 2>> each;
+    std::array<double, 2> all{1e-300, 1e-300};
+    Sample last{{}, std::numeric_limits<double>::quiet_NaN()}; // often the same for two of them
+    double size = 0;
+    for (std::size_t k = next_; k < domain_.size(); ++k) {
+        const auto& [a, b, c] = domain_[k];
+        if (a.value != last.value || norm(a.p - last.p) > 0) {
+            last = a;
+            size = sizes_.lower(a);
+        }
+        const double area = 0.5 * norm(cross(b.p - a.p, c.p - a.p));
+        each.push_back({area, countTriangles(area, size)});
+        for (const int i : {0, 1}) all[i] += each.back()[i];
+    }
+    double passed = double(random()) / (double(random.max()) + 1);
+    for (std::size_t k = 0; k < rest; ++k) {
+        const double chance = std::min(5000 * (each[k][0] / all[0] + each[k][1] / all[1]), 1.0);
+        passed += chance;
+        if (passed < 1) continue;
+        passed -= 1;
+        chosen.push_back({next_ + k, 1 / chance});
+    }
+    return chosen;
+}
+
 /// About how many triangles there will be in what is still to be visited. It is divided in the same
 /// way, but only a few hundred parts are kept each time, chosen at random. One that is kept with
 /// the chance p stands for 1/p parts. The result is the mean of so many tries. See
@@ -304,10 +349,10 @@ double Sizes::Look::guessRest(std::minstd_rand& random, int tries) const
     std::vector<Part> start;
     for (const Quad& q : ahead_) start.push_back({q, 1});
     std::vector<std::vector<Part>> all(tries, start);
-    for (std::size_t k = next_; k < domain_.size(); ++k) {
+    for (const auto& [k, weight] : chooseFromDomain(random)) {
         const std::array<Quad, 2> halves = halvesOf(domain_[k]);
         for (std::vector<Part>& parts : all) {
-            for (const Quad& q : halves) parts.push_back({q, 1});
+            for (const Quad& q : halves) parts.push_back({q, weight});
             if (parts.size() > 10000) thinOut(parts);
         }
     }
@@ -337,7 +382,7 @@ Sizes::Sizes(const SizeField& h, const std::vector<std::array<Point3, 3>>& domai
     bends_ = std::move(bends);
     bendTree_ = BoxTree(bends_, [&](const Bend& bend) {
         Box box = boxAround(bend.where);
-        box.offset = bend.most / bendSlope();
+        box.offset = bend.most / bendSlope() - bend.away;
         return box;
     });
     if (!h.function_) {
@@ -457,9 +502,8 @@ double Sizes::lower(const Sample& wanted) const
     });
     reach = size / bendSlope();
     bendTree_.search(p, reach, [&](int k) {
-        const auto& [a, b, c] = bends_[k].where;
-        const auto [u, v, w] = closestPlace(p, a, b, c);
-        const double limit = bends_[k].most + bendSlope() * norm(u * a + v * b + w * c - p);
+        const auto& [where, most, away] = bends_[k];
+        const double limit = most + bendSlope() * std::max(distance(p, where) - away, 0.0);
         if (limit < size) {
             size = limit;
             reach = size / bendSlope();
@@ -468,8 +512,8 @@ double Sizes::lower(const Sample& wanted) const
     return size;
 }
 
-/// A bend lowers the sizes around it even if the slope is infinite, because the places on the
-/// surface are not exactly in the triangles.
+/// A bend lowers the sizes around it even if the slope is infinite: how far the surface is from the
+/// triangles is not known exactly.
 double Sizes::bendSlope() const { return std::min(slope_, 1.0); }
 
 // ---- Lines ----

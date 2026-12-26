@@ -747,6 +747,34 @@ TEST(CurvedFaces, SpiralsThatWindMoreThanOnce)
     }
 }
 
+TEST(CurvedFaces, DentsInStepWithThePlacesThatAreLookedAt)
+{
+    // The border of this unit square is flat, and so is the surface between its 8 x 8 dents. If the
+    // places were evenly spaced, all of them could be there, and it would look like a plane.
+    constexpr int STEPS = 16, POLES = 2 * STEPS + 2;
+    const auto placeOf = [](int pole) { // two at each knot, so the surface is smooth
+        return std::clamp((pole / 2 + (pole % 2 ? 1 : -1) / 3.0) / STEPS, 0.0, 1.0);
+    };
+    NCollection_Array2<gp_Pnt> poles(1, POLES, 1, POLES);
+    for (int i = 0; i < POLES; ++i)
+        for (int j = 0; j < POLES; ++j)
+            poles(i + 1, j + 1) =
+                gp_Pnt(placeOf(i), placeOf(j), i / 2 % 2 == 1 && j / 2 % 2 == 1 ? -0.03 : 0);
+    NCollection_Array1<double> knots(1, STEPS + 1);
+    NCollection_Array1<int> multiplicities(1, STEPS + 1);
+    multiplicities.Init(2);
+    multiplicities(1) = multiplicities(STEPS + 1) = 4;
+    for (int k = 0; k <= STEPS; ++k) knots(k + 1) = k;
+    const TopoDS_Face face = BRepBuilderAPI_MakeFace(
+        new Geom_BSplineSurface(poles, knots, knots, multiplicities, multiplicities, 3, 3), 1e-7);
+    const TriMesh mesh = triangulate(face, 0.05);
+    checkSurface(mesh, 1, false);
+    std::set<std::pair<int, int>> dents;
+    for (const Point3 p : mesh.points)
+        if (p.z < -0.025) dents.insert({int(8 * p.x), int(8 * p.y)});
+    EXPECT_EQ(dents.size(), 64);
+}
+
 TEST(CurvedFaces, CreaseInside)
 {
     // The surface has a sharp edge at u = 1, but the face does not say so.

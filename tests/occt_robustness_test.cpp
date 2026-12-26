@@ -233,6 +233,30 @@ TEST(FaceLimits, SurfaceThatCannotBeEvaluated)
 
 // ---- Numbers ----
 
+TEST(FaceLimits, FarFromTheOrigin)
+{
+    // A square that is not parallel to any axis.
+    const auto squareAt = [](double far) {
+        gp_Trsf tilt, there;
+        tilt.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(1, 2, 3)), 1);
+        there.SetTranslation(gp_Vec(far, -0.5 * far, 0.7 * far));
+        const TopoDS_Face square = faceOf(rectangleWire(0, 0, 1, 1));
+        return TopoDS::Face(BRepBuilderAPI_Transform(square, there * tilt, true).Shape());
+    };
+    for (const double far : {1e3, 1e9, 5e10}) { // there the coordinates are multiples of 1e-5
+        SCOPED_TRACE(far);
+        const TriMesh mesh = triangulate(squareAt(far), 0.1);
+        EXPECT_NEAR(areaOf(mesh), 1, 1e-3);
+        EXPECT_NEAR(double(mesh.segments.size()), 40, 4);
+        EXPECT_GT(measure(mesh).minAngle, 30);
+    }
+    for (const double far : {1e12, 1e15}) {
+        SCOPED_TRACE(far);
+        expectError(ErrorCode::InvalidInput, "h is too small for coordinates as large as these",
+                    [&] { triangulate(squareAt(far), 0.1); });
+    }
+}
+
 TEST(FaceLimits, AnyPlaneTolerance)
 {
     const TopoDS_Face face = faceOf(rectangleWire(0, 0, 1, 1));

@@ -1,6 +1,7 @@
 // Patches of surfaces in, triangles out (docs/algorithm.md, section 12). A surface can be any
 // function of two parameters.
 #include "environment.hpp"
+#include "middle.hpp"
 #include "patchwork.hpp"
 #include "ruler.hpp"
 #include "triangulate.hpp"
@@ -91,9 +92,10 @@ double toleranceFor(const std::vector<Point3>& points, double most)
     return std::ldexp(most, -best);
 }
 
-/// Throws an Error if the function tells derivatives that do not go with its places. The probes are
-/// in a mesh that is `scale` times as large as the (u, v) plane.
-void checkDerivatives(const Surface& surface, const std::vector<Probe>& probes, Vec2 scale)
+/// Throws an Error if the function tells derivatives that do not go with its places, unless that
+/// can be noise. The probes are in a mesh that is `scale` times as large as the (u, v) plane.
+void checkDerivatives(const Surface& surface, const std::vector<Probe>& probes, Vec2 scale,
+                      double noise)
 {
     int right = 0;
     std::vector<Vec2> wrong;
@@ -108,7 +110,7 @@ void checkDerivatives(const Surface& surface, const std::vector<Probe>& probes, 
             const Point3 way = evaluate(surface, x + step).p - s.p,
                          told = step.x * s.du + step.y * s.dv;
             const double length = std::max(norm(way), norm(told));
-            isKnown = isKnown && length > 1e-10 * norm(s.p);
+            isKnown = isKnown && length > std::max(1e-10 * norm(s.p), 20 * noise);
             isRight = isRight && norm(way - told) <= 0.1 * length;
         }
         if (!isKnown) continue;
@@ -123,6 +125,36 @@ void checkDerivatives(const Surface& surface, const std::vector<Probe>& probes, 
                   "the function of the surface returns wrong derivatives, as at u = %.6g, v = %.6g",
                   wrong[0].x, wrong[0].y);
     throw Error(ErrorCode::InvalidInput, text);
+}
+
+/// How far two looks at the same place can be from each other. Three places on a very short way are
+/// evenly spaced if the surface is smooth. It can also stand still and then jump, if it is rounded.
+/// The probes are in a mesh that is `scale` times as large as the (u, v) plane, and about as large
+/// as the unit square. Throws an Error if there is too much noise for h.
+double noiseOf(const Surface& surface, const std::vector<Probe>& probes, Vec2 scale, const Sizes& h)
+{
+    double most = 0;
+    for (std::size_t k = 0; k < probes.size(); k += 4) {
+        const Vec2 x = probes[k].x, way = probes[k].corners[0] - x;
+        const auto at = [&](double part) {
+            const Vec2 y = x + part * way;
+            return evaluate(surface, {y.x / scale.x, y.y / scale.y}).p;
+        };
+        const Point3 p = at(0);
+        double noise = 0, moved = 0;
+        for (double part = 1e-8 / std::max(std::abs(way.x), std::abs(way.y));
+             moved == 0 && part < 0.5; part *= 10) {
+            const Point3 first = at(part) - p, both = at(2 * part) - p;
+            noise = norm(both - 2 * first);
+            moved = norm(first) + norm(both);
+        }
+        if (noise > 0.01 * h(p)) {
+            requireExact(norm(p), h(p)); // it can also come from rounding
+            failAt(ErrorCode::SamplingFailed, "the surface has too much noise for this h", p);
+        }
+        most = std::max(most, noise);
+    }
+    return most;
 }
 
 /// The triangles of a mesh, in groups that are separated by segments.
@@ -205,7 +237,7 @@ private:
 Quilt::Quilt(const std::vector<Patch>& patches, const SizeField& h, const Options& options)
     : patches_(patches), sizes_(h)
 {
-    double least = HUGE_LENGTH, largest = 0;
+    double least = HUGE_LENGTH, largest = 0, noise = 0;
     Point3 low{HUGE_LENGTH, HUGE_LENGTH, HUGE_LENGTH}, high = -1.0 * low;
     const auto evaluateAt = [&](std::size_t k, Vec2 x) {
         const Point3 p = evaluate(patches[k].surface, x).p;
@@ -226,14 +258,17 @@ Quilt::Quilt(const std::vector<Patch>& patches, const SizeField& h, const Option
             const std::vector<Probe> probes = probesIn(mesh);
             for (const Probe& probe : probes)
                 evaluateAt(k, {probe.x.x / domain.scale.x, probe.x.y / domain.scale.y});
+            const double own = noiseOf(patches[k].surface, probes, domain.scale, sizes_);
+            noise = std::max(noise, own);
             if (patches[k].surface.hasDerivatives())
-                checkDerivatives(patches[k].surface, probes, domain.scale);
+                checkDerivatives(patches[k].surface, probes, domain.scale, own);
 
             // Only what is in the domain matters from here on. Its segments do not overlap.
             std::vector<int> index(mesh.P.size(), NONE), number(mesh.S.size(), NONE);
             for (const std::vector<int>& piece : piecesOf(mesh)) {
                 Part part;
                 part.surface = uvSurfaceOf(patches[k].surface);
+                part.noise = own;
                 const int mat = mesh.T[piece[0]].mat;
                 part.matID = mat != 0 ? mat : patches[k].matID;
                 for (const int t : piece)
@@ -270,13 +305,12 @@ Quilt::Quilt(const std::vector<Patch>& patches, const SizeField& h, const Option
             }
             before += int(boundary.points.size());
         });
-    if (least < 1e-12 * largest)
-        throw Error(ErrorCode::InvalidInput, "h is too small for coordinates as large as these");
+    requireExact(largest, least);
 
     std::vector<Point3> positions;
     for (const Place& place : places_) positions.push_back(place.p);
-    tolerance_ = std::max(toleranceFor(positions, std::min(1e-6 * norm(high - low), 1e-3 * least)),
-                          1e-15 * largest);
+    tolerance_ = std::max({toleranceFor(positions, std::min(1e-6 * norm(high - low), 1e-3 * least)),
+                           1e-15 * largest, 2 * noise});
     const std::vector<int> first = weld(positions, tolerance_);
     for (Part& part : parts_)
         for (int& place : part.places) place = first[place];
@@ -305,8 +339,9 @@ void Quilt::findPoles()
             const int place = part.places[part.segments[s].a];
             bool isAtPole = part.places[part.segments[s].b] == place;
             const auto curve = curveOf({k, s, 0, 1});
-            for (const double t : {0.25, 0.5, 0.75})
-                isAtPole = isAtPole && norm(curve(t) - places_[place].p) <= 2 * tolerance_;
+            for (int i = 1; i < 4; ++i)
+                isAtPole =
+                    isAtPole && norm(curve(spread(i, 4)) - places_[place].p) <= 2 * tolerance_;
             part.isAtPole.push_back(isAtPole);
         }
     }
@@ -330,7 +365,7 @@ void Quilt::findJoints()
                 isUsed[part.places[v]] = true;
             if (part.isAtPole[s]) continue;
             const auto curve = curveOf({k, s, 0, 1});
-            Ruler ruler(0);
+            Ruler ruler(0, part.noise);
             ruler.extend(curve, 1, sizes_);
             for (std::size_t i = 1; i < ruler.size(); ++i) {
                 const double from = ruler.parameter(i - 1), to = ruler.parameter(i);
@@ -429,12 +464,13 @@ void Quilt::findSeams()
 bool Quilt::areTogether(const Stretch& a, const Stretch& b) const
 {
     const auto alongA = curveOf(a), alongB = curveOf(b);
-    Ruler rulerA(0), rulerB(0);
+    Ruler rulerA(0, parts_[a.part].noise), rulerB(0, parts_[b.part].noise);
     rulerA.extend(alongA, 1, sizes_);
     rulerB.extend(alongB, 1, sizes_);
     const double length = rulerB.length();
     if (std::abs(rulerA.length() - length) > 0.01 * length) return false;
-    for (const double part : {0.25, 0.5, 0.75}) {
+    for (int k = 1; k < 5; ++k) {
+        const double part = spread(k, 5);
         const Point3 p = alongA(rulerA.parameterAt(part * rulerA.length()));
         // Lengths have small errors. So the place on the other one can be a bit farther along.
         const auto parameterAt = [&](double along) { return rulerB.parameterAt(along); };
@@ -464,7 +500,7 @@ void Quilt::findThinParts()
             if (sum != 0) isThin_[part] = false;
         for (const Stretch& s : seam.sides) {
             if (!isThin_[s.part]) continue;
-            Ruler ruler(0);
+            Ruler ruler(0, parts_[s.part].noise);
             ruler.extend(curveOf(s), 1, sizes_);
             length[s.part] += ruler.length();
         }
@@ -487,7 +523,7 @@ Patchwork Quilt::cut(const Sizes& sizes, const std::vector<Tip>& tips,
     for (const auto& [start, end, sides] : seams_) {
         std::vector<Ruler>& own = rulers.emplace_back();
         for (const Stretch& s : sides) {
-            own.emplace_back(0);
+            own.emplace_back(0, parts_[s.part].noise);
             own.back().extend(curveOf(s), 1, sizes);
         }
         const auto placeAt = [curve = curveOf(sides[0]), k = lines.size(), &rulers](double along) {

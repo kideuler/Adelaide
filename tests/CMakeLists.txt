@@ -23,6 +23,7 @@ add_executable(adelaide_tests
     predicates_test.cpp
     random_test.cpp
     robustness_test.cpp
+    ruler_test.cpp
     sizes_test.cpp
     striptree_test.cpp
     surface_random_test.cpp

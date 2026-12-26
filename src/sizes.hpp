@@ -30,11 +30,15 @@ private:
     BoxTree tree_;
 };
 
-/// A triangle on a surface that is so curved there that edges may be no longer than `most`.
+/// A triangle on a surface that is so curved there that edges may be no longer than `most`. The
+/// surface can be this far away from the triangle.
 struct Bend {
     std::array<Point3, 3> where;
-    double most;
+    double most, away;
 };
+
+/// How far p is from a triangle.
+double distance(Point3 p, const std::array<Point3, 3>& triangle);
 
 /// About how many triangles fill an area if their edges are this long. An equilateral one covers
 /// 0.43 h^2.

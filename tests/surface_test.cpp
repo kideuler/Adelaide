@@ -221,10 +221,10 @@ TEST(Surfaces, ParameterizationDoesNotMatter)
         Mesh1D boundary = PIPE.boundary;
         for (Point3& p : boundary.points)
             p = {(e * p.x - b * p.y) / area, (a * p.y - d * p.x) / area};
-        const TriMesh mesh = triangulate(Patch{[m = m](double u, double v) {
-                                                   const double angle = m[0] * u + m[1] * v;
+        const TriMesh mesh = triangulate(Patch{[n = m](double u, double v) {
+                                                   const double angle = n[0] * u + n[1] * v;
                                                    return Point3{std::cos(angle), std::sin(angle),
-                                                                 m[2] * u + m[3] * v};
+                                                                 n[2] * u + n[3] * v};
                                                },
                                                boundary},
                                          0.2);
@@ -467,7 +467,8 @@ TEST(Surfaces, SizesAreLoweredWhereTheyGrowTooFast)
 
     SizeField fast = h;
     fast.maxGrowth = 2;
-    EXPECT_LT(triangulate(BALL, fast).triangles.size(), 0.95 * mesh.triangles.size());
+    EXPECT_LT(double(triangulate(BALL, fast).triangles.size()),
+              0.95 * double(mesh.triangles.size()));
 }
 
 TEST(Surfaces, AdaptiveLoop)

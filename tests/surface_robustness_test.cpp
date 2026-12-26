@@ -39,12 +39,17 @@ TEST(SurfaceLimits, FarFromTheOrigin)
     checkSurface(mesh, 2, true, [](Point3 p) { return norm(p - Point3{1e6, -1e6, 1e6}) - 1; });
     EXPECT_NEAR(double(mesh.triangles.size()) / expected, 1, 0.05);
 
-    // There the coordinates are multiples of 2e-6, and a normal has an error of some degrees.
-    const TriMesh rough = triangulate(at(1e10), 0.2);
-    checkSurface(rough, 2, true);
-    EXPECT_NEAR(areaOf(rough), 4 * PI, 0.2);
-    expectError(ErrorCode::InvalidInput, "h is too small for coordinates as large as these",
-                [&] { triangulate(at(1e14), 0.2); });
+    // There the coordinates are multiples of 2e-6, or even 3e-5.
+    for (const double far : {1e10, 1.9e11}) {
+        SCOPED_TRACE(far);
+        const TriMesh rough = triangulate(at(far), 0.2);
+        checkSurface(rough, 2, true);
+        EXPECT_NEAR(double(rough.triangles.size()) / expected, 1, 0.05);
+        EXPECT_NEAR(areaOf(rough), 4 * PI, 0.2);
+    }
+    for (const double far : {1e12, 1e14, 1e20})
+        expectError(ErrorCode::InvalidInput, "h is too small for coordinates as large as these",
+                    [&] { triangulate(at(far), 0.2); });
 }
 
 TEST(SurfaceLimits, SizesThatMakeNoSense)
@@ -58,7 +63,7 @@ TEST(SurfaceLimits, SizesThatMakeNoSense)
                 run([](Point3 p) { return p.z > 0.9 ? -1 : 0.1; }));
 
     const double time = secondsOf([&] {
-        expectError(ErrorCode::InvalidInput, "would have about 2.9e+13 triangles", run(1e-6));
+        expectError(ErrorCode::InvalidInput, "e+13 triangles", run(1e-6));
         expectError(ErrorCode::InvalidInput, "far too many triangles",
                     run([](Point3) { return 1e-6; }));
         expectError(ErrorCode::InvalidInput, "far too many triangles",
@@ -119,10 +124,15 @@ TEST(SurfaceLimits, MaxTurn)
         checkSurface(mesh, 2, true, fromSphere);
         EXPECT_GT(volumeOf(mesh), 0.5);
     }
-    options.maxTurn = 5;
-    const TriMesh fine = triangulate(BALL, 0.5, options);
-    checkSurface(fine, 2, true, fromSphere);
-    EXPECT_NEAR(measure(fine).meanEdge, 5 * PI / 180, 0.005);
+    for (const double turn : {20.0, 5.0, 2.0})
+        for (const double h : {0.5, 5.0}) {
+            SCOPED_TRACE(testing::Message() << turn << " " << h);
+            options.maxTurn = turn;
+            const TriMesh fine = triangulate(BALL, h, options);
+            checkSurface(fine, 2, true, fromSphere);
+            EXPECT_NEAR(measure(fine).meanEdge / (turn * PI / 180), 0.97, 0.04);
+            EXPECT_LT(*std::max_element(fine.h.begin(), fine.h.end()), 1.1 * turn * PI / 180);
+        }
     for (const double turn : {0.0, -1.0, NOT_A_NUMBER}) {
         options.maxTurn = turn;
         expectError(ErrorCode::InvalidInput, "maxTurn must be more than 0",
@@ -157,8 +167,8 @@ TEST(SurfaceErrors, Boundaries)
              {wrongMaterial, ErrorCode::WrongMaterials, "3"},
              {twoOnOneSide, ErrorCode::WrongMaterials, "1"}}) {
         SCOPED_TRACE(text);
-        expectError(code, text,
-                    [&, &boundary = boundary] { triangulate(Patch{cylinder(), boundary}, 0.2); });
+        const Patch patch{cylinder(), boundary};
+        expectError(code, text, [&] { triangulate(patch, 0.2); });
     }
     expectError(ErrorCode::InvalidInput, "there are no patches",
                 [] { triangulate(std::vector<Patch>{}, 0.2); });
@@ -232,7 +242,7 @@ TEST(BadSurfaces, NotFinite)
     const auto run = [](const Surface& s) { return [s] { triangulate(Patch{s, SQUARE}, 0.1); }; };
     expectError(ErrorCode::SamplingFailed, "the surface is not finite at u = ",
                 run(graph([](double x, double) { return x > 0.5 ? NOT_A_NUMBER : 0; })));
-    expectError(ErrorCode::SamplingFailed, "the surface is not finite at u = 0.5, v = ",
+    expectError(ErrorCode::SamplingFailed, "the surface jumps near (0.5, ",
                 run(graph([](double x, double) { return 1 / (x - 0.5); })));
     expectError(ErrorCode::SamplingFailed, "the surface is not finite at u = 0, v = 0",
                 run(graph([](double x, double y) { return std::log(x + y); })));
@@ -278,27 +288,117 @@ TEST(BadSurfaces, ThatJump)
     EXPECT_NEAR(areaOf(mesh), 1.29, 0.03);
 }
 
+/// Three surfaces with known derivatives, and the Euler number of their meshes.
+const std::vector<std::pair<Patch, int>> SMOOTH{
+    {{[](double u, double v) {
+          const double a = std::cos(u), b = std::sin(u), c = std::cos(v), d = std::sin(v);
+          return SurfacePoint{{c * a, c * b, d}, {-c * b, c * a, 0}, {-d * a, -d * b, c}};
+      },
+      wholeSphere()},
+     2},
+    {{[](double u, double v) {
+          const double a = std::cos(u), b = std::sin(u);
+          return SurfacePoint{{a, b, v}, {-b, a, 0}, {0, 0, 1}};
+      },
+      rectangle(0, 2 * PI, 0, 2)},
+     0},
+    {{[](double u, double v) {
+          return SurfacePoint{{u, v, 0.2 * u * u}, {1, 0, 0.4 * u}, {0, 1, 0}};
+      },
+      rectangle(-1, 1, 0, 1)},
+     1}};
+
+/// The same surface, but its places are not exact: change(p, u, v).
+template <class Change>
+Patch changed(const Patch& patch, bool hasDerivatives, const Change& change)
+{
+    const auto at = [=](double u, double v) {
+        SurfacePoint s = patch.surface(u, v);
+        s.p = change(s.p, u, v);
+        return s;
+    };
+    if (hasDerivatives) return {at, patch.boundary};
+    return {[=](double u, double v) { return at(u, v).p; }, patch.boundary};
+}
+
+/// As if the places came from a solver that stops when it is close enough. The same place always
+/// gets the same error.
+auto noise(double size)
+{
+    return [=](Point3 p, double u, double v) {
+        const auto wave = [&](double k) {
+            return size * std::sin(k * 1e9 * u) * std::sin(k * 1.3e9 * v + k);
+        };
+        return p + Point3{wave(1), wave(1.1), wave(1.2)};
+    };
+}
+/// As if they had been written with few digits.
+auto rounding(double step)
+{
+    return [=](Point3 p, double, double) {
+        const auto round = [&](double x) { return step * std::round(x / step); };
+        return Point3{round(p.x), round(p.y), round(p.z)};
+    };
+}
+
 TEST(BadSurfaces, Noise)
 {
-    // As if the function had been computed with single precision
-    const double expected = double(
-        triangulate(Patch{graph([](double, double) { return 0; }), SQUARE}, 0.1).triangles.size());
-    for (const double noise : {1e-14, 1e-10, 1e-7, 1e-6, 1e-5}) {
-        SCOPED_TRACE(noise);
-        const Surface surface = graph(
-            [=](double x, double y) { return noise * std::sin(1e7 * x) * std::sin(1.3e7 * y); });
-        const TriMesh mesh = triangulate(Patch{surface, SQUARE}, 0.1);
-        checkSurface(mesh, 1, false);
-        if (noise > 1e-6) continue; // that much looks like bends
-        EXPECT_NEAR(double(mesh.triangles.size()) / expected, 1, 0.1);
-        EXPECT_GT(measure(mesh).minAngle, 30);
+    const double h = 0.1;
+    for (const auto& [patch, euler] : SMOOTH) {
+        const double expected = double(triangulate(patch, h).triangles.size());
+        const auto check = [&, euler = euler](const Patch& bad) {
+            const TriMesh mesh = triangulate(bad, h);
+            checkSurface(mesh, euler, euler == 2);
+            EXPECT_NEAR(double(mesh.triangles.size()) / expected, 1, 0.05);
+            EXPECT_GT(measure(mesh).minAngle, 25);
+        };
+        for (const bool hasDerivatives : {true, false}) {
+            SCOPED_TRACE(testing::Message() << euler << " " << hasDerivatives);
+            for (const double e : {1e-12, 1e-9, 1e-7, 1e-6, 1e-5}) {
+                SCOPED_TRACE(e);
+                check(changed(patch, hasDerivatives, noise(e)));
+                check(changed(patch, hasDerivatives, rounding(10 * e)));
+            }
+            check(changed(patch, hasDerivatives, [](Point3 p, double, double) {
+                return Point3{float(p.x), float(p.y), float(p.z)};
+            }));
+        }
     }
-    const auto single = [](double u, double v) {
-        const float a = float(u), b = float(v);
-        return Point3{std::cos(b) * std::cos(a), std::cos(b) * std::sin(a), std::sin(b)};
-    };
-    const TriMesh mesh = triangulate(Patch{single, wholeSphere()}, 0.2);
-    EXPECT_NEAR(areaOf(mesh), 4 * PI, 0.15);
+}
+
+TEST(BadSurfaces, TooMuchNoise)
+{
+    // This once took hours, because the triangles never got small enough to be smooth.
+    const double h = 0.1;
+    const double time = secondsOf([&] {
+        for (const auto& [patch, euler] : SMOOTH)
+            for (const bool hasDerivatives : {true, false})
+                for (const double e : {0.1, 1.0, 10.0})
+                    for (const Patch& bad : {changed(patch, hasDerivatives, noise(e * h)),
+                                             changed(patch, hasDerivatives, rounding(e * h))}) {
+                        SCOPED_TRACE(testing::Message() << hasDerivatives << " " << e);
+                        try {
+                            triangulate(bad, h);
+                            ADD_FAILURE() << "nothing was thrown";
+                        } catch (const Error& error) {
+                            EXPECT_EQ(error.code(), ErrorCode::SamplingFailed) << error.what();
+                        }
+                    }
+    });
+    EXPECT_LT(time, 0.5 * PATIENCE);
+    expectError(ErrorCode::SamplingFailed, "the surface has too much noise for this h near (",
+                [&] { triangulate(changed(SMOOTH[1].first, true, noise(h)), h); });
+
+    // Between these two, there can be a mesh or an error.
+    for (const auto& [patch, euler] : SMOOTH)
+        for (const bool hasDerivatives : {true, false})
+            for (const double e : {3e-4, 1e-3, 3e-3, 1e-2, 3e-2})
+                for (const Patch& bad : {changed(patch, hasDerivatives, noise(e * h)),
+                                         changed(patch, hasDerivatives, rounding(e * h))}) {
+                    SCOPED_TRACE(testing::Message() << hasDerivatives << " " << e);
+                    EXPECT_LT(secondsOf([&] { meshOrFlaw(bad, {h}, euler, euler == 2); }),
+                              0.5 * PATIENCE);
+                }
 }
 
 TEST(BadSurfaces, Creases)
@@ -353,7 +453,7 @@ TEST(BadSurfaces, ThatArePinched)
             meshOrFlaw({umbrella, rectangle(-1 - shift, 1, -1, 1 + shift)},
                        {1, 0.5, 0.3, 0.2, 0.1, 0.05}, 1, false);
     });
-    EXPECT_LT(time, 5); // it does not help to look closer and closer
+    EXPECT_LT(time, 0.5 * PATIENCE); // it does not help to look closer and closer
 }
 
 TEST(BadSurfaces, WrongDerivatives)
@@ -370,7 +470,7 @@ TEST(BadSurfaces, WrongDerivatives)
     checkSurface(triangulate(pipe(PI / 180, 1), 0.2), 1, false, fromCylinder);
     for (const auto& [speed, up] : {std::pair{1.0, 1.0}, {0.0, 1.0}, {PI / 180, -1.0}, {0.0, 0.0}})
         expectError(ErrorCode::InvalidInput, "wrong derivatives",
-                    [&] { triangulate(pipe(speed, up), 0.2); });
+                    [patch = pipe(speed, up)] { triangulate(patch, 0.2); });
     // If they are not finite, the library finds them itself.
     for (const double number : {NOT_A_NUMBER, INF})
         checkSurface(triangulate(pipe(number, 1), 0.2), 1, false, fromCylinder);
@@ -395,7 +495,7 @@ TEST(BadSurfaces, NothingHangs)
         },
         graph([](double x, double y) { return 5 * std::sin(1e7 * x) * std::sin(1.3e7 * y); }),
         graph([&](double, double) { return 1e-9 * double(random()); }),
-        graph([](double x, double) { return std::abs(x - 0.473) * 1e6; }),
+        graph([](double x, double) { return std::abs(x - 0.473) * 1e9; }),
         graph([](double x, double) { return std::sqrt(std::abs(x - 0.473)); }),
         [](double u, double v) { return Point3{std::abs(u - 0.473), v, 0}; },
         [](double u, double v) { return Point3{(u - 0.473) * (u - 0.473), v, 0}; },
@@ -414,6 +514,91 @@ TEST(BadSurfaces, NothingHangs)
         });
         EXPECT_LT(time, 2 * PATIENCE);
     }
+}
+
+// ---- Waves ----
+
+/// So many waves along x per unit, and how high they are from their middle.
+Surface waves(double count, double height, double phase = 0)
+{
+    return graph([=](double x, double) { return height * std::cos(2 * PI * count * x + phase); });
+}
+
+/// How long a line along these waves is, per unit of x.
+double lengthOfWaves(double count, double height)
+{
+    double sum = 0;
+    constexpr int STEPS = 1000;
+    for (int k = 0; k < STEPS; ++k)
+        sum += std::hypot(1, 2 * PI * count * height * std::sin(2 * PI * k / STEPS)) / STEPS;
+    return sum;
+}
+
+TEST(Waves, InStepWithThePlacesThatAreLookedAt)
+{
+    // Evenly spaced places could all be on crests, or all on one straight line.
+    for (const double count : {12, 16, 32, 64})
+        for (const double phase : {0.0, PI / 4, PI / 2}) {
+            SCOPED_TRACE(count);
+            SCOPED_TRACE(phase);
+            const double height = 0.25 / count, width = 0.5 / count;
+            const TriMesh mesh =
+                triangulate(Patch{waves(count, height, phase), rectangle(0, 1, 0, width)}, width);
+            checkSurface(mesh, 1, false);
+            EXPECT_NEAR(areaOf(mesh) / (width * lengthOfWaves(count, height)), 1, 0.01);
+            EXPECT_LT(mesh.triangles.size(), 400 * count);
+        }
+}
+
+TEST(Waves, SidesThatMeetInAFewPlaces)
+{
+    // The sides of these two patches are waves that mirror each other. They have the same length
+    // and the same ends, and they meet after each quarter, or more often. But they are not one.
+    for (const int count : {1, 2, 4}) {
+        SCOPED_TRACE(count);
+        const auto patch = [&](int side) {
+            const auto place = [=](double u, double v) {
+                const double wave = 0.1 / count * std::sin(4 * PI * count * u);
+                return Point3{u, side * v, side * wave * (1 - v)};
+            };
+            return Patch{place, rectangle(0, 1, 0, 0.2)};
+        };
+        const TriMesh mesh = triangulate(std::vector<Patch>{patch(1), patch(-1)}, 0.1 / count);
+        checkSurface(mesh, 0, false); // two disks with two common points
+        for (const Segment& s : mesh.segments) EXPECT_TRUE(s.matLeft == 0 || s.matRight == 0);
+    }
+}
+
+TEST(Waves, ThatAreVerySteep)
+{
+    // Lines along these waves are much longer than any chord on them. The crests are sharp: a
+    // triangle in the middle of the way up is a hundred times as large as those on them.
+    const double width = 0.005;
+    for (const auto& [count, height] : {std::pair{50, 0.05}, {100, 0.01}}) {
+        SCOPED_TRACE(count);
+        const TriMesh mesh =
+            triangulate(Patch{waves(count, height), rectangle(0, 1, 0, width)}, 0.1);
+        checkSurface(mesh, 1, false);
+        EXPECT_NEAR(areaOf(mesh) / (width * lengthOfWaves(count, height)), 1, 0.01);
+    }
+}
+
+TEST(Waves, MuchSmallerThanH)
+{
+    // The sides are half as long again as the straight lines between their ends.
+    const TriMesh mesh = triangulate(Patch{waves(13, 0.02), SQUARE}, 2);
+    checkSurface(mesh, 1, false);
+    EXPECT_GT(measure(mesh).minAngle, 30);
+}
+
+TEST(Waves, ThatAreHopeless)
+{
+    // It would take very many triangles to follow them, but there must be an answer soon.
+    const double time = secondsOf([&] {
+        expectError(ErrorCode::SamplingFailed, "the surface folds back onto itself near (",
+                    [] { triangulate(Patch{waves(300, 0.05), rectangle(0, 1, 0, 2e-4)}, 0.1); });
+    });
+    EXPECT_LT(time, PATIENCE);
 }
 
 // ---- Poles ----

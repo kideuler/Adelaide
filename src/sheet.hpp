@@ -131,8 +131,12 @@ public:
 
     /// Handles one triangle at the front. Returns false when there is none left.
     bool step();
-    /// Handles them all. Stops and returns false if the mesh gets more than `most` triangles.
+    /// Handles them all. Stops and returns false if the mesh gets more than `most` triangles, or if
+    /// it is lost.
     bool run(double most = std::numeric_limits<double>::infinity());
+    /// Whether the ways to new points were so long that this would hardly ever end. In a smooth
+    /// surface they are short.
+    bool isLost() const;
 
     /// Moves the vertices from `first` on towards the middle of their neighbours, along the
     /// surface, and flips edges. Both only where that improves the worst triangle.
@@ -178,6 +182,8 @@ private:
     std::vector<State> state_;
     std::vector<double> radius_;
     std::priority_queue<std::pair<double, int>> queue_;
+    std::size_t before_;       // the triangles at the start
+    mutable double steps_ = 0; // from one triangle to the next on the ways to new points
 };
 
 } // namespace adelaide::detail

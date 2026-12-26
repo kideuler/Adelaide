@@ -1,4 +1,5 @@
 #include "survey.hpp"
+#include "middle.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -17,7 +18,7 @@ namespace {
 
 /// How much a piece of the surface may turn that counts as flat, in radians.
 constexpr double FLAT = 0.4;
-/// Normals can have errors of this size, in radians.
+/// Normals can have errors of this size, in radians, or larger ones if places have.
 constexpr double NOISE = 1e-4;
 /// Pieces that are smaller than this part of the domain show nothing new.
 constexpr double TINY = 1e-9;
@@ -36,10 +37,10 @@ public:
     Survey result;
 
 private:
-    /// A part of the square with nine places on it: in the corners, in the middle of the sides and
-    /// in the middle.
+    /// A part of the square with nine places on it: in the corners, near the middle of the sides
+    /// and near its own middle.
     struct Piece {
-        std::array<double, 2> from, to;
+        std::array<std::array<double, 3>, 2> at; ///< along the square and across it
         std::array<std::array<Spot, 3>, 3> spots;
     };
 
@@ -54,7 +55,9 @@ private:
     Vec2 placeOf(double along, double across) const;
     Spot spotAt(double along, double across) const;
     const Spot& spot(const Piece& q, int direction, int line, int k) const;
+    double noiseOf(const Spot& s) const;
     Extent extentOf(const Piece& q, int direction) const;
+    std::array<double, 3> placesBetween(double from, double to);
     void lookAt(int t);
     void split(const Piece& q, int direction);
     std::array<double, 2> curvatureOf(const Piece& q) const;
@@ -65,9 +68,12 @@ private:
     const Shape& shape_;
     const Sizes& sizes_;
     const SurveyRules& rules_;
-    Vec2 box_;      // around the domain in the flat mesh
-    double extent_; // its size. In space the surface is about as large.
+    Vec2 box_;        // around the domain in the flat mesh
+    double extent_;   // its size. In space the surface is about as large.
+    double noise_;    // of the normals, where no direction is much shorter in space
+    double shortest_; // the shortest way between two places whose direction is known well
     std::vector<Piece> ahead_;
+    NearMiddle nearMiddle_;
 
     // The triangle that is looked at. The first corner is the point where the square starts.
     std::array<Vec2, 3> corners_;
@@ -89,6 +95,8 @@ Surveyor::Surveyor(const SurfaceMesh& mesh, const Shape& shape, const Sizes& siz
     }
     box_ = high - low;
     extent_ = norm(box_);
+    noise_ = std::sqrt(rules.noise / extent_);
+    shortest_ = std::max(1e-9 * extent_, 20 * rules.noise);
     for (int t = 0; t < int(flat.T.size()); ++t) lookAt(t);
 }
 
@@ -130,6 +138,12 @@ const Spot& Surveyor::spot(const Piece& q, int direction, int line, int k) const
     return direction == 0 ? q.spots[k][line] : q.spots[line][k];
 }
 
+/// How large the error of a normal can be, in radians, because places are not exact.
+double Surveyor::noiseOf(const Spot& s) const
+{
+    return noise_ / std::sqrt(std::min({s.metric.E, s.metric.G, 1.0}));
+}
+
 Surveyor::Extent Surveyor::extentOf(const Piece& q, int direction) const
 {
     Extent extent;
@@ -141,20 +155,30 @@ Surveyor::Extent Surveyor::extentOf(const Piece& q, int direction) const
         const double length = norm(b - a) + norm(c - b);
         extent.length = std::max(extent.length, length);
         if (length > 0) {
-            const Point3 bulge = b - 0.5 * (a + c), normal = s[1]->normal;
+            const auto& [from, middle, to] = q.at[direction];
+            const Point3 bulge = b - (a + (middle - from) / (to - from) * (c - a)),
+                         normal = s[1]->normal;
             extent.bend = std::max(extent.bend, 4 * norm(bulge) / length);
             extent.turn = std::max(
                 extent.turn,
                 4 / length * (norm(normal) > 0 ? std::abs(dot(bulge, normal)) : norm(bulge)));
         }
-        for (const auto& [i, j] : {std::pair{0, 1}, {1, 2}, {0, 2}})
-            if (norm(s[i]->normal) > 0 && norm(s[j]->normal) > 0)
-                extent.turn = std::max(extent.turn, norm(s[i]->normal - s[j]->normal));
+        for (const auto& [i, j] : {std::pair{0, 1}, {1, 2}, {0, 2}}) {
+            const Point3 m = s[i]->normal, n = s[j]->normal, way = s[j]->p - s[i]->p;
+            if (!(norm(m) > 0 && norm(n) > 0)) continue;
+            // The way from one to the other is at right angles to both normals, unless there are
+            // waves between them that three places alone do not show.
+            const double sine =
+                norm(way) > shortest_
+                    ? std::max(std::abs(dot(way, m)), std::abs(dot(way, n))) / norm(way)
+                    : 0;
+            extent.turn = std::max(extent.turn, std::max(norm(m - n), 2 * sine) - noiseOf(*s[i]) -
+                                                    noiseOf(*s[j]));
+        }
     }
     extent.bend = std::max(extent.bend, extent.turn);
     const auto place = [&](int k, int line) {
-        const double at = k == 0 ? q.from[direction] : q.to[direction];
-        const double other = line == 0 ? q.from[1 - direction] : q.to[1 - direction];
+        const double at = q.at[direction][2 * k], other = q.at[1 - direction][2 * line];
         return direction == 0 ? placeOf(at, other) : placeOf(other, at);
     };
     for (const int line : {0, 1}) {
@@ -163,6 +187,12 @@ Surveyor::Extent Surveyor::extentOf(const Piece& q, int direction) const
                                  std::abs(side.y) * rules_.height / box_.y});
     }
     return extent;
+}
+
+/// Both ends, and a place near the middle.
+std::array<double, 3> Surveyor::placesBetween(double from, double to)
+{
+    return {from, from + nearMiddle_() * (to - from), to};
 }
 
 void Surveyor::lookAt(int t)
@@ -183,11 +213,14 @@ void Surveyor::lookAt(int t)
         known_[k] = mesh_.spots[tri.v[i]];
         isPole_[k] = mesh_.isPoleAt(t, i);
     }
-    // The point of an edge can be a little beside the surface.
+    // The point of an edge can be a little beside the surface. A pole is one place, though its
+    // corners can differ by rounding.
     for (int k = 0; k < 3; ++k) known_[k].p = look(shape_, corners_[k], corners_).p;
-    Piece all{{0, 0}, {1, 1}, {}};
+    for (int k = 0; k < 3; ++k)
+        if (isPole_[k]) known_[prev(k)].p = known_[next(k)].p;
+    Piece all{{placesBetween(0, 1), placesBetween(0, 1)}, {}};
     for (int i = 0; i < 3; ++i)
-        for (int j = 0; j < 3; ++j) all.spots[i][j] = spotAt(0.5 * i, 0.5 * j);
+        for (int j = 0; j < 3; ++j) all.spots[i][j] = spotAt(all.at[0][i], all.at[1][j]);
     ahead_.push_back(all);
     while (!ahead_.empty()) {
         const Piece q = ahead_.back();
@@ -199,21 +232,15 @@ void Surveyor::lookAt(int t)
 /// Halves the piece.
 void Surveyor::split(const Piece& q, int direction)
 {
-    const double middle = 0.5 * (q.from[direction] + q.to[direction]);
+    const auto& [from, middle, to] = q.at[direction];
     for (const int half : {0, 1}) {
         Piece part = q;
-        (half == 0 ? part.to : part.from)[direction] = middle;
+        part.at[direction] = half == 0 ? placesBetween(from, middle) : placesBetween(middle, to);
         for (int k = 0; k < 3; ++k)
             for (int line = 0; line < 3; ++line) {
-                const std::array<double, 2> at = direction == 0
-                                                     ? std::array<double, 2>{0.5 * k, 0.5 * line}
-                                                     : std::array<double, 2>{0.5 * line, 0.5 * k};
-                Spot& s = direction == 0 ? part.spots[k][line] : part.spots[line][k];
-                if (k != 1)
-                    s = spot(q, direction, line, half + k / 2);
-                else
-                    s = spotAt(part.from[0] + at[0] * (part.to[0] - part.from[0]),
-                               part.from[1] + at[1] * (part.to[1] - part.from[1]));
+                const int i = direction == 0 ? k : line, j = direction == 0 ? line : k;
+                part.spots[i][j] = k == 1 ? spotAt(part.at[0][i], part.at[1][j])
+                                          : spot(q, direction, line, half + k / 2);
             }
         ahead_.push_back(part);
     }
@@ -241,9 +268,11 @@ std::array<double, 2> Surveyor::curvatureOf(const Piece& q) const
             if (isKnown && way.E > 0 && width > 1e-12 * way.E) {
                 const Point3 n = along(a.normal, b.normal, c.normal, d.normal),
                              m = along(a.normal, c.normal, b.normal, d.normal);
-                const auto speed = [](Point3 turn, double length2) {
+                const double noise =
+                    std::max({NOISE, noiseOf(a), noiseOf(b), noiseOf(c), noiseOf(d)});
+                const auto speed = [&](Point3 turn, double length2) {
                     const double angle = norm(turn);
-                    return std::max(0.0, 1 - NOISE / angle) / std::sqrt(length2) * turn;
+                    return std::max(0.0, 1 - noise / angle) / std::sqrt(length2) * turn;
                 };
                 const Metric turn(speed(n, way.E), speed(m - way.F / way.E * n, width));
                 curvature = std::sqrt(0.5 * (turn.E + turn.G) +
@@ -265,9 +294,11 @@ void Surveyor::visit(const Piece& q)
             greatest = std::max(greatest, s.h);
             isAtTip = isAtTip || s.isTip;
         }
-    const double h = std::min(greatest, extent_),
-                 radius = rules_.leastRadius * std::min(least, extent_),
-                 shortest = FLAT * radius; // almost flat pieces of such bends are longer
+    const double
+        h = std::min(greatest, extent_),
+        radius = rules_.leastRadius * std::min(least, extent_),
+        // Almost flat pieces of such bends are longer. In shorter ones there is only noise.
+        shortest = std::max(FLAT * radius, 10 * rules_.noise);
     const std::array<Extent, 2> extents{extentOf(q, 0), extentOf(q, 1)};
     const int longer = extents[0].length < extents[1].length,
               wider = extents[0].width < extents[1].width;
@@ -278,9 +309,8 @@ void Surveyor::visit(const Piece& q)
         return true;
     };
 
-    // Halve it until it is almost flat.
-    if (extents[wider].width > 1 + 1e-9 && extents[longer].length > shortest)
-        return split(q, wider);
+    // Halve it until it is almost flat. The halves are not equal: three times 0.56 of 8 is 1.405.
+    if (extents[wider].width > 1.41 && extents[longer].length > shortest) return split(q, wider);
     bool isCrease = false, isSharp = false; // the first can also be one of the (u, v) lines alone
     for (const int i : {longer, 1 - longer}) {
         if (extents[i].bend <= FLAT) continue;
@@ -289,7 +319,7 @@ void Surveyor::visit(const Piece& q)
         isSharp = isSharp || extents[i].turn > FLAT;
     }
     // The outer half is not at the tip, so it can tell how much the surface bends around it.
-    const bool isWhole = q.from[longer] == 0 && q.to[longer] == 1;
+    const bool isWhole = q.at[longer][0] == 0 && q.at[longer][2] == 1;
     if (isAtTip && extents[longer].length > (isWhole ? shortest : h)) return split(q, longer);
 
     // How long may an edge be there?
@@ -310,10 +340,16 @@ void Surveyor::visit(const Piece& q)
 void Surveyor::add(const Piece& q, double most)
 {
     const Point3 a = q.spots[0][0].p, b = q.spots[2][0].p, c = q.spots[2][2].p, d = q.spots[0][2].p;
-    for (const std::array<Point3, 3>& t : {std::array<Point3, 3>{a, b, c}, {a, c, d}}) {
-        if (q.from[0] == 0 && t[2].x == a.x && t[2].y == a.y && t[2].z == a.z) continue;
+    const std::array<std::array<Point3, 3>, 2> both{{{a, b, c}, {a, c, d}}};
+    double away = 0;
+    if (most > 0)
+        for (const auto& line : q.spots)
+            for (const Spot& s : line)
+                away = std::max(away, std::min(distance(s.p, both[0]), distance(s.p, both[1])));
+    for (const std::array<Point3, 3>& t : both) {
+        if (q.at[0][0] == 0 && t[2].x == a.x && t[2].y == a.y && t[2].z == a.z) continue;
         result.triangles.push_back(t);
-        if (most > 0) result.bends.push_back({t, most});
+        if (most > 0) result.bends.push_back({t, most, away});
     }
     if (result.triangles.size() > 2 * MOST_PIECES)
         failAt(ErrorCode::SamplingFailed, "the surface has far too many bends", q.spots[1][1].p);
