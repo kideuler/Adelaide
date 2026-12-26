@@ -7,6 +7,10 @@ on: [push, pull_request]
 permissions:
   contents: read
 
+concurrency: # a new push ends the run of the one before
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ${{ matrix.os }}
@@ -30,7 +34,9 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install opencascade numpy
       - name: Configure
-        run: cmake -B build -DADELAIDE_BUILD_PYTHON=ON -DADELAIDE_SET_PYTHONPATH=OFF
+        run: |
+          python3 -c "import numpy" # without it, its tests would be skipped
+          cmake -B build -DADELAIDE_BUILD_PYTHON=ON -DADELAIDE_SET_PYTHONPATH=OFF
       - name: Build
         run: cmake --build build
       - name: Test
