@@ -697,7 +697,7 @@ triangulate(parts, h):                              // src/patchwork.cpp
 - **Scale.** The domain is multiplied by a power of two in each direction, so that the derivatives `Su` and `Sv` are about 1 long on average. A step in this flat mesh is then roughly as long as on the surface.
 - **Start.** The scale comes from a CDT of the boundary as it is given (§5), and then the scaled points get another one. Flips could turn the first one into it, but for a tube that is much longer than wide there are very many of them: their number grows with the square of its length.
 - **Metric.** A small step (x, y) in the flat mesh is `sqrt(E·x² + 2F·xy + G·y²)` long in space, with `E = Su·Su`, `F = Su·Sv`, `G = Sv·Sv`. A vertex has these numbers, its place in space, the derivatives, the unit normal and `h`.
-- **Derivatives** that `S` does not tell, or not there, come from two more evaluations, a millionth of the domain away. If the places are not exact, for example because they went through `float`, the step is longer: up to a hundredth of the domain. It goes to the side with more room, so `S` is never called outside the domain.
+- **Derivatives** that `S` does not tell, or not there, come from two more evaluations, a millionth of the domain away. If the places are not exact, for example because they went through `float`, the step is longer: up to a hundredth of the domain. In a very narrow strip it can be all of the width, because there the rounding errors alone are more than a millionth of it. The step goes to the side with more room, so `S` is never called outside the domain.
 - **Checks.** 200 places, spread evenly over the domain, show whether `S` is finite, whether its derivatives go with its places, and how exact these are. An error of more than `h`/100 is too much.
 
 ### 11.2 Poles, seams and patches
@@ -791,7 +791,7 @@ If the triangles are too large for the bends, some can be turned over, or two ca
 - no two triangles have the same corners, or use an edge in the same direction,
 - no new point is left without triangles.
 
-At a flaw, `size` becomes half of what it was, and everything from §11.4 on is done again. If a region has flaws a second time, the sharp edges in it (§11.3) are looked at, too. After six times, or if this would take more than 100 times the triangles, the error is `TooCoarse`.
+At a flaw, `size` becomes half of what it was, and everything from §11.4 on is done again. If a region has flaws a second time, the sharp edges in it (§11.3) are looked at, too. After six times, or if this would take more than 100 times the triangles or ten million more, the error is `TooCoarse`.
 
 If a surface folds back on itself, smaller triangles do not help. At a fold `Su × Sv` is 0, and beside it the normals point to opposite sides. Newton's method finds that place, and `SamplingFailed` names it. The same goes for a pinch.
 

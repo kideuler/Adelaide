@@ -488,6 +488,30 @@ TEST(Regions, StartWithShortEdges)
                       1.5);
 }
 
+TEST(Regions, NarrowStripsWithoutDerivatives)
+{
+    // Between two places of a narrow strip there can be nothing but rounding errors, if they are
+    // too close to each other.
+    for (const double width : {1e-4, 1e-6, 1e-8, 1e-10, 1e-12, 1e-13}) {
+        SCOPED_TRACE(width);
+        const Surface surface = [=](double u, double v) {
+            return Point3{sphere()(u, 0.7 + width * v).p};
+        };
+        detail::Part part;
+        part.surface = [&](detail::Vec2 x) { return surface(x.x, x.y); };
+        part.noise = 2e-16;
+        std::vector<detail::Place> places;
+        for (const auto& [u, v] : {std::pair{0, 0}, {1, 0}, {1, 1}, {0, 1}}) {
+            const int k = int(places.size());
+            places.push_back({surface(u, v).p});
+            part.places.push_back(k), part.points.push_back({double(u), double(v)});
+            part.segments.push_back({k, (k + 1) % 4});
+        }
+        part.isAtPole.assign(4, false);
+        EXPECT_NEAR(areaOf(regionOf(part, places)) / (width * std::cos(0.7)), 1, 0.02);
+    }
+}
+
 TEST(Tips, HowLongARingIs)
 {
     using detail::Tip;

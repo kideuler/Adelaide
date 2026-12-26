@@ -425,6 +425,39 @@ TEST(Faces, ThinnerThanTheTolerance)
     }
 }
 
+TEST(Faces, LooseVertices)
+{
+    // Open CASCADE makes them where curves do not quite meet, and tells how loose they are. They
+    // can be off the plane, too.
+    for (const double gap : {1e-5, 1e-3, 1e-2}) {
+        SCOPED_TRACE(gap);
+        const Faces faces = flatten({{rectangleFace(0, 0, 2, 1), 1}, {disk(1.8, 0.7, 0.5), 2}});
+        TopoDS_Compound all;
+        BRep_Builder builder;
+        builder.MakeCompound(all);
+        for (const MaterialFace& f : faces) builder.Add(all, f.face);
+        ShapeMap vertices;
+        TopExp::MapShapes(all, TopAbs_VERTEX, vertices);
+        for (int i = 1; i <= vertices.Extent(); ++i) {
+            const TopoDS_Vertex vertex = TopoDS::Vertex(vertices(i));
+            const gp_Vec way(0.5 * std::cos(i), 0.5 * std::sin(i), i % 2 == 0 ? 0.8 : -0.8);
+            builder.UpdateVertex(vertex, BRep_Tool::Pnt(vertex).Translated(gap * way), gap);
+        }
+        Options loose;
+        loose.planeTolerance = 1;
+        for (const double h : {0.7, 0.2, 0.05}) {
+            SCOPED_TRACE(h);
+            for (const TriMesh& mesh :
+                 {triangulate(faces, h), triangulate(sampleFaces(faces, h), h, loose)}) {
+                double highest = 0;
+                for (const Point3 p : mesh.points) highest = std::max(highest, std::abs(p.z));
+                EXPECT_NEAR(highest, 0.8 * gap, 1e-12);
+                EXPECT_NEAR(areas(mesh).at(2), 0.25 * PI, 0.4 * PI * h * h + 3 * gap);
+            }
+        }
+    }
+}
+
 double fineAtTheDisk(Point3 p)
 {
     return 0.01 + 0.2 * std::abs(std::hypot(p.x - 0.7, p.y - 0.5) - 0.3);

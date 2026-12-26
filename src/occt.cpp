@@ -392,12 +392,16 @@ void connect(Domain& domain, const Sizes& sizes, bool severalFaces)
         if (!lastUse[p.owner]) domain.single.push_back(p.owner);
 }
 
-Domain collect(const std::vector<MaterialFace>& faces, const Sizes& sizes, double planeTolerance)
+/// Throws NotPlanar if the faces are not in one plane. If `areLoose`, a vertex can also be as far
+/// from it as its own tolerance says: Open CASCADE makes such ones where curves do not quite meet.
+Domain collect(const std::vector<MaterialFace>& faces, const Sizes& sizes, double planeTolerance,
+               bool areLoose = false)
 {
     if (faces.empty()) throw Error(ErrorCode::InvalidInput, "there are no faces");
     std::vector<TopoDS_Face> shapes;
     std::vector<bool> turned;
     Point3 normal, origin; // the first vertex
+    double originTolerance = 0;
     bool isEmpty = true;
     for (const MaterialFace& f : faces) {
         requireSurface(f.face);
@@ -407,8 +411,11 @@ Domain collect(const std::vector<MaterialFace>& faces, const Sizes& sizes, doubl
         turned.push_back(detail::dot(n, normal) < 0);
         for (TopExp_Explorer it(f.face, TopAbs_VERTEX); it.More(); it.Next()) {
             const Point3 p = placeOf(it.Current());
-            if (std::exchange(isEmpty, false)) origin = p;
-            if (!(std::abs(detail::dot(p - origin, normal)) <= 2 * planeTolerance * sizes(p)))
+            const double tolerance =
+                areLoose ? BRep_Tool::Tolerance(TopoDS::Vertex(it.Current())) : 0;
+            if (std::exchange(isEmpty, false)) origin = p, originTolerance = tolerance;
+            if (!(std::abs(detail::dot(p - origin, normal)) <=
+                  2 * planeTolerance * sizes(p) + tolerance + originTolerance))
                 throw Error(ErrorCode::NotPlanar, faces.size() > 1
                                                       ? "the faces are not in one plane"
                                                       : "a vertex is not in the plane");
@@ -1183,7 +1190,7 @@ Mesh1D sampleFaces(const std::vector<MaterialFace>& faces, const SizeField& h,
 {
     return guarded([&] {
         Sizes sizes = limitSizes(faces, h, {});
-        const Domain domain = collect(faces, sizes, Options().planeTolerance);
+        const Domain domain = collect(faces, sizes, Options().planeTolerance, true);
         Sampling sampling = sample(domain, sizes, {});
         sampling.halve(halvings);
         Mesh1D mesh = sampling.mesh();

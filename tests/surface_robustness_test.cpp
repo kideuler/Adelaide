@@ -603,12 +603,21 @@ TEST(Waves, MuchSmallerThanH)
     EXPECT_GT(measure(mesh).minAngle, 30);
 }
 
+TEST(Waves, OnANarrowStrip)
+{
+    // It is narrower than the waves are long, and much narrower than h.
+    const TriMesh mesh = triangulate(Patch{waves(100, 0.05), rectangle(0, 1, 0, 2e-4)}, 0.1);
+    checkSurface(mesh, 1, false);
+    EXPECT_NEAR(areaOf(mesh) / (2e-4 * lengthOfWaves(100, 0.05)), 1, 1e-3);
+}
+
 TEST(Waves, ThatAreHopeless)
 {
-    // It would take very many triangles to follow them, but there must be an answer soon.
+    // It would take many millions of triangles to follow the sharp crests, but there must be an
+    // answer soon.
     const double time = secondsOf([&] {
-        expectError(ErrorCode::SamplingFailed, "the surface folds back onto itself near (",
-                    [] { triangulate(Patch{waves(300, 0.05), rectangle(0, 1, 0, 2e-4)}, 0.1); });
+        expectError(ErrorCode::TooCoarse, "the surface bends too sharply",
+                    [] { triangulate(Patch{waves(30, 1.7), rectangle(0, 1, 0, 0.1)}, 0.1); });
     });
     EXPECT_LT(time, PATIENCE);
 }
@@ -917,6 +926,30 @@ TEST(Strips, PatchesThatAreHardlyWiderThanNothing)
         }
     expectError(ErrorCode::SamplingFailed, "no area",
                 [&] { triangulate(Patch{flat, rectangle(0, 1, 0, 1e-8)}, 0.3); });
+}
+
+TEST(Strips, PatchesThatAreHardlyWiderThanRoundingErrors)
+{
+    // They vanish, also beside patches that are so small that they could be details.
+    for (const double width : {5e-13, 5e-14, 1e-15}) {
+        SCOPED_TRACE(width);
+        const double v = 0.8 + width;
+        const Surface strip = [=](double u, double t) {
+            return sphere()(u, (1 - t) * 0.8 + t * v).p;
+        };
+        std::vector<Patch> patches{{sphere(), rectangle(0, 0.5, 0.6, 0.8), 1}};
+        const std::array cuts{0.0, 0.2, 0.2 + 2e-7, 0.4, 0.4 + 5e-10, 0.5};
+        for (std::size_t k = 1; k < cuts.size(); ++k) {
+            patches.push_back({strip, rectangle(cuts[k - 1], cuts[k], 0, 1), 2});
+            patches.push_back({sphere(), rectangle(cuts[k - 1], cuts[k], v, 1), 3});
+        }
+        const TriMesh mesh = triangulate(patches, 0.1);
+        checkSurface(mesh, 1, false, fromSphere);
+        const std::map<int, double> found = areas(mesh);
+        EXPECT_NEAR(found.at(1), 0.5 * (std::sin(0.8) - std::sin(0.6)), 1e-3);
+        EXPECT_EQ(found.count(2), 0u);
+        EXPECT_NEAR(found.at(3), 0.5 * (std::sin(1) - std::sin(0.8)), 1e-3);
+    }
 }
 
 TEST(Strips, ThatAreMuchNarrowerThanTheTriangles)

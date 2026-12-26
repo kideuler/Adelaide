@@ -26,14 +26,15 @@ bool isFinite(Point3 p) { return std::isfinite(p.x) && std::isfinite(p.y) && std
 /// A surface above a flat mesh, which is the (u, v) plane multiplied by `scale`. The domain has
 /// this size there. If the derivatives are not known, they follow from two more places near by.
 /// These are at most a millionth of the size of the domain away, but farther if the noise would be
-/// too large for that.
+/// too large for that: in a very narrow domain this can be all of its width.
 Shape flatten(const UvSurface& surface, Vec2 scale, Vec2 size, double noise)
 {
     const Vec2 back{1 / scale.x, 1 / scale.y};
-    constexpr double LEAST = 1e-6;
-    const double farthest = std::clamp(std::sqrt(noise / norm(size)), LEAST, 1e-2);
+    constexpr double LEAST = 1e-6, MOST = 1e-2;
+    const double needed = std::min(std::sqrt(noise / norm(size)), MOST),
+                 farthest = std::max(needed, LEAST), shortest = needed * norm(size);
     const auto at = [surface, back](Vec2 x) { return surface({back.x * x.x, back.y * x.y}); };
-    return [at, back, size, farthest](Vec2 x, Vec2 b, Vec2 c) {
+    return [at, back, size, farthest, shortest](Vec2 x, Vec2 b, Vec2 c) {
         SurfacePoint s = at(x);
         if (isFinite(s.du) && isFinite(s.dv)) {
             s.du = back.x * s.du;
@@ -46,7 +47,7 @@ Shape flatten(const UvSurface& surface, Vec2 scale, Vec2 size, double noise)
         s.du = s.dv = {};
         if (const double k = -dot(b, c) / dot(b, b); k > 0) c = 1 / (1 + k) * (c + k * b);
         const auto lengthFor = [&](Vec2 d) {
-            return std::min(1.0, farthest / shareOf(d, size)) * norm(d);
+            return std::min(norm(d), std::max(farthest / shareOf(d, size) * norm(d), shortest));
         };
         const double longestB = norm(b), longestC = norm(c);
         double lengthB = lengthFor(b), lengthC = lengthFor(c);
@@ -902,7 +903,7 @@ TriMesh triangulate(Patchwork outline, const Cutter& cut, const SizeField& h,
             before = flaws.size();
             if (!isHopeless) {
                 sizes.lower(flaws, folds);
-                isHopeless = sizes.expectedTriangles() > 100 * first;
+                isHopeless = sizes.expectedTriangles() > std::min(100 * first, first + 1e7);
             }
             if (isHopeless) {
                 const auto& [a, b, c] = flaws[0].where;
