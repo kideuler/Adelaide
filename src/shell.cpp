@@ -19,6 +19,7 @@
 #include <gp_Pnt2d.hxx>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -177,6 +178,8 @@ private:
         std::vector<std::pair<int, int>> pieces; ///< for each segment: the use, and the node
     };
 
+    static constexpr int CHECKS = 4; ///< at so many places on an edge
+    bool isSamePlace(const Cuts& cuts, int a, int b, double near) const;
     void requireCommonEdges(const Cuts& cuts) const;
     void addFace(const MaterialFace& face, const Cuts& cuts);
     void match(Use& use, const UvSurface& surface, const TopoDS_Edge& edge,
@@ -243,8 +246,35 @@ Shell::Shell(const std::vector<MaterialFace>& faces, const Sizes& sizes, const O
         for (int& first : first_)
             if (first == b) first = a;
     }
-    requireCommonEdges(all);
     for (const MaterialFace& f : faces) addFace(f, all);
+    requireCommonEdges(all);
+}
+
+/// Whether two edges are so close to each other everywhere.
+bool Shell::isSamePlace(const Cuts& cuts, int a, int b, double near) const
+{
+    const EdgeCurve &curve = cuts.edges[a]->curve, &other = cuts.edges[b]->curve;
+    if (std::abs(curve.length() - other.length()) > 1e-2 * curve.length()) return false;
+    std::array<double, CHECKS> onA, onB;
+    for (int k = 0; k < CHECKS; ++k) {
+        onA[k] = (k + 0.5) / CHECKS * curve.length();
+        onB[k] = other.closestTo(curve.at(onA[k]));
+        if (norm(other.at(onB[k]) - curve.at(onA[k])) > near) return false;
+    }
+    // That can be right if they are the two sides of a narrow face. The way across that is short.
+    for (const int f : neighbours_[a])
+        for (const Use& s : faces_[f].uses)
+            for (const Use& t : faces_[f].uses) {
+                if (s.edge != a || t.edge != b) continue;
+                bool isNarrow = true;
+                for (int k = 0; k < CHECKS && isNarrow; ++k) {
+                    const Vec2 middle =
+                        0.5 * (uvAt(s, *cuts.edges[a], onA[k]) + uvAt(t, *cuts.edges[b], onB[k]));
+                    isNarrow = norm(faces_[f].surface(middle).p - curve.at(onA[k])) <= near;
+                }
+                if (isNarrow) return false;
+            }
+    return true;
 }
 
 /// Throws Crossing if two edges are in the same place: the mesh would be torn apart there.
@@ -255,31 +285,24 @@ void Shell::requireCommonEdges(const Cuts& cuts) const
         int edge;
         double tolerance;
     };
-    const auto placeOn = [&](int id, int k) {
-        const EdgeCurve& curve = cuts.edges[id]->curve;
-        return curve.at((2 * k + 1) / 8.0 * curve.length());
-    };
     std::vector<Known> all;
     double most = 0;
     for (int id = 1; id < int(isUsed_.size()); ++id) {
         if (!isUsed_[id]) continue;
-        const double tolerance = std::min(BRep_Tool::Tolerance(TopoDS::Edge(edges_(id))),
-                                          1e-3 * cuts.edges[id]->curve.length());
-        const Point3 middle =
-            0.25 * (placeOn(id, 0) + placeOn(id, 1) + placeOn(id, 2) + placeOn(id, 3));
+        const EdgeCurve& curve = cuts.edges[id]->curve;
+        const double tolerance =
+            std::min(BRep_Tool::Tolerance(TopoDS::Edge(edges_(id))), 1e-3 * curve.length());
+        Point3 middle;
+        for (int k = 0; k < CHECKS; ++k)
+            middle = middle + 1.0 / CHECKS * curve.at((k + 0.5) / CHECKS * curve.length());
         all.push_back({dot(middle, {0.57, 0.31, 0.76}), id, tolerance});
         most = std::max(most, tolerance);
     }
     std::sort(all.begin(), all.end(), [](const Known& a, const Known& b) { return a.key < b.key; });
     for (std::size_t i = 0; i < all.size(); ++i)
         for (std::size_t j = i + 1; j < all.size() && all[j].key - all[i].key <= 2 * most; ++j) {
-            const int a = std::min(all[i].edge, all[j].edge),
-                      b = std::max(all[i].edge, all[j].edge);
-            const EdgeCurve &curve = cuts.edges[a]->curve, &other = cuts.edges[b]->curve;
-            const double near = all[i].tolerance + all[j].tolerance;
-            bool isSame = std::abs(curve.length() - other.length()) <= 1e-2 * curve.length();
-            for (int k = 0; k < 4 && isSame; ++k) isSame = other.distanceTo(placeOn(a, k)) <= near;
-            if (isSame)
+            const auto [a, b] = std::minmax(all[i].edge, all[j].edge);
+            if (isSamePlace(cuts, a, b, all[i].tolerance + all[j].tolerance))
                 throw Error(ErrorCode::Crossing,
                             nameOf(a) + " and " + nameOf(b) +
                                 " are in the same place, but the faces have to share one edge "

@@ -233,8 +233,10 @@ std::vector<Flaw> findFlaws(const std::vector<SurfaceMesh>& meshes)
     int before = 0; // the vertices of the meshes before this one
     for (int k = 0; k < int(meshes.size()); ++k) {
         const std::vector<Triangle>& T = meshes[k].flat.T;
+        std::vector<bool> isUsed(meshes[k].spots.size(), false);
         for (int t = 0; t < int(T.size()); ++t) {
             if (meshes[k].poleSideOf(t) != NONE) continue;
+            for (const int v : T[t].v) isUsed[v] = true;
             const auto spot = [&](int i) -> const Spot& { return meshes[k].spots[T[t].v[i]]; };
             if (quality(spot(0), spot(1), spot(2)) < -1e-6) add(k, t);
             // A place on the boundary has the same number wherever it is used. The others get
@@ -249,6 +251,8 @@ std::vector<Flaw> findFlaws(const std::vector<SurfaceMesh>& meshes)
             std::sort(points.begin(), points.end());
             uses.push_back({points, k, t, false});
         }
+        for (std::size_t v = 0; v < isUsed.size(); ++v)
+            if (!isUsed[v] && meshes[k].spots[v].place == NONE) add(k, meshes[k].flat.v2t[v]);
         before += int(meshes[k].spots.size());
     }
     // Two triangles may only use an edge in the same direction if it is on the boundary for both:

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <map>
 
 namespace adelaide::detail {
 namespace {
@@ -129,6 +130,9 @@ Sheet::Sheet(SurfaceMesh& mesh, const Shape& shape, std::function<double(Point3)
       tips_(std::move(tips)), state_(mesh.flat.T.size()), radius_(mesh.flat.T.size())
 {
     mesh_.flipAll([this](int t, int i) { return isBetterFlipped(t, i); });
+    if (std::all_of(mesh.isAtPole.begin(), mesh.isAtPole.end(), [](bool is) { return is; })) seed();
+    state_.resize(mesh_.T.size());
+    radius_.resize(mesh_.T.size());
     for (int t = 0; t < int(mesh_.T.size()); ++t) classify(t);
     for (int t = 0; t < int(mesh_.T.size()); ++t) enqueueIfFront(t);
 }
@@ -145,6 +149,9 @@ std::array<Vec2, 3> Sheet::cornersOf(int t) const
 /// touches the surface there, about.
 double Sheet::badness(int a, int b, int c) const
 {
+    // Rounding errors can bend a line at a pole a little, so that a triangle fits in there.
+    if (isSamePlace(spots_[a], spots_[b]) && isSamePlace(spots_[b], spots_[c]))
+        return std::numeric_limits<double>::infinity();
     constexpr double SQRT48 = 6.92820323027550917411;
     const Metric m = 1.0 / 3 * (spots_[a].metric + spots_[b].metric + spots_[c].metric);
     const Vec2 ab = mesh_.P[b] - mesh_.P[a], bc = mesh_.P[c] - mesh_.P[b],
@@ -191,9 +198,10 @@ bool Sheet::isWorstBetterFlipped(int t, int i) const
 /// to the bends of the surface, or if two of its corners are in one place.
 double Sheet::radiusOf(int t) const
 {
-    if (all_.poleSideOf(t) != NONE) return 0;
     const auto& [a, b, c] = mesh_.T[t].v;
     const Spot &p = spots_[a], &q = spots_[b], &r = spots_[c];
+    if (isSamePlace(p, q) && isSamePlace(q, r)) return std::numeric_limits<double>::infinity();
+    if (all_.poleSideOf(t) != NONE) return 0;
     const Flattening flat(1.0 / 3 * (p.metric + q.metric + r.metric));
     const Vec2 x = mesh_.P[a], y = mesh_.P[b], z = mesh_.P[c];
     const double flattened = circumradius(flat(y - x), flat(z - y), flat(x - z));
@@ -337,30 +345,84 @@ bool Sheet::correct(Candidate& c, Point3 a, Point3 b, double length, double h, i
     }
 }
 
-/// Adds a point in front of edge i of t. Returns NONE if there is no room for it.
-int Sheet::insertAt(int t, int i)
+/// Adds a point. Returns NONE if there is no room for it.
+int Sheet::insert(const Candidate& c)
 {
-    const std::optional<Candidate> c = idealPoint(t, i);
-    if (!c || norm(c->spot.normal) == 0) return NONE;
+    if (norm(c.spot.normal) == 0) return NONE;
     for (const Tip& tip : tips_)
-        if (tip.around(c->spot.p) < RING * c->spot.h) return NONE;
+        if (tip.around(c.spot.p) < RING * c.spot.h) return NONE;
     // For what is in its way, the lengths at the new point are the right ones.
-    const Flattening flat(c->spot.metric);
-    const auto seen = [&](int v) { return flat(mesh_.P[v] - c->x); };
+    const Flattening flat(c.spot.metric);
+    const auto seen = [&](int v) { return flat(mesh_.P[v] - c.x); };
     const auto isInTheWay = [&](int u) {
         const auto& v = mesh_.T[u].v;
         return incircle(seen(v[0]), seen(v[1]), seen(v[2]), {0, 0}) > 0;
     };
-    const double h = c->spot.h;
+    const double h = c.spot.h;
     const auto isTooClose = [&](int v, int w, int s) {
-        return norm(spots_[v].p - c->spot.p) < SPACING * h ||
+        return norm(spots_[v].p - c.spot.p) < SPACING * h ||
                (s != NONE && !all_.isAtPole[s] && distance({0, 0}, seen(v), seen(w)) < MARGIN * h);
     };
-    const int v = mesh_.insert(c->x, c->t, isInTheWay, isTooClose);
+    const int v = mesh_.insert(c.x, c.t, isInTheWay, isTooClose);
     if (v == NONE) return NONE;
-    spots_.push_back(c->spot);
+    spots_.push_back(c.spot);
     mesh_.flipCreated([this](int u, int k) { return isBetterFlipped(u, k); });
     return v;
+}
+
+/// Gives the front something to start from if the whole boundary is at poles: a point far from
+/// them, and if each triangle around it has a side at a pole, one beside it.
+void Sheet::seed()
+{
+    const auto candidateAt = [&](int t, Vec2 x) {
+        Candidate c{x, t, look(shape_, x, cornersOf(t))};
+        c.spot.h = h_(c.spot.p);
+        return c;
+    };
+    std::map<int, Point3> poles;
+    for (const Spot& s : spots_)
+        if (s.isPole) poles[s.place] = s.p;
+    std::optional<Candidate> best;
+    double farthest = 0;
+    for (int t = 0; t < int(mesh_.T.size()); ++t) {
+        const auto [a, b, c] = cornersOf(t);
+        for (const auto& [u, v] :
+             {std::pair{0.33, 0.33}, {0.49, 0.49}, {0.49, 0.02}, {0.02, 0.49}}) {
+            const Candidate middle = candidateAt(t, a + u * (b - a) + v * (c - a));
+            double distance = std::numeric_limits<double>::infinity();
+            for (const auto& pole : poles)
+                distance = std::min(distance, norm(middle.spot.p - pole.second));
+            if (distance > farthest) {
+                farthest = distance;
+                best = middle;
+            }
+        }
+    }
+    const int v = best ? insert(*best) : NONE;
+    if (v == NONE) return;
+
+    double longest = 0;
+    int t = mesh_.v2t[v];
+    do {
+        if (all_.poleSideOf(t) == NONE) return;
+        const int i = mesh_.T[t].indexOf(v);
+        const std::array<Vec2, 3> corners = cornersOf(t);
+        const Vec2 way = 0.5 * (corners[next(i)] + corners[prev(i)]) - corners[i];
+        const double length = std::sqrt(spots_[v].metric.of(way));
+        if (length > longest) {
+            longest = length;
+            best = candidateAt(t, corners[i] + std::min(spots_[v].h / length, 0.5) * way);
+        }
+        t = mesh_.T[t].n[next(i)];
+    } while (t != mesh_.v2t[v]);
+    insert(*best);
+}
+
+/// Adds a point in front of edge i of t. Returns NONE if there is no room for it.
+int Sheet::insertAt(int t, int i)
+{
+    const std::optional<Candidate> c = idealPoint(t, i);
+    return c ? insert(*c) : NONE;
 }
 
 /// Adds a point in front of an edge of t: the shortest front edge that allows it.

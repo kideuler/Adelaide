@@ -134,6 +134,8 @@ private:
     int find(int t, int i, Vec2 x) const;
     std::optional<Candidate> idealPoint(int t, int i) const;
     bool correct(Candidate& c, Point3 a, Point3 b, double length, double h, int t, int i) const;
+    int insert(const Candidate& candidate);
+    void seed();
     int insertAt(int t, int i);
     int advance(int t);
 

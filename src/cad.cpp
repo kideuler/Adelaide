@@ -114,7 +114,7 @@ bool EdgeCurve::isCorner(std::size_t k, const Sizes& sizes) const
     return a.Distance(p) + p.Distance(b) - a.Distance(b) > 0.003 * h;
 }
 
-double EdgeCurve::distanceTo(Point3 p) const
+double EdgeCurve::closestTo(Point3 p) const
 {
     const auto away = [&](double along) { return norm(at(along) - p); };
     const double step = length() / 32;
@@ -130,7 +130,7 @@ double EdgeCurve::distanceTo(Point3 p) const
         else
             from = a;
     }
-    return std::min(away(closest), away(from));
+    return away(from) < away(closest) ? from : closest;
 }
 
 // ---- Edges ----

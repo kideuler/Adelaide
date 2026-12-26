@@ -50,7 +50,8 @@ public:
     double parameterAt(double length) const { return ruler_.parameterAt(length); }
     Point3 at(double length) const { return placeAt()(parameterAt(length)); }
 
-    double distanceTo(Point3 p) const;
+    /// How far along the curve the place is that is closest to p.
+    double closestTo(Point3 p) const;
 
     /// How long the curve is from one place to another, and rather more than less.
     double lengthBetween(double from, double to) const
