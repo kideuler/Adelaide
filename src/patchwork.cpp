@@ -352,20 +352,31 @@ std::optional<Point3> pinchNear(const SurfaceMesh& mesh, const Shape& shape, int
     return {};
 }
 
-/// Throws an Error if the surface folds back onto itself in one of these triangles. No mesh can
-/// follow that, however fine it is.
-void requireNoFolds(const std::vector<Flaw>& flaws, const std::vector<Region>& regions,
-                    const std::vector<SurfaceMesh>& meshes)
+/// A place where a surface folds back onto itself. No mesh of it is fine there, unless a triangle
+/// gets around the place.
+struct Fold {
+    int region;
+    Point3 p;
+    const char* what;
+};
+
+/// The folds behind some flaws, at most one for each region.
+std::vector<Fold> findFolds(const std::vector<Flaw>& flaws, const std::vector<Region>& regions,
+                            const std::vector<SurfaceMesh>& meshes)
 {
+    std::map<int, Fold> folds;
+    for (std::size_t k = 0; k < flaws.size(); k += 1 + flaws.size() / 100) {
+        const int r = flaws[k].region;
+        if (folds.count(r) != 0) continue;
+        if (const auto pinch = pinchNear(meshes[r], regions[r].shape, flaws[k].t))
+            folds[r] = {r, *pinch, "the surface is folded or pinched"};
+    }
     struct View {
         Vec2 x;
         Point3 normal;
     };
-    for (std::size_t k = 0; k < flaws.size(); k += 1 + flaws.size() / 100)
-        if (const auto pinch =
-                pinchNear(meshes[flaws[k].region], regions[flaws[k].region].shape, flaws[k].t))
-            failAt(ErrorCode::SamplingFailed, "the surface is folded or pinched", *pinch);
     for (const Flaw& flaw : flaws) {
+        if (folds.count(flaw.region) != 0) continue;
         const Region& region = regions[flaw.region];
         const auto viewAt = [&](Vec2 x) {
             return View{x, look(region.shape, x, flaw.flat).normal};
@@ -393,9 +404,12 @@ void requireNoFolds(const std::vector<Flaw>& flaws, const std::vector<Region>& r
             cosine = std::min(toA, toB);
         }
         if (cosine < -0.95)
-            failAt(ErrorCode::SamplingFailed, "the surface folds back onto itself",
-                   look(region.shape, a.x, flaw.flat).p);
+            folds[flaw.region] = {flaw.region, look(region.shape, a.x, flaw.flat).p,
+                                  "the surface folds back onto itself"};
     }
+    std::vector<Fold> all;
+    for (const auto& [r, fold] : folds) all.push_back(fold);
+    return all;
 }
 
 std::vector<std::array<Point3, 3>> trianglesOf(const SurfaceMesh& mesh)
@@ -426,7 +440,7 @@ public:
     /// Lowers them because of places from which h grows much faster than it seemed.
     void lower(const std::vector<Sample>& surprises);
     /// Lowers them where there are flaws.
-    void lower(const std::vector<Flaw>& flaws);
+    void lower(const std::vector<Flaw>& flaws, const std::vector<Fold>& folds);
     /// Lowers them after another look, see Sizes::lookAgain.
     void lookAgain(const std::vector<std::array<Point3, 3>>& triangles);
 
@@ -661,13 +675,16 @@ void SurfaceSizes::lower(const std::vector<Sample>& surprises)
     sizes_.lookAgain(triangles(), surprises);
 }
 
-void SurfaceSizes::lower(const std::vector<Flaw>& flaws)
+void SurfaceSizes::lower(const std::vector<Flaw>& flaws, const std::vector<Fold>& folds)
 {
     // If it does not help to lower h at the flaws, they may come from the bends that were left out.
-    std::set<int> again;
+    // But it does not help to look closer at a fold.
+    std::set<int> again, folded;
+    for (const Fold& fold : folds) folded.insert(fold.region);
     for (const Flaw& flaw : flaws) {
         const int r = flaw.region;
-        if (hadFlaws_[r] && !surveys_[r].isComplete && leastRadius_[r] > 1e-3) {
+        if (hadFlaws_[r] && !surveys_[r].isComplete && leastRadius_[r] > 1e-3 &&
+            folded.count(r) == 0) {
             again.insert(r);
             continue;
         }
@@ -690,7 +707,7 @@ void SurfaceSizes::lower(const std::vector<Flaw>& flaws)
 // ---- Meshes ----
 
 /// How often to lower the sizes because of flaws.
-constexpr int MOST_TRIES = 6;
+constexpr int MOST_TRIES = 6, MOST_TRIES_AT_FOLDS = 4;
 
 /// Fills the regions with triangles of these sizes. Returns nothing if it lowers the sizes because
 /// h is much smaller somewhere than it seemed.
@@ -835,14 +852,17 @@ TriMesh triangulate(Patchwork outline, const Cutter& cut, const SizeField& h,
         if (const auto meshes = fill(surface.regions, *tips, sizes, options.smoothingSweeps)) {
             const std::vector<Flaw> flaws = findFlaws(*meshes);
             if (flaws.empty()) return join(*meshes, surface.places, sizes());
-            requireNoFolds(flaws, surface.regions, *meshes);
-            if (++tries == MOST_TRIES) {
+            const std::vector<Fold> folds = findFolds(flaws, surface.regions, *meshes);
+            ++tries;
+            if (!folds.empty() && tries >= MOST_TRIES_AT_FOLDS)
+                failAt(ErrorCode::SamplingFailed, folds[0].what, folds[0].p);
+            if (tries == MOST_TRIES) {
                 const auto& [a, b, c] = flaws[0].where;
                 failAt(ErrorCode::TooCoarse,
                        "the surface bends too sharply, or its segments are too long,",
                        1.0 / 3 * (a + b + c));
             }
-            sizes.lower(flaws);
+            sizes.lower(flaws, folds);
         } else if (round > 3 * MOST_ROUNDS) {
             throw Error(ErrorCode::SamplingFailed, "the surface is not smooth");
         }
