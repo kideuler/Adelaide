@@ -30,10 +30,10 @@ void validate(const Mesh1D& mesh);
 /// that are not exact enough for it.
 void requireExact(double largest, double h, double part = 1e-12);
 
-/// Throws InvalidInput because h would lead to so many triangles.
-[[noreturn]] void failTooMany(double triangles);
+/// Throws InvalidInput because h, or what else is the cause, would lead to so many triangles.
+[[noreturn]] void failTooMany(double triangles, const std::string& cause = "h");
 /// Does that if they are more than a billion.
-void requireFew(double triangles);
+void requireFew(double triangles, const std::string& cause = "h");
 
 /// For each point the first one in the same place, which may be the point itself.
 std::vector<int> weld(const std::vector<Point3>& points, double tolerance);

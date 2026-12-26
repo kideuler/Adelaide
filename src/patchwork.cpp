@@ -146,20 +146,13 @@ std::vector<Look> looksFromPoles(const Region& region)
     return looks;
 }
 
-/// Looks for tips. Around a smooth pole there is always space enough.
+/// Looks for tips. Around a smooth pole there is always space enough. The segments of the surface
+/// should be long, so that one can see far from the poles.
 std::vector<Tip> findTips(const Patchwork& surface)
 {
     std::map<int, std::vector<Look>> poles;
-    std::map<std::pair<int, int>, int>
-        sides; // how many triangles have a segment between two places
-    for (const Region& region : surface.regions) {
+    for (const Region& region : surface.regions)
         for (Look& look : looksFromPoles(region)) poles[look.place].push_back(std::move(look));
-        const std::vector<Spot>& spots = region.mesh.spots;
-        for (const Triangle& t : region.mesh.flat.T)
-            for (int i = 0; i < 3; ++i)
-                if (t.s[i] != NONE)
-                    ++sides[std::minmax(spots[t.v[next(i)]].place, spots[t.v[prev(i)]].place)];
-    }
     if (poles.empty()) return {};
     // For others that end there it is only a corner.
     for (const Region& region : surface.regions)
@@ -179,13 +172,6 @@ std::vector<Tip> findTips(const Patchwork& surface)
             angle += std::atan2(norm(cross(a, b)), dot(a, b));
         }
         if (angle > 5) continue;
-        // The surface may end beside the pole. Then no ring has to fit around that.
-        const int pole = place;
-        if (std::any_of(sides.begin(), sides.end(), [&](const auto& side) {
-                const auto [a, b] = side.first;
-                return (a == pole) != (b == pole) && side.second == 1;
-            }))
-            continue;
         Tip tip{place, surface.places[place].p, {}};
         for (const Look& look : looks)
             for (const Tip::Ring& ring : look.rings) tip.rings.push_back({ring.distance, 0});
@@ -195,6 +181,26 @@ std::vector<Tip> findTips(const Patchwork& surface)
             for (const Look& look : looks) ring.length += Tip::lengthOf(look.rings, ring.distance);
         tips.push_back(std::move(tip));
     }
+    return tips;
+}
+
+/// Leaves out the tips with an end of the surface beside them: no ring has to fit around those. The
+/// segments must be so short that different ones do not join the same places.
+std::vector<Tip> withoutThoseAtAnEnd(std::vector<Tip> tips, const Patchwork& surface)
+{
+    std::map<std::pair<int, int>, int> uses; // how many triangles have a segment between two places
+    for (const Region& region : surface.regions)
+        for (const Triangle& t : region.mesh.flat.T)
+            for (int i = 0; i < 3; ++i)
+                if (t.s[i] != NONE)
+                    ++uses[std::minmax(region.mesh.spots[t.v[next(i)]].place,
+                                       region.mesh.spots[t.v[prev(i)]].place)];
+    std::set<int> ends;
+    for (const auto& [places, count] : uses)
+        if (places.first != places.second && count == 1) ends.insert({places.first, places.second});
+    tips.erase(std::remove_if(tips.begin(), tips.end(),
+                              [&](const Tip& tip) { return ends.count(tip.place) > 0; }),
+               tips.end());
     return tips;
 }
 
@@ -556,8 +562,6 @@ Region regionOf(Part part, const std::vector<Place>& places)
     Domain domain = enclose(part.points, part.segments, Interior::Left);
     Region region{{std::move(domain.mesh), {}, {}}, {}, {}, part.width, part.height, part.noise};
     Cdt& mesh = region.mesh.flat;
-    for (Triangle& t : mesh.T)
-        if (t.mat == 0) t.mat = part.matID;
 
     // Scale it until lengths in the flat mesh are about those in space.
     Vec2 scale = domain.scale;
@@ -578,6 +582,9 @@ Region regionOf(Part part, const std::vector<Place>& places)
         scale = {more.x * scale.x, more.y * scale.y};
     }
     lookFromAbove();
+    mesh.rebuild();
+    for (Triangle& t : mesh.T)
+        if (t.mat == 0) t.mat = part.matID;
 
     std::vector<Surroundings> around(mesh.P.begin(), mesh.P.end());
     for (const Triangle& t : mesh.T)
@@ -858,22 +865,26 @@ TriMesh join(const std::vector<SurfaceMesh>& meshes, const std::vector<Place>& p
 TriMesh triangulate(Patchwork outline, const Cutter& cut, const SizeField& h,
                     const Options& options)
 {
+    std::vector<Tip> tips = findTips(outline);
     SurfaceSizes sizes(h, std::move(outline.regions), options);
-    std::optional<std::vector<Tip>> tips;
     const double first = std::max(sizes.expectedTriangles(), 1e4);
     int tries = 0;
     std::size_t before = 0; // the flaws in the last try
+    bool areTipsKnown = false;
     for (int round = 0;; ++round) {
-        requireFew(sizes.expectedTriangles());
+        requireFew(sizes.expectedTriangles(), sizes().cause());
         std::vector<Sample> surprises;
-        Patchwork surface = cut(sizes(), {}, surprises);
+        Patchwork surface = cut(sizes(), areTipsKnown ? tips : std::vector<Tip>{}, surprises);
         if (!surprises.empty() && round < MOST_ROUNDS) {
             sizes.lower(surprises);
             continue;
         }
-        if (!tips) tips = findTips(surface);
-        if (!tips->empty()) surface = cut(sizes(), *tips, surprises);
-        const auto filling = fill(surface.regions, *tips, sizes, options.smoothingSweeps);
+        if (!areTipsKnown && !tips.empty()) {
+            tips = withoutThoseAtAnEnd(std::move(tips), surface);
+            if (!tips.empty()) surface = cut(sizes(), tips, surprises);
+        }
+        areTipsKnown = true;
+        const auto filling = fill(surface.regions, tips, sizes, options.smoothingSweeps);
         const std::vector<Flaw> flaws = filling ? findFlaws(filling->meshes) : std::vector<Flaw>{};
         if (filling && filling->isComplete && flaws.empty())
             return join(filling->meshes, surface.places, sizes());

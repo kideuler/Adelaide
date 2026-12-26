@@ -1,7 +1,9 @@
-# Planar Advancing-Front Delaunay Triangulator
+# Advancing-Front Delaunay Triangulator
 
-- **Input:** a target edge length `h`, constant or a function of the position, and a 1D mesh (points and segments) or `TopoDS_Face`s of one plane. Every region can have a material id.
+- **Input:** a target edge length `h`, constant or a function of the position, and a 1D mesh (points and segments), `TopoDS_Face`s, or surfaces that are given as functions. Every region can have a material id.
 - **Output:** vertices and triangles, counter-clockwise about the normal of the domain. Every triangle has the material id of its region.
+
+Sections 3 to 9 are about domains in a plane. Section 11 is about curved surfaces, which use the same parts.
 
 ## 1. Approach
 
@@ -13,7 +15,7 @@ A valid constrained Delaunay triangulation (CDT) covers the domain at every step
 - **The variant not used here** \[2\] grows triangles from the front into empty space. It needs intersection checks and a spatial search structure.
 
 ```
-triangulate(faces, h):                              // CAD faces: src/occt.cpp
+triangulate(faces, h):                              // CAD faces in one plane: src/occt.cpp
     if h is a function: h = limitSizes(h, faces)    // §3.3
     D = collect(faces, h)                           // §3.1, the edges of all faces, each of them once
     B = sample(D, h)                                // §3.1
@@ -74,6 +76,7 @@ New triangles reuse the slots of deleted ones, so the triangle array has no gaps
 | `Options::smoothingSweeps` | 3 | smoothing sweeps; more change almost nothing |
 | `Options::maxHalvings` | 20 | how often a piece of an OCC edge may be halved (§3.2) |
 | `Options::planeTolerance` | 1e-3 | allowed out-of-plane distance, in units of `h`, or of the domain if that is smaller |
+| `Options::maxTurn` | 45° | by how much a curved surface may turn along one edge (§11.3) |
 | `SizeField::maxGrowth` | 1.3 | how much longer than its neighbours an edge may be, about (§3.3) |
 | `touching` | 1e-7, at most 1e-6 of the smallest `h` at a vertex, at least `err` | vertices and edges that are closer touch each other in a CAD model (§3.1). 1e-7 is `Precision::Confusion()` |
 | `err` | 2e-15 · largest number in the formulas of the curves, at most 1e-7 | how wrong the points of CAD edges may be |
@@ -85,7 +88,7 @@ The numbers have limits, too. No coordinate and no `h` may be larger than 1e30, 
 
 ### 3.1 Points on the edges
 
-§3.1 and §3.2 are the only OCC code.
+§3.1, §3.2 and §11.7 are the only OCC code.
 
 ```
 collect(faces, h):
@@ -120,7 +123,7 @@ sample(D, h):
 - **Use `ceil`, not `round`.** The guarantees in §7.4 need every segment to be at most `h` long.
 - **Closed edges** get at least three segments of similar length, so that they enclose something.
 - **Corners inside an edge**, such as those of a polyline, are not cut off. A corner is where a curve turns by more than 20° at once and where the way over it is a detour of more than 0.003 `h`. So neither a polygon with many sides that stands for a circle nor a curve that trembles gets more points than `h` asks for.
-- **Arc length** comes from a table of points on the curve, dense enough that no chord is longer than 1.002 `h`. `GCPnts_UniformAbscissa` gives the same points but can take a second for one long spline. How long a short piece is (§3.2) is measured on the curve itself.
+- **Arc length** comes from a table of places on the curve (`src/ruler.hpp`). A step is halved until both of its halves are straight and the speed on them is even, so that a place is wrong by less than a thousandth of `h`. The places are not evenly spaced: waves could be in step with them, and then the curve would seem straight. Lines and circles need no table. `GCPnts_UniformAbscissa` gives the same points but can take a second for one long spline. How long a short piece is (§3.2) is measured on the curve itself.
 - **Rounding errors.** The centre of a flat arc is far away, so the points of the arc are less exact than their own coordinates suggest. The same is true of a shape that a `TopLoc_Location` brings back from far away. `err` allows for that.
 - **Edge order is irrelevant.** The result is an unordered set of segments, so `BRepTools_WireExplorer` is not needed.
 - **Broken edges** are an error, `SamplingFailed`: one that is infinitely long, that does not go through its vertices, or that Open CASCADE cannot evaluate.
@@ -261,7 +264,7 @@ toPlane(B, h):
 - **Loops that cancel each other**, as in a figure eight, have no `A`. Then `N` is `M / |M|`, on the wanted side or upwards. What is wrong with the loops shows in the plane, where the message can name their edges.
 - **Coordinate planes are exact.** In a plane such as z = 5 the projection only drops a coordinate. In other planes it rounds by far less than `tol`.
 - **`h` can be too small for the coordinates.** Numbers next to 1 are 1e-16 apart, so no point can be closer to another one. An `h` of less than 2e-15 of the largest coordinate in a coordinate plane is an error; how far that plane is from the origin does not matter. In other planes, and if `h` is a function, the limit is 1e-12.
-- **Faces.** The wanted normal is that of the first face. The surfaces have to be planes too: if one is not a `Geom_Plane`, 9 × 9 of its points are checked. So a dome bounded by a flat circle is refused.
+- **Faces.** The wanted normal is that of the first face. The surfaces have to be planes too: if one is not a `Geom_Plane`, 9 × 9 of its points are checked. So a dome bounded by a flat circle is not in one plane, and §11 takes over.
 - **`Interior::EvenOdd`.** For a 1D mesh whose segments have no direction, `N` comes from the points alone, and all sums of `w` only have to be even.
 
 ## 5. CDT of the boundary
@@ -584,6 +587,7 @@ lift(O, U, V):
 - `V − E + T = 1 − (number of holes)`.
 - Edges are about as long as `h` says, and `h` does not grow too fast from one end of an edge to the other.
 - Before §8: no OPEN triangle is left, and every edge with an interior vertex is at least `R_LIM·h` long.
+- On a curved surface: every point is on it, every triangle faces the right side, and every edge has one triangle on each side, except on the boundary. So the mesh of a closed surface has no hole. `V − E + T` is that of the surface, and the area, and the volume inside, come close to the exact ones.
 
 **Shapes**
 
@@ -615,10 +619,16 @@ lift(O, U, V):
 | Spots, lines and triangles of another mesh in which `h` is far too small | the guess (§3.3) |
 | Spots on an edge | another look (§3.1) |
 | Loops of refinement, one fine point in a coarse mesh, another domain than before | `interpolate` (§3.3) |
+| Spheres, tori, knots, Möbius strips and Klein bottles, stretched and twisted in the (u, v) plane | metric, seams, poles (§11) |
+| Cones and other tips, spheres cut into slices | tips (§11.4) |
+| Corrugated iron and other waves, steep ones and small ones, small dents | uneven places (§11.3) |
+| Springs, threads and rings that are much narrower than `h` | points opposite to each other (§11.4) |
+| Surfaces that jump, fold back, are pinched, or have noise or wrong derivatives | errors (§11.1, §11.6) |
+| Solids after Boolean operations, fillets, lofts and pipes, sewn faces, shapes from a file | CAD faces (§11.7) |
 
-**Limits.** `robustness_test.cpp` and `occt_robustness_test.cpp` have a test for each problem that was found by going to the limits: the largest and smallest numbers, an `h` that is far too small, other rounding modes, floating-point traps, little memory, several threads, curves that Open CASCADE cannot evaluate, and shapes that took quadratic time. `fast_math` builds the library within a project that is compiled with `-ffast-math`.
+**Limits.** `robustness_test.cpp`, `occt_robustness_test.cpp` and `surface_robustness_test.cpp` have a test for each problem that was found by going to the limits: the largest and smallest numbers, an `h` that is far too small, other rounding modes, floating-point traps, little memory, several threads, curves that Open CASCADE cannot evaluate, and shapes that took quadratic time. `fast_math` builds the library within a project that is compiled with `-ffast-math`.
 
-**Random input.** `random_test.cpp` and `occt_random_test.cpp` make up domains: loops on a grid, segments anywhere, regions of any shape, thin layers, plates with holes, overlapping faces cut by `BRepAlgoAPI_BuilderAlgo`, and shapes of any size, at any distance from the origin, with any `h`. Each result must be valid in the sense of the list above, or there must be a good reason for the error. The tests try the same few thousand cases every time. The environment variable `ADELAIDE_TEST_SECONDS` makes each of them go on for that long, and `ADELAIDE_TEST_CASE` is the number of the case to start with.
+**Random input.** `random_test.cpp` and `occt_random_test.cpp` make up plane domains: loops on a grid, segments anywhere, regions of any shape, thin layers, plates with holes, overlapping faces cut by `BRepAlgoAPI_BuilderAlgo`, and shapes of any size, at any distance from the origin, with any `h`. `surface_random_test.cpp` does the same with surfaces: known ones with any parameterization, quilts of patches, holes and lines on them, and functions that nobody has seen before. `occt_random_test.cpp` also cuts and joins solids. Each result must be valid in the sense of the list above, or there must be a good reason for the error. The tests try the same few thousand cases every time. The environment variable `ADELAIDE_TEST_SECONDS` makes each of them go on for that long, and `ADELAIDE_TEST_CASE` is the number of the case to start with.
 
 **Reference numbers** for a plate with two holes, `h` = 1/880 of its length (one core, Release build)
 
@@ -640,10 +650,151 @@ The same for a unit square and `h = 0.0052 + 0.005·sin(200x)·sin(170y)`, which
 | Mean quality | 0.971 |
 | Smallest angle | 27° |
 
-## 11. Extensions
+## 11. Curved surfaces
 
-- **Curvature:** raise `n` on curved edges, for example to one segment per 30° of turning. Shorter segments never break §7.4. If their ends are sources with that size (§3.3), the triangles next to them grow gradually.
-- **Faces in different planes:** keep the samples of the edges in a table for the whole shape, so shared edges get identical points.
+A surface is a function `S(u, v)` that gives a point in space, and a domain in the (u, v) plane. It is what a `Patch` says, or the surface of a `TopoDS_Face`. The mesh is made in the (u, v) plane with the parts of §5 to §8, but lengths and angles are those in space.
+
+![A mesh in the (u, v) plane and in space](images/uv.svg)
+
+- **What makes the mesh valid stays exact.** In the (u, v) plane every triangle has `orient > 0`, always, and no triangle is on two sides of a segment. This does not depend on what the surface is like.
+- **What makes it good is computed from the surface** in plain `double` numbers: where a new point goes, and which edge is the better one.
+- **Nothing is projected.** Every point of the mesh is a place in the (u, v) plane, so it is on the surface from the start. To look for the place on a surface that is closest to some point in space would take many more evaluations, and it can lead to a wrong place.
+
+A triangle can still cut across a bend that is too sharp for it. So the sizes are smaller where the surface bends (§11.3), and in the end the mesh is checked in space (§11.6).
+
+```
+triangulate(parts, h):                              // src/patchwork.cpp
+    regions = a CDT of the boundary of each part                        // §11.1, §11.2
+    size = limitSizes(h, survey(regions))                               // §3.3, §11.3
+    repeat:
+        cut all lines into pieces of this size                          // §11.4
+        if h is smaller somewhere than it seemed: lower size; continue  // §3.1, "another look"
+        for each region: refine(); optimise()                           // §11.5
+        flaws = findFlaws()                                             // §11.6
+        if there are none: return join(regions)
+        lower size at the flaws
+```
+
+### 11.1 The flat mesh
+
+- **Scale.** The domain is multiplied by a power of two in each direction, so that the derivatives `Su` and `Sv` are about 1 long on average. A step in this flat mesh is then roughly as long as on the surface.
+- **Metric.** A small step (x, y) in the flat mesh is `sqrt(E·x² + 2F·xy + G·y²)` long in space, with `E = Su·Su`, `F = Su·Sv`, `G = Sv·Sv`. A vertex has these numbers, its place in space, the derivatives, the unit normal and `h`.
+- **Derivatives** that `S` does not tell, or not there, come from two more evaluations, a millionth of the domain away. If the places are not exact, for example because they went through `float`, the step is longer: up to a hundredth of the domain. It goes to the side with more room, so `S` is never called outside the domain.
+- **Checks.** 200 places, spread evenly over the domain, show whether `S` is finite, whether its derivatives go with its places, and how exact these are. An error of more than `h`/100 is too much.
+
+### 11.2 Poles, seams and patches
+
+Points of the boundary can be in the same place in space: at a pole, on both sides of a seam, or where patches meet. Then they are several vertices in the flat meshes but one point in the result.
+
+```
+joinSides():                                        // src/surface.cpp
+    tolerance = a distance of at most 1e-6 of the size of the surface and 1e-3 of the smallest h
+    for all points that are closer than tolerance: they are in one place
+    for each segment: it is at a pole if both ends, and three places between them, are in one place
+    for each place in the middle of a segment: divide the segment there
+    for each two stretches of segments between the same two places:
+        if they are equally long, and four places on one are also on the other: they are one line
+```
+
+- **The tolerance** has to tell apart what is one place and what are two. So it is chosen as far as possible from every distance between two points, whether that is a rounding error or the width of a thin layer.
+- **A line is cut once** (§11.4). All of its sides get points at the same share of their length, so the triangles there fit together, whatever the parameterizations are like. A line can have more than two sides.
+- **Triangles at a pole** that have a side there are only lines in space, the grey ones in the picture. The flat mesh needs them, the result does not have them, and the front takes them for finished.
+- **Creases.** A line that divides a patch makes two parts out of it, each with a flat mesh of its own. So the surface can have a crease there, and its parameterization, too.
+- **Thin parts** whose sides are one line vanish, like the layers in §5.4, and what is beside them is joined.
+
+### 11.3 Bends
+
+If the surface has the curvature `κ`, it turns by `κ·l` along an edge of the length `l`. That is to be `maxTurn` at most, so edges may be `maxTurn/κ` long there.
+
+```
+survey(region):                                     // src/survey.cpp
+    for each triangle of the flat mesh: visit it as a quadrilateral, as in §3.3
+
+visit(piece):                                       // knows 3 × 3 places on it
+    if the surface turns by more than 0.4 from one of them to another: halve it; visit both parts
+    κ = the greatest curvature in its four quarters, as the normals at their corners tell
+    if maxTurn/κ < h:
+        if κ is less than half as much in one of them, and the piece is longer than maxTurn/κ:
+            halve it, too
+        else: it is a bend
+
+size(x) = min(h(x), min over the bends b: maxTurn/κ(b) + g·(distance from x to b))      // g: §3.3
+```
+
+- **Waves.** If the nine places were evenly spaced, the waves of corrugated iron could be in step with them, and it would seem flat. So the places in the middle are a bit off, each time by a different amount. Also, the chord between two places must be at right angles to the normals there. That shows a wave even if the normals are all the same.
+- **Sharp edges.** Bends with a radius of less than `h`/10 are left out, as if they were creases: the triangles cut them off. Small fillets would otherwise get many tiny triangles that nobody has asked for.
+- **Other uses.** The pieces follow the surface, so they are also the triangles in which §3.3 looks for sources and counts the triangles that there will be. A tree of boxes finds the bends that matter for `x`.
+
+### 11.4 Lines
+
+Lines are cut as in §3.1 (`src/lines.cpp`). But their pieces become straight, and nothing in space keeps a triangle from cutting through another one. So there is more to look at:
+
+- **Chords** have to be more than 0.8 times as long as their pieces, so a circle gets three of them at least. Waves that stay closer to the chord than 1/20 of its length may be left out.
+- **Lines beside each other**, for example the two rims of a ring that is much narrower than `h`: where they are closer than 1.5 times the height of a piece over its chord, each gets points opposite to those on the other one. So the triangles between them follow both.
+- **Tips.** Close to the tip of a slender cone there is so little space around it that no good triangles fit in. So the first point on a line from there is where a ring around the tip is three edges long.
+
+### 11.5 The front
+
+`refine` works as in §7.3 (`src/sheet.cpp`). The radius `t.r` is the larger one of two: that of the triangle in the flat mesh, measured with the mean metric of its corners, and that of the triangle in space. The new point has to be right in space:
+
+```
+idealPoint(t, i):
+    A, B = the ends of the front edge in space;  l = |B − A|;  N = the normal there
+    q = the distance from the edge to the circumcentre, as in §7.2
+    W = (A + B)/2 + min(H(h), q) · (N × (B − A)) / l            // in the tangent plane
+    r = |W − A|                                                 // how long the new sides are to be
+    d = the step in the flat mesh that leads to W, as the derivatives at the edge tell
+    for part in (1, ½, ¼, ⅛):
+        x = the middle of the edge + part·d
+        repeat 6 times at most:
+            p = S(x), with its derivatives
+            if |p − A|² and |p − B|² differ from r² by less than 0.002·h², and p is in front of
+                the edge: return x
+            x += the step after which both would be r² if S were linear, but no longer than 0.4·h
+    return the middle of the edge + d                           // it has to do
+
+insert(X, seed):                                                // as in §5.1, but:
+    incircle(u, X) is computed with the metric at X
+    if a vertex of the rim is closer to X than 0.6·h, or a segment than h/3: return NONE
+    flip the new edges as long as that lowers Σ 1/quality of the two triangles
+```
+
+- **Newton's method** takes one evaluation of `S` per step. Mostly one or two steps are enough, because the guess is good already, and none in a plane. This is all that takes the place of a projection.
+- **Circumcircles** depend on where one measures, since the metric is different at each place. So there is no Delaunay triangulation in the strict sense. The cavity is star-shaped all the same, because `orient` decides about that, and flips repair what is left. They come to an end, because the sum gets smaller each time.
+- **No front.** The whole boundary of the domain can be at poles, for example if the centre of a sphere in polar coordinates is one pole and the outer circle the other one. Then a point far away from both is the start.
+- **Smoothing** (§8) moves a point along the tangent plane towards the mean of its neighbours, and `S` tells where it is then. So it stays on the surface. Quality is measured in space, and is negative if a triangle faces the wrong side.
+
+### 11.6 Flaws
+
+If the triangles are too large for the bends, some can be turned over, or two can lie on each other. The flat mesh does not show this. So each mesh is checked in space:
+
+- no triangle faces the other side than the normals at its corners,
+- no two triangles have the same corners, or use an edge in the same direction,
+- no new point is left without triangles.
+
+At a flaw, `size` becomes half of what it was, and everything from §11.4 on is done again. If a region has flaws a second time, the sharp edges in it (§11.3) are looked at, too. After six times, or if this would take more than 100 times the triangles, the error is `TooCoarse`.
+
+If a surface folds back on itself, smaller triangles do not help. At a fold `Su × Sv` is 0, and beside it the normals point to opposite sides. Newton's method finds that place, and `SamplingFailed` names it. The same goes for a pinch.
+
+At last, `join` puts the points on the lines first, each of them once, and leaves out the triangles that are only lines. Where two sides are joined, one segment with `w = 0` stands for both.
+
+### 11.7 CAD faces
+
+Each face is a part, and its edges are the lines (`src/shell.cpp`). An edge is cut on its curve in space, once for all faces. So faces that share it have the same points there.
+
+- **From an edge to the (u, v) plane.** Each edge has a curve there for every face (`BRep_Tool::CurveOnSurface`), mostly with the same parameter as the one in space. If the parameters do not go together, both curves are measured, and a point is at the same share of both lengths.
+- **Curves that are apart.** After a conversion, an edge can be farther from its curve in the (u, v) plane than anybody would like. Then its points in that plane are corrected by a few Newton steps, towards the place of the surface that is closest to the point in space. This is the only projection there is. It starts right beside the result, and other edges do without it.
+- **Seams and poles** are part of the CAD model: an edge that a face uses twice, and degenerated edges. If a program has left one out at a pole, the loop has a gap above a single vertex, and it is closed there.
+- **Chords in the (u, v) plane** can cross where a face is thin, or if a hole lies between a curve and its chord. Then the pieces are halved as in §3.2.
+- **Splines.** The survey starts with at least two pieces between two knots.
+- **Common edges.** As in §3.1, faces that touch must share the edge. Two edges in the same place are an error, `Crossing`, unless a face between them is so narrow.
+
+### 11.8 Limits
+
+- A crease without a line is cut off by the triangles, or gives `TooCoarse`. A pole has to be a side of a part or a line across it, not a single point in the middle.
+- Only the points of the mesh are on the surface. If two walls are closer to each other than about `h²/8R`, where `R` is their radius, their triangles can cross.
+- Coordinates can be up to 1e12 times as large as `h`, as in §4.
+- A surface with thousands of waves that are much smaller than `h` ends in an error or in very many triangles, and it can take half a minute to tell.
 
 ## References
 

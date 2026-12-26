@@ -1,4 +1,4 @@
-// Lines on a surface, and how they are cut into pieces (docs/algorithm.md, section 12).
+// Lines on a surface, and how they are cut into pieces (docs/algorithm.md, section 11).
 #pragma once
 
 #include "sheet.hpp"

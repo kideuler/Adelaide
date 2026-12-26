@@ -1,5 +1,5 @@
 // Finds the places where a surface is so curved that it needs edges shorter than h
-// (docs/algorithm.md, section 12).
+// (docs/algorithm.md, section 11).
 #pragma once
 
 #include "sheet.hpp"

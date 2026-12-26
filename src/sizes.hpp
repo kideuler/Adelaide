@@ -69,6 +69,8 @@ public:
 
     /// About how many triangles fill the domain, as far as is known. 0 if the sizes are uniform.
     double expectedTriangles() const { return expected_; }
+    /// What is to blame if they are too many, for messages.
+    std::string cause() const { return bends_.empty() ? "h" : "h or maxTurn"; }
 
 private:
     using Corners = std::vector<std::array<Sample, 3>>;

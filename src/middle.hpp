@@ -1,4 +1,4 @@
-// Where to look at a curve or a surface (docs/algorithm.md, sections 3 and 12). If the places were
+// Where to look at a curve or a surface (docs/algorithm.md, sections 3 and 11). If the places were
 // evenly spaced, something that is repeated along a curve or all over a surface could be in step
 // with them, and nobody would see it.
 #pragma once

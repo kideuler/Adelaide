@@ -1,4 +1,4 @@
-// The advancing front on a curved surface (docs/algorithm.md, section 12).
+// The advancing front on a curved surface (docs/algorithm.md, section 11).
 #pragma once
 
 #include "cdt.hpp"
@@ -158,6 +158,7 @@ private:
     double badness(int a, int b, int c) const;
     bool isBetterDiagonal(int a, int b, int c, int d) const;
     bool isWorstBetterDiagonal(int a, int b, int c, int d, std::array<bool, 4> isAtPole) const;
+    bool haveTwin(int a, int b, bool inSpace) const;
     bool isBetterFlipped(int t, int i, bool inSpace) const;
     void flipAll(bool inSpace);
     bool flipFan(int t, int side, bool inSpace);
@@ -179,6 +180,7 @@ private:
     const Shape& shape_;
     std::function<double(Point3)> h_;
     std::vector<Tip> tips_;
+    std::vector<int> copy_; // for each vertex on the boundary the next one in the same place
     std::vector<State> state_;
     std::vector<double> radius_;
     std::priority_queue<std::pair<double, int>> queue_;

@@ -23,7 +23,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -49,8 +48,7 @@ UvSurface uvSurfaceOf(const TopoDS_Face& face)
         } catch (const Standard_Failure&) { // it has none there
             p = surface->Value(x.x, x.y);
         }
-        const double unknown = std::numeric_limits<double>::quiet_NaN();
-        return SurfacePoint{toPoint3(p), {unknown, unknown, unknown}, {}};
+        return SurfacePoint{toPoint3(p)};
     };
 }
 

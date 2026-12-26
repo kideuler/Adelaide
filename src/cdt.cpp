@@ -355,21 +355,67 @@ int Cdt::locate(Vec2 x, int t, int a) const
     return t;
 }
 
+std::vector<int> Cdt::sort(int first)
+{
+    // From one triangle to its neighbours, and from there to theirs, always the oldest one first.
+    std::vector<int> order, number(T.size(), NONE);
+    const auto add = [&](int t) {
+        if (t == NONE || number[t] != NONE) return;
+        number[t] = int(order.size());
+        order.push_back(t);
+    };
+    int start = 0;
+    for (std::size_t k = 0; k < T.size(); ++k) {
+        while (k == order.size()) add(start++);
+        for (const int t : T[order[k]].n) add(t);
+    }
+
+    // Vertices follow the first triangle that has them.
+    std::vector<int> old(first), index(P.size(), NONE);
+    for (int v = 0; v < first; ++v) old[v] = index[v] = v;
+    std::vector<Triangle> sorted;
+    sorted.reserve(T.size());
+    for (const int t : order) {
+        Triangle tri = T[t];
+        for (int& v : tri.v) {
+            if (index[v] == NONE) {
+                index[v] = int(old.size());
+                old.push_back(v);
+            }
+            v = index[v];
+            v2t[v] = int(sorted.size());
+        }
+        for (int& u : tri.n)
+            if (u != NONE) u = number[u];
+        sorted.push_back(tri);
+    }
+    T = std::move(sorted);
+    std::vector<Vec2> places;
+    places.reserve(old.size());
+    for (const int v : old) places.push_back(P[v]);
+    P = std::move(places);
+    return old;
+}
+
 Side Cdt::findEdge(int a, int b) const
 {
-    // Turn around a, first counter-clockwise, then clockwise if there is an end to that.
-    for (const bool ccw : {true, false}) {
-        int t = v2t[a];
-        do {
-            const Triangle& tri = T[t];
-            const int k = tri.indexOf(a);
-            if (tri.v[next(k)] == b) return {t, prev(k)};
-            if (tri.v[prev(k)] == b) return {t, next(k)};
-            t = tri.n[ccw ? next(k) : prev(k)];
-        } while (t != v2t[a] && t != NONE);
-        if (t != NONE) break;
-    }
-    return {};
+    // Go around both of them, a triangle at a time, first counter-clockwise, then clockwise if
+    // there is an end to that.
+    struct Turn {
+        int center, other, t;
+        bool ccw = true;
+    };
+    std::array<Turn, 2> turns{{{a, b, v2t[a]}, {b, a, v2t[b]}}};
+    for (;;)
+        for (Turn& turn : turns) {
+            const Triangle& tri = T[turn.t];
+            const int k = tri.indexOf(turn.center);
+            if (tri.v[next(k)] == turn.other) return {turn.t, prev(k)};
+            if (tri.v[prev(k)] == turn.other) return {turn.t, next(k)};
+            turn.t = tri.n[turn.ccw ? next(k) : prev(k)];
+            if (turn.t == v2t[turn.center] || (turn.t == NONE && !turn.ccw)) return {};
+            if (turn.t == NONE) turn = {turn.center, turn.other, v2t[turn.center], false};
+        }
 }
 
 /// Whether there are more triangles around a than around b, or a is at the end of the mesh. Does
@@ -436,7 +482,7 @@ bool Cdt::setIfEdge(int s)
 {
     const int a = S[s].a, b = S[s].b;
     if (a == b) return true;
-    const Side e = isBusier(a, b) ? findEdge(b, a) : findEdge(a, b);
+    const Side e = findEdge(a, b);
     if (e.t == NONE || vertexOn(s, e) != NONE) return false;
     const int old = T[e.t].s[e.i];
     if (old == NONE) {
@@ -774,6 +820,41 @@ void Cdt::carve(Interior rule)
     T.resize(count);
     P.resize(super);
     v2t.resize(super);
+}
+
+void Cdt::rebuild()
+{
+    std::vector<int> vertices, segments; // those in use
+    std::vector<int> number(P.size());
+    std::vector<bool> isUsed(S.size(), false);
+    for (const Triangle& t : T)
+        for (const int s : t.s)
+            if (s != NONE) isUsed[s] = true;
+    std::vector<Vec2> points;
+    for (int v = 0; v < int(P.size()); ++v) {
+        if (v2t[v] == NONE) continue;
+        number[v] = int(vertices.size());
+        vertices.push_back(v);
+        points.push_back(P[v]);
+    }
+    std::vector<Segment> lines;
+    for (int s = 0; s < int(S.size()); ++s) {
+        if (!isUsed[s]) continue;
+        segments.push_back(s);
+        lines.push_back(S[s]);
+        lines.back().a = number[S[s].a];
+        lines.back().b = number[S[s].b];
+    }
+
+    Cdt fresh(std::move(points), std::move(lines));
+    fresh.carve(Interior::Left);
+    T = std::move(fresh.T);
+    for (Triangle& t : T)
+        for (int i = 0; i < 3; ++i) {
+            t.v[i] = vertices[t.v[i]];
+            if (t.s[i] != NONE) t.s[i] = segments[t.s[i]];
+        }
+    for (std::size_t k = 0; k < vertices.size(); ++k) v2t[vertices[k]] = fresh.v2t[k];
 }
 
 /// Every region between the segments is made of the material that they name.

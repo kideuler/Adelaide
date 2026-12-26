@@ -138,6 +138,16 @@ TEST(SurfaceLimits, MaxTurn)
         expectError(ErrorCode::InvalidInput, "maxTurn must be more than 0",
                     [&] { triangulate(BALL, 0.5, options); });
     }
+    // This once took forever: sizes can be smaller than the rounding errors of the coordinates, and
+    // there are parts without an area at the poles, which seemed to need no triangles.
+    const SizeField number = 0.5, function = [](Point3) { return 0.5; };
+    for (const auto& [turn, h] :
+         {std::pair{1e-3, &number}, {1e-15, &number}, {1e-300, &number}, {1e-9, &function}}) {
+        SCOPED_TRACE(turn);
+        options.maxTurn = turn;
+        expectError(ErrorCode::InvalidInput, "h or maxTurn is too small: the mesh would have",
+                    [&, size = h] { triangulate(BALL, *size, options); });
+    }
 }
 
 // ---- Boundaries ----
@@ -346,9 +356,10 @@ TEST(BadSurfaces, Noise)
     const double h = 0.1;
     for (const auto& [patch, euler] : SMOOTH) {
         const double expected = double(triangulate(patch, h).triangles.size());
-        const auto check = [&, euler = euler](const Patch& bad) {
+        const int number = euler; // C++17 cannot capture a part of a pair
+        const auto check = [&](const Patch& bad) {
             const TriMesh mesh = triangulate(bad, h);
-            checkSurface(mesh, euler, euler == 2);
+            checkSurface(mesh, number, number == 2);
             EXPECT_NEAR(double(mesh.triangles.size()) / expected, 1, 0.05);
             EXPECT_GT(measure(mesh).minAngle, 25);
         };
@@ -396,7 +407,8 @@ TEST(BadSurfaces, TooMuchNoise)
                 for (const Patch& bad : {changed(patch, hasDerivatives, noise(e * h)),
                                          changed(patch, hasDerivatives, rounding(e * h))}) {
                     SCOPED_TRACE(testing::Message() << hasDerivatives << " " << e);
-                    EXPECT_LT(secondsOf([&] { meshOrFlaw(bad, {h}, euler, euler == 2); }),
+                    const int number = euler;
+                    EXPECT_LT(secondsOf([&] { meshOrFlaw(bad, {h}, number, number == 2); }),
                               0.5 * PATIENCE);
                 }
 }
@@ -616,6 +628,18 @@ TEST(Poles, SharpTips)
         }
 }
 
+TEST(Poles, RingsOfThreeEdges)
+{
+    // That is what is left of a ring close to the tip of a needle. No flip may make one of two
+    // edges from it.
+    for (int k = 0; k < 100; ++k) {
+        const double slope = 0.017 + 1e-5 * k;
+        SCOPED_TRACE(slope);
+        const TriMesh mesh = triangulate(Patch{cone(slope), rectangle(0, 2 * PI, 0, 2)}, 0.3);
+        checkSurface(mesh, 1, false, [=](Point3 p) { return std::hypot(p.x, p.y) - slope * p.z; });
+    }
+}
+
 TEST(Poles, FlatLens)
 {
     // The faces of both halves are almost in the same place.
@@ -685,6 +709,33 @@ TEST(Poles, ToriThatTouchThemselves)
     // The normal of the surface turns over there. Without a line that divides the patch, that is a
     // matter of luck.
     meshOrFlaw({spindle, rectangle(0, 2 * PI, 0, 2 * PI)}, {0.5, 0.3, 0.2, 0.1, 0.05}, 0, true);
+}
+
+TEST(Poles, Cusps)
+{
+    // A torus that gets thinner and thinner towards one place, from both sides.
+    const auto radius = [](double u) { return 0.35 * std::pow(std::sin(u / 2), 2); };
+    const Surface surface = [=](double u, double v) { return torus(1, radius(u))(u, v); };
+    double area = 0;
+    constexpr int n = 200;
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j) {
+            const double u = 2 * PI * (i + 0.5) / n, v = 2 * PI * (j + 0.5) / n, r = radius(u);
+            area += r * std::hypot(1 + r * std::cos(v), 0.175 * std::sin(u)) * 4 * PI * PI / n / n;
+        }
+    for (const double h : {0.5, 0.3, 0.17, 0.08}) {
+        SCOPED_TRACE(h);
+        const TriMesh mesh = triangulate(Patch{surface, rectangle(0, 2 * PI, 0, 2 * PI)}, h);
+        checkSurface(mesh, 1, true);
+        EXPECT_NEAR(areaOf(mesh) / area, 1, 0.03);
+        for (const auto& t : mesh.triangles)
+            for (int i = 0; i < 3; ++i) {
+                const Point3 a = mesh.points[t[i]], b = mesh.points[t[(i + 1) % 3]];
+                if (std::min(a.x, b.x) < 0) {
+                    EXPECT_LT(norm(b - a), 1.7 * h);
+                }
+            }
+    }
 }
 
 TEST(Poles, WithoutAnyEdgeBesideThem)

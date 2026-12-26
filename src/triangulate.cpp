@@ -305,15 +305,15 @@ void detail::requireExact(double largest, double h, double part)
         throw Error(ErrorCode::InvalidInput, "h is too small for coordinates as large as these");
 }
 
-void detail::failTooMany(double triangles)
+void detail::failTooMany(double triangles, const std::string& cause)
 {
-    throw Error(ErrorCode::InvalidInput,
-                "h is too small: the mesh would have about " + rounded(triangles) + " triangles");
+    throw Error(ErrorCode::InvalidInput, cause + " is too small: the mesh would have about " +
+                                             rounded(triangles) + " triangles");
 }
 
-void detail::requireFew(double triangles)
+void detail::requireFew(double triangles, const std::string& cause)
 {
-    if (triangles > 1e9) failTooMany(triangles);
+    if (triangles > 1e9) failTooMany(triangles, cause);
 }
 
 std::vector<int> detail::weld(const std::vector<Point3>& points, double tolerance)
@@ -387,6 +387,7 @@ TriMesh detail::triangulate(const Mesh1D& boundary, const Sizes& sizes, const Op
         return triangulate(boundary, better, options, cadTolerance);
     }
     const int old = int(boundary.points.size());
+    mesh.sort(old);
     smooth(mesh, old, options.smoothingSweeps);
 
     TriMesh out;

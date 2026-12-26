@@ -148,10 +148,22 @@ Spot look(const Shape& shape, Vec2 x, const std::array<Vec2, 3>& corners)
 
 double Tip::lengthOf(const std::vector<Ring>& rings, double distance)
 {
-    const auto next = std::find_if(rings.begin(), rings.end(),
-                                   [&](const Ring& ring) { return ring.distance > distance; });
-    if (next == rings.end())
-        return rings.empty() ? 0 : distance / rings.back().distance * rings.back().length;
+    if (rings.empty()) return 0;
+    const auto isCloser = [](const Ring& ring, double d) { return ring.distance < d; };
+    const auto next = std::lower_bound(rings.begin(), rings.end(), distance, isCloser);
+    if (next == rings.end()) {
+        // Farther away, it goes on growing with the same power of the distance: with the first one
+        // around a cone, with the second one around a cusp.
+        const Ring& last = rings.back();
+        const auto before =
+            std::lower_bound(rings.begin(), rings.end(), last.distance / 1.5, isCloser);
+        double power = 1;
+        if (before != rings.begin())
+            power = std::log(last.length / before[-1].length) /
+                    std::log(last.distance / before[-1].distance);
+        if (!(power >= 0 && power < 3)) power = 1;
+        return last.length * std::pow(distance / last.distance, power);
+    }
     const Ring last = next == rings.begin() ? Ring{0, 0} : *(next - 1);
     return last.length + (distance - last.distance) / (next->distance - last.distance) *
                              (next->length - last.length);
@@ -163,6 +175,14 @@ Sheet::Sheet(SurfaceMesh& mesh, const Shape& shape, std::function<double(Point3)
       tips_(std::move(tips)), state_(mesh.flat.T.size()), radius_(mesh.flat.T.size()),
       before_(mesh.flat.T.size())
 {
+    std::map<int, int> last; // the last vertex in each place
+    for (int v = 0; v < int(spots_.size()); ++v) {
+        copy_.push_back(v);
+        if (spots_[v].place == NONE || spots_[v].isPole) continue;
+        const auto found = last.emplace(spots_[v].place, v).first;
+        std::swap(copy_[v], copy_[found->second]);
+        found->second = v;
+    }
     flipAll(false);
     if (std::all_of(mesh.isAtPole.begin(), mesh.isAtPole.end(), [](bool is) { return is; })) seed();
     state_.resize(mesh_.T.size());
@@ -216,6 +236,26 @@ bool Sheet::isWorstBetterDiagonal(int a, int b, int c, int d, std::array<bool, 4
            worse(atPQ || atRP ? 1 : quality(p, q, r), atQS || atSR ? 1 : quality(s, r, q)) + 1e-9;
 }
 
+/// Whether other vertices in the places of a and b have an edge, on the other side of a seam. In
+/// space, one from a to b would be the same. In the flat mesh one that goes around may be needed
+/// for some time, even if it has a segment for a twin.
+bool Sheet::haveTwin(int a, int b, bool inSpace) const
+{
+    const auto next = [this](int v) { return v < int(copy_.size()) ? copy_[v] : v; };
+    int v = a, w = b;
+    do {
+        do {
+            if (v != a || w != b)
+                if (const Side e = mesh_.findEdge(v, w);
+                    e.t != NONE && (inSpace || mesh_.T[e.t].s[e.i] == NONE))
+                    return true;
+            w = next(w);
+        } while (w != b);
+        v = next(v);
+    } while (v != a);
+    return false;
+}
+
 /// Whether the two triangles at edge i of t become better if the other diagonal divides them.
 bool Sheet::isBetterFlipped(int t, int i, bool inSpace) const
 {
@@ -224,11 +264,13 @@ bool Sheet::isBetterFlipped(int t, int i, bool inSpace) const
     const int a = tri.v[i], b = tri.v[next(i)], c = tri.v[prev(i)], d = tri2.v[other.i];
     const std::vector<Vec2>& P = mesh_.P;
     if (orient(P[a], P[b], P[d]) <= 0 || orient(P[a], P[d], P[c]) <= 0) return false;
-    if (!inSpace) return isBetterDiagonal(a, b, c, d);
-    return isWorstBetterDiagonal(a, b, c, d,
-                                 {all_.isPoleAt(t, prev(i)), all_.isPoleAt(other.t, next(other.i)),
-                                  all_.isPoleAt(other.t, prev(other.i)),
-                                  all_.isPoleAt(t, next(i))});
+    const bool isBetter =
+        inSpace ? isWorstBetterDiagonal(
+                      a, b, c, d,
+                      {all_.isPoleAt(t, prev(i)), all_.isPoleAt(other.t, next(other.i)),
+                       all_.isPoleAt(other.t, prev(other.i)), all_.isPoleAt(t, next(i))})
+                : isBetterDiagonal(a, b, c, d);
+    return isBetter && !haveTwin(a, d, inSpace);
 }
 
 /// Flips edges as long as triangles become better.
@@ -285,6 +327,7 @@ bool Sheet::flipFan(int t, int side, bool inSpace)
     if (inSpace ? !isWorstBetterDiagonal(last, apex, fan[middle], first, {})
                 : !isBetterDiagonal(last, apex, fan[middle], first))
         return false;
+    if (haveTwin(first, last, inSpace)) return false;
     for (int k = 0; k < middle; ++k) mesh_.flip(mesh_.findEdge(apex, fan[k]));
     for (int k = int(fan.size()) - 1; k >= middle; --k) mesh_.flip(mesh_.findEdge(apex, fan[k]));
     return true;
@@ -635,6 +678,12 @@ void Sheet::smooth(int first, int sweeps)
         }
         return Spot(shape_(x, 0.5 * room.alongX(), 0.5 * room.alongY()));
     };
+
+    // The front is done, so nothing refers to the old numbers any more.
+    std::vector<Spot> sorted;
+    sorted.reserve(spots_.size());
+    for (const int v : mesh_.sort(first)) sorted.push_back(spots_[v]);
+    spots_ = std::move(sorted);
 
     flipAll(true);
     bool isDone = false;

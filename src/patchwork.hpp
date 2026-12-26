@@ -1,4 +1,4 @@
-// Meshes of surfaces that consist of several parts (docs/algorithm.md, section 12).
+// Meshes of surfaces that consist of several parts (docs/algorithm.md, section 11).
 #pragma once
 
 #include "lines.hpp"

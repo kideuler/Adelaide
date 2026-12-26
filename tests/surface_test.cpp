@@ -1,4 +1,5 @@
 // Meshes of surfaces that are given as functions of two parameters.
+#include "patchwork.hpp"
 #include "surface_support.hpp"
 
 namespace adelaide {
@@ -273,9 +274,6 @@ TEST(Surfaces, DerivativesSaveCalls)
         return SurfacePoint{{c * a, c * b, d}, {-c * b, c * a, 0}, {-d * a, -d * b, c}};
     };
     const Surface with = place, without = [=](double u, double v) { return place(u, v).p; };
-    EXPECT_TRUE(with.hasDerivatives());
-    EXPECT_FALSE(without.hasDerivatives());
-
     std::array<double, 2> callsPerTriangle;
     for (const bool is : {false, true}) {
         calls = 0;
@@ -286,6 +284,27 @@ TEST(Surfaces, DerivativesSaveCalls)
     }
     EXPECT_LT(callsPerTriangle[true], 10);
     EXPECT_LT(callsPerTriangle[true], 0.4 * callsPerTriangle[false]);
+}
+
+TEST(Surfaces, DerivativesCanBeMissing)
+{
+    const Surface sphereOfPoints = sphere();
+    const double h = 0.2;
+    const TriMesh expected = triangulate(Patch{sphereOfPoints, wholeSphere()}, h);
+    const auto near = [](double u, double v) { // on one half of it, except at the pole
+        const double a = std::cos(u), b = std::sin(u), c = std::cos(v), d = std::sin(v);
+        SurfacePoint s{{c * a, c * b, d}};
+        if (v > 0 && v < 1.57) s = {s.p, {-c * b, c * a, 0}, {-d * a, -d * b, c}};
+        return s;
+    };
+    const auto nowhere = [&](double u, double v) { return SurfacePoint{sphereOfPoints(u, v).p}; };
+    for (const Surface& surface : {Surface(near), Surface(nowhere)}) {
+        const TriMesh mesh = triangulate(Patch{surface, wholeSphere()}, h);
+        checkSurface(mesh, 2, true, fromSphere);
+        EXPECT_GT(measure(mesh).minAngle, 28);
+        EXPECT_NEAR(double(mesh.triangles.size()) / double(expected.triangles.size()), 1, 0.03);
+    }
+    EXPECT_EQ(triangulate(Patch{nowhere, wholeSphere()}, h).triangles, expected.triangles);
 }
 
 TEST(Surfaces, FunctionIsOnlyCalledInTheDomain)
@@ -441,6 +460,47 @@ TEST(Surfaces, SegmentsCanBeKept)
 }
 
 // ---- Sizes ----
+
+TEST(Regions, StartWithShortEdges)
+{
+    // A pipe that is as long as 1000 of its segments, unrolled. The proportions are quite different
+    // in the (u, v) plane.
+    const Surface surface = cylinder(0.5);
+    detail::Part part;
+    part.surface = [&](detail::Vec2 x) { return surface(x.x, x.y); };
+    std::vector<detail::Place> places;
+    constexpr int n = 1000;
+    for (int k = 0; k <= n; ++k) places.push_back({surface(0, k).p});
+    for (int k = 0; k <= n; ++k)
+        part.places.push_back(k), part.points.push_back({2 * PI, double(k)});
+    for (int k = n; k >= 0; --k) part.places.push_back(k), part.points.push_back({0, double(k)});
+    for (int k = 0; k < 2 * n + 2; ++k) part.segments.push_back({k, (k + 1) % (2 * n + 2)});
+    part.isAtPole.assign(part.segments.size(), false);
+    const detail::Region region = regionOf(part, places);
+
+    const detail::Cdt& flat = region.mesh.flat;
+    EXPECT_EQ(defects(flat), "");
+    EXPECT_EQ(int(flat.T.size()), 2 * n);
+    for (const detail::Triangle& t : flat.T)
+        for (int i = 0; i < 3; ++i)
+            EXPECT_LT(std::abs(region.mesh.spots[t.v[i]].p.z -
+                               region.mesh.spots[t.v[detail::next(i)]].p.z),
+                      1.5);
+}
+
+TEST(Tips, HowLongARingIs)
+{
+    using detail::Tip;
+    EXPECT_EQ(Tip::lengthOf({}, 1), 0);
+    EXPECT_NEAR(Tip::lengthOf({{1, 0.5}}, 0.5), 0.25, 1e-15);
+    EXPECT_NEAR(Tip::lengthOf({{1, 0.5}}, 4), 2, 1e-15);
+    const std::vector<Tip::Ring> cone{{0.25, 0.05}, {0.5, 0.1}, {1, 0.2}},
+        cusp{{0.25, 0.0625}, {0.5, 0.25}, {0.99, 0.9801}, {1, 1}}, pipe{{1, 2}, {3, 2}};
+    EXPECT_NEAR(Tip::lengthOf(cone, 0.75), 0.15, 1e-15);
+    EXPECT_NEAR(Tip::lengthOf(cone, 100), 20, 1e-12);
+    EXPECT_NEAR(Tip::lengthOf(cusp, 10), 100, 1e-10);
+    EXPECT_NEAR(Tip::lengthOf(pipe, 10), 2, 1e-15);
+}
 
 TEST(Surfaces, SizesFollowAFunction)
 {

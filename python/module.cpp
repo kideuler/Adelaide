@@ -7,6 +7,7 @@
 
 #include <adelaide/adelaide.hpp>
 
+#include <array>
 #include <exception>
 #include <memory>
 #include <new>
@@ -83,6 +84,7 @@ const char* nameOf(ErrorCode code)
     case ErrorCode::WrongLoops: return "WrongLoops";
     case ErrorCode::SamplingFailed: return "SamplingFailed";
     case ErrorCode::WrongMaterials: return "WrongMaterials";
+    case ErrorCode::TooCoarse: return "TooCoarse";
     }
     return "";
 }
@@ -156,6 +158,7 @@ template <class T>
 void destroy(PyObject* object)
 {
     PyTypeObject* type = Py_TYPE(object);
+    if (PyType_IS_GC(type)) PyObject_GC_UnTrack(object);
     valueOf<T>(object).~T();
     type->tp_free(object);
     Py_DECREF(type);
@@ -329,6 +332,19 @@ double numberFrom(PyObject* object, const std::string& rule)
     return number;
 }
 
+/// What a function returns for these numbers.
+template <std::size_t n>
+Object call(PyObject* function, const std::array<double, n>& numbers)
+{
+    std::array<Object, n> owners;
+    std::array<PyObject*, n> arguments;
+    for (std::size_t i = 0; i < n; ++i) {
+        owners[i] = check(PyFloat_FromDouble(numbers[i]));
+        arguments[i] = owners[i].get();
+    }
+    return check(PyObject_Vectorcall(function, arguments.data(), n, nullptr));
+}
+
 /// With how many arguments to call a function: as many as have no default.
 int countArguments(PyObject* function)
 {
@@ -368,23 +384,23 @@ public:
 
     double operator()(Point3 p) const
     {
-        const Object x = check(PyFloat_FromDouble(p.x)), y = check(PyFloat_FromDouble(p.y)),
-                     z = check(PyFloat_FromDouble(p.z));
-        PyObject* place[] = {x.get(), y.get(), z.get()};
-        Object point;
-        if (arguments_ == 1) {
-            point = check(PyStructSequence_New(typeOf<Point3>));
-            for (int i = 0; i < 3; ++i) {
-                Py_INCREF(place[i]);
-                PyTuple_SET_ITEM(point.get(), i, place[i]);
-            }
-            place[0] = point.get();
-        }
-        const Object h = check(PyObject_Vectorcall(function_, place, arguments_, nullptr));
+        const Object h = arguments_ == 1   ? callWithPoint(p)
+                         : arguments_ == 2 ? call<2>(function_, {p.x, p.y})
+                                           : call<3>(function_, {p.x, p.y, p.z});
         return numberFrom(h.get(), "h must return a number");
     }
 
 private:
+    Object callWithPoint(Point3 p) const
+    {
+        const Object point = check(PyStructSequence_New(typeOf<Point3>));
+        Py_ssize_t i = 0;
+        for (const double x : {p.x, p.y, p.z})
+            PyTuple_SET_ITEM(point.get(), i++, check(PyFloat_FromDouble(x)).release());
+        PyObject* const arguments[] = {point.get()};
+        return check(PyObject_Vectorcall(function_, arguments, 1, nullptr));
+    }
+
     PyObject* function_; // the caller has a reference
     int arguments_;
 };
@@ -403,6 +419,55 @@ Size sizeFrom(PyObject* h, double maxGrowth)
     if (is<Interpolation>(h)) return size(valueOf<Interpolation>(h));
     if (PyCallable_Check(h)) return size(Function(h), true);
     return size(numberFrom(h, "h must be a number or a function"));
+}
+
+// ---- Surfaces ----
+
+/// A Patch whose surface is a function of Python.
+struct PythonPatch {
+    std::shared_ptr<PyObject> surface;
+    bool hasDerivatives; ///< or else it returns only the place
+    Mesh1D boundary;
+    int matID;
+};
+
+/// Reads three numbers. Returns false if there is something else, which raises an exception.
+bool read(PyObject* object, Point3& p)
+{
+    const Object row(PySequence_Tuple(object));
+    return row && PyArg_ParseTuple(row.get(), "ddd", &p.x, &p.y, &p.z);
+}
+
+bool read(PyObject* object, SurfacePoint& s)
+{
+    const Object row(PySequence_Tuple(object));
+    PyObject *p, *du, *dv;
+    return row && PyArg_ParseTuple(row.get(), "OOO", &p, &du, &dv) && read(p, s.p) &&
+           read(du, s.du) && read(dv, s.dv);
+}
+
+[[noreturn]] void explainSurface()
+{
+    explain("surface must return (x, y, z), or three of them: the place and its derivatives by u "
+            "and by v");
+}
+
+/// Calls a function of Python that returns a Point3 or a SurfacePoint.
+template <class Result>
+Surface surfaceFrom(std::shared_ptr<PyObject> function)
+{
+    return [function = std::move(function)](double u, double v) {
+        Result result;
+        if (!read(call<2>(function.get(), {u, v}).get(), result)) explainSurface();
+        return result;
+    };
+}
+
+Patch patchFrom(PyObject* object)
+{
+    const auto& [surface, hasDerivatives, boundary, matID] = valueOf<PythonPatch>(object);
+    return {hasDerivatives ? surfaceFrom<SurfacePoint>(surface) : surfaceFrom<Point3>(surface),
+            boundary, matID};
 }
 
 /// The result of run(). If that does not use Python, other threads can go on in the meantime.
@@ -458,25 +523,64 @@ PyObject* splitLongSegments(PyObject*, PyObject* arguments, PyObject* named)
     });
 }
 
-#ifdef ADELAIDE_WITH_OCCT
-/// A Face, or a list of (Face, matID).
-std::vector<MaterialFace> facesFrom(PyObject* object, const std::string& name, const char* kind)
+PyObject* rectangle(PyObject*, PyObject* arguments, PyObject* named)
 {
-    if (is<TopoDS_Face>(object)) return {{valueOf<TopoDS_Face>(object), 0}};
-    std::vector<MaterialFace> faces;
-    forEach(object, name, kind, [&](PyObject* element, const std::string& elementName) {
-        if (is<TopoDS_Face>(element)) { // it can do without a matID
-            faces.push_back({valueOf<TopoDS_Face>(element), 0});
-            return;
-        }
-        PyObject* face;
-        int matID;
-        const Object pair(PySequence_Tuple(element));
-        if (!pair || !PyArg_ParseTuple(pair.get(), "O!i", typeOf<TopoDS_Face>, &face, &matID))
-            explain(elementName + " must be (Face, matID)");
-        faces.push_back({valueOf<TopoDS_Face>(face), matID});
+    return guarded([&] {
+        double u0, u1, v0, v1;
+        parse(arguments, named, "dddd:rectangle", {"u0", "u1", "v0", "v1"}, &u0, &u1, &v0, &v1);
+        return box(adelaide::rectangle(u0, u1, v0, v1));
     });
-    return faces;
+}
+
+PyObject* newPatch(PyTypeObject*, PyObject* arguments, PyObject* named)
+{
+    return guarded([&] {
+        PyObject *surface, *boundary;
+        PythonPatch patch{};
+        parse(arguments, named, "OO!|i:Patch", {"surface", "boundary", "matID"}, &surface,
+              typeOf<Mesh1D>, &boundary, &patch.matID);
+        if (!PyCallable_Check(surface))
+            fail(PyExc_TypeError, "surface must be a function of u and v, not %s",
+                 Py_TYPE(surface)->tp_name);
+        Py_INCREF(surface);
+        patch.surface = std::shared_ptr<PyObject>(surface, Release());
+        patch.boundary = valueOf<Mesh1D>(boundary);
+        // Does it return the derivatives, too? Ask at a place where it has a value for sure.
+        const auto& [points, segments] = patch.boundary;
+        if (!segments.empty() && std::size_t(segments[0].a) < points.size()) {
+            const Point3 x = points[segments[0].a];
+            const Object result = call<2>(surface, {x.x, x.y});
+            Point3 place;
+            SurfacePoint all;
+            if (!read(result.get(), place)) {
+                PyErr_Clear();
+                patch.hasDerivatives = true;
+                if (!read(result.get(), all)) explainSurface();
+            }
+        }
+        return box(std::move(patch));
+    });
+}
+
+/// The function can belong to an object that has the patch as a member.
+int visitPatch(PyObject* self, visitproc visit, void* arg)
+{
+    Py_VISIT(Py_TYPE(self));
+    Py_VISIT(valueOf<PythonPatch>(self).surface.get());
+    return 0;
+}
+
+#ifdef ADELAIDE_WITH_OCCT
+/// A Face with or without a matID. `kind` says that, and what else can be there.
+MaterialFace faceFrom(PyObject* object, const std::string& name, const char* kind)
+{
+    if (is<TopoDS_Face>(object)) return {valueOf<TopoDS_Face>(object), 0};
+    PyObject* face;
+    int matID;
+    const Object pair(PySequence_Tuple(object));
+    if (!pair || !PyArg_ParseTuple(pair.get(), "O!i", typeOf<TopoDS_Face>, &face, &matID))
+        explain(name + " must be " + kind);
+    return {valueOf<TopoDS_Face>(face), matID};
 }
 
 PyObject* readFaces(PyObject*, PyObject* file)
@@ -510,7 +614,14 @@ PyObject* sampleFaces(PyObject*, PyObject* arguments, PyObject* named)
         double maxGrowth = MAX_GROWTH;
         parse(arguments, named, "OO|$d:sampleFaces", {"faces", "h", "maxGrowth"}, &object, &h,
               &maxGrowth);
-        const auto faces = facesFrom(object, "faces", "a Face or a list of (Face, matID)");
+        std::vector<MaterialFace> faces;
+        const auto add = [&](PyObject* face, const std::string& name) {
+            faces.push_back(faceFrom(face, name, "a Face or (Face, matID)"));
+        };
+        if (is<TopoDS_Face>(object))
+            add(object, "faces");
+        else
+            forEach(object, "faces", "a Face or a list of (Face, matID)", add);
         const Size size = sizeFrom(h, maxGrowth);
         return box(compute(size.usesPython, [&] { return adelaide::sampleFaces(faces, size.h); }));
     });
@@ -523,30 +634,58 @@ PyObject* triangulate(PyObject*, PyObject* arguments, PyObject* named)
         PyObject *domain, *h, *normal = Py_None;
         double maxGrowth = MAX_GROWTH;
         const char* interior = "Left";
+        int keepSegments = 0;
         Options options;
-        parse(arguments, named, "OO|$dsOidi:triangulate",
+        parse(arguments, named, "OO|$dsOididp:triangulate",
               {"domain", "h", "maxGrowth", "interior", "normal", "smoothingSweeps",
-               "planeTolerance", "maxHalvings"},
+               "planeTolerance", "maxHalvings", "maxTurn", "keepSegments"},
               &domain, &h, &maxGrowth, &interior, &normal, &options.smoothingSweeps,
-              &options.planeTolerance, &options.maxHalvings);
+              &options.planeTolerance, &options.maxHalvings, &options.maxTurn, &keepSegments);
+        options.keepSegments = keepSegments != 0;
         if (interior == std::string("EvenOdd"))
             options.interior = Interior::EvenOdd;
         else if (interior != std::string("Left"))
             fail(PyExc_ValueError, "interior must be 'Left' or 'EvenOdd', not '%s'", interior);
         if (normal != Py_None) options.normal = pointFrom(normal, "normal");
+
         const Size size = sizeFrom(h, maxGrowth);
-        if (is<Mesh1D>(domain))
-            return box(compute(size.usesPython, [&] {
-                return adelaide::triangulate(valueOf<Mesh1D>(domain), size.h, options);
-            }));
+        const auto run = [&](const auto& what, bool usesPython) {
+            return box(
+                compute(usesPython, [&] { return adelaide::triangulate(what, size.h, options); }));
+        };
+        if (is<Mesh1D>(domain)) return run(valueOf<Mesh1D>(domain), size.usesPython);
+
+        std::vector<Patch> patches;
 #ifdef ADELAIDE_WITH_OCCT
-        const auto faces =
-            facesFrom(domain, "domain", "a Mesh1D, a Face, or a list of (Face, matID)");
-        return box(compute(size.usesPython,
-                           [&] { return adelaide::triangulate(faces, size.h, options); }));
+        const char kind[] = "a Mesh1D, a Patch, a Face, or a list of patches or of (Face, matID)";
+        const bool isOne = is<PythonPatch>(domain) || is<TopoDS_Face>(domain);
+        std::vector<MaterialFace> faces;
+        const auto add = [&](PyObject* part, const std::string& name) {
+            if (is<PythonPatch>(part))
+                patches.push_back(patchFrom(part));
+            else
+                faces.push_back(faceFrom(part, name, "a Patch, a Face or (Face, matID)"));
+        };
 #else
-        fail(PyExc_TypeError, "domain must be a Mesh1D, not %s", Py_TYPE(domain)->tp_name);
+        const char kind[] = "a Mesh1D, a Patch, or a list of patches";
+        const bool isOne = is<PythonPatch>(domain);
+        const auto add = [&](PyObject* part, const std::string& name) {
+            if (!is<PythonPatch>(part))
+                fail(PyExc_TypeError, "%s must be a Patch, not %s", name.c_str(),
+                     Py_TYPE(part)->tp_name);
+            patches.push_back(patchFrom(part));
+        };
 #endif
+        if (isOne)
+            add(domain, "domain");
+        else
+            forEach(domain, "domain", kind, add);
+#ifdef ADELAIDE_WITH_OCCT
+        if (!patches.empty() && !faces.empty())
+            fail(PyExc_TypeError, "domain must have only patches or only faces");
+        if (patches.empty()) return run(faces, size.usesPython);
+#endif
+        return run(patches, true);
     });
 }
 
@@ -579,7 +718,7 @@ PyObject* evaluate(PyObject* self, PyObject* arguments, PyObject* named)
 // ---- The module ----
 
 const char MODULE[] =
-    R"(Adelaide: triangle meshes of planar domains, by an advancing-front Delaunay method.
+    R"(Triangle meshes of planar domains and of surfaces, by an advancing-front Delaunay method.
 
     import adelaide
     import numpy as np
@@ -589,6 +728,10 @@ const char MODULE[] =
                                segments=[(0, 1), (1, 2), (2, 3), (3, 0)])
     mesh = adelaide.triangulate(adelaide.splitLongSegments(boundary, h), h)
     triangles = np.array(mesh.triangles)
+
+    pipe = adelaide.Patch(lambda u, v: (np.cos(u), np.sin(u), v),
+                          adelaide.rectangle(0, 2 * np.pi, 0, 5))
+    mesh = adelaide.triangulate(pipe, 0.1)
 
 h is the wanted length of the edges: a number, a function of the position, or what interpolate
 returns. A function gets as many arguments as it needs: x and y, or x, y and z, or a point p with
@@ -607,6 +750,22 @@ integers can follow: edge, w, matLeft and matRight. w is 1, or -1 if the domain 
 0 for a line inside the domain. The others are 0 where you do not give them: a number of yours for
 the segment, and the materials on its left and on its right.)";
 
+const char PATCH[] = R"(Patch(surface, boundary, matID=0)
+--
+
+A piece of a surface.
+
+surface: a function of u and v that returns (x, y, z). If it returns its derivatives by u and by v
+as well, ((x, y, z), (xu, yu, zu), (xv, yv, zv)), it is called only a third as often.
+boundary: a Mesh1D with points (u, v). The surface is only asked for places inside of it.
+matID: the material of the triangles, where the segments name none.)";
+
+const char RECTANGLE[] = R"(rectangle($module, u0, u1, v0, v1)
+--
+
+The boundary of a rectangle in the (u, v) plane, for a Patch. The number `edge` of its segments is 1
+for v = v0, 2 for u = u1, 3 for v = v1 and 4 for u = u0.)";
+
 const char TRI_MESH[] = R"(A triangle mesh, made by triangulate.
 
 Its arrays are read-only. numpy.array copies them, numpy.asarray does not. They also work like a
@@ -617,16 +776,18 @@ const char ARRAY[] = "Numbers of a mesh, to be read by numpy.array, or like a li
 const char INTERPOLATION[] = "A function of the position, made by interpolate: f(x, y, z=0).";
 
 const char TRIANGULATE[] =
-    R"(triangulate($module, domain, h, *, maxGrowth=1.3, interior='Left', normal=None, smoothingSweeps=3, planeTolerance=0.001, maxHalvings=20)
+    R"(triangulate($module, domain, h, *, maxGrowth=1.3, interior='Left', normal=None, smoothingSweeps=3, planeTolerance=0.001, maxHalvings=20, maxTurn=45, keepSegments=False)
 --
 
 Fills a domain with triangles whose edges are about h long. Returns a TriMesh.
 
-domain: a Mesh1D, a Face, or a list with (Face, matID) for each face.
+domain: a Mesh1D, a Patch, a Face, a list of patches, or a list with (Face, matID) for each face.
 h: a number, a function of the position, or what interpolate returns.
 maxGrowth: how much longer than its neighbours an edge may be, about.
-interior: 'EvenOdd' ignores the direction of the segments of a Mesh1D.
+interior: 'EvenOdd' ignores the direction of the segments of a Mesh1D or Patch.
 normal: (x, y, z), the side of the plane that the triangles of a Mesh1D are to face.
+maxTurn: by how much a curved surface may turn along one edge, in degrees.
+keepSegments: whether the segments of a Patch stay as they are. Else long ones are cut.
 smoothingSweeps, planeTolerance, maxHalvings: see Options in adelaide.hpp.)";
 
 const char SPLIT[] = R"(splitLongSegments($module, boundary, h, *, maxGrowth=1.3)
@@ -655,13 +816,31 @@ segments are at most h long.)";
 const char ERROR[] = R"(Why there is no mesh.
 
 code: one of 'InvalidInput', 'OpenBoundary', 'NotPlanar', 'Crossing', 'WrongLoops',
-'SamplingFailed' and 'WrongMaterials'.
+'SamplingFailed', 'WrongMaterials' and 'TooCoarse'.
 edges: the number `edge` of the segments that the message is about.)";
 
 PyGetSetDef mesh1DArrays[] = {{"points", get<Mesh1D, &Mesh1D::points>, nullptr, "x, y, z", nullptr},
                               {"segments", get<Mesh1D, &Mesh1D::segments>, nullptr,
                                "a, b, edge, w, matLeft, matRight", nullptr},
                               {}};
+
+PyGetSetDef patchMembers[] = {
+    {"surface",
+     [](PyObject* self, void*) {
+         PyObject* surface = valueOf<PythonPatch>(self).surface.get();
+         Py_INCREF(surface);
+         return surface;
+     },
+     nullptr, "The function of u and v", nullptr},
+    {"boundary",
+     [](PyObject* self, void*) {
+         return guarded([&] { return box(valueOf<PythonPatch>(self).boundary); });
+     },
+     nullptr, "A Mesh1D with points (u, v)", nullptr},
+    {"matID",
+     [](PyObject* self, void*) { return PyLong_FromLong(valueOf<PythonPatch>(self).matID); },
+     nullptr, "The material of the triangles, where the segments name none", nullptr},
+    {}};
 
 PyGetSetDef triMeshArrays[] = {
     {"points", get<TriMesh, &TriMesh::points>, nullptr,
@@ -687,6 +866,7 @@ PyMethodDef functions[] = {
     {"triangulate", withNames(triangulate), METH_VARARGS | METH_KEYWORDS, TRIANGULATE},
     {"splitLongSegments", withNames(splitLongSegments), METH_VARARGS | METH_KEYWORDS, SPLIT},
     {"interpolate", withNames(interpolate), METH_VARARGS | METH_KEYWORDS, INTERPOLATE},
+    {"rectangle", withNames(rectangle), METH_VARARGS | METH_KEYWORDS, RECTANGLE},
 #ifdef ADELAIDE_WITH_OCCT
     {"readFaces", readFaces, METH_O, READ_FACES},
     {"sampleFaces", withNames(sampleFaces), METH_VARARGS | METH_KEYWORDS, SAMPLE_FACES},
@@ -694,7 +874,8 @@ PyMethodDef functions[] = {
     {}};
 
 template <class T>
-void addType(PyObject* module, const char* name, const char* doc, std::vector<PyType_Slot> slots)
+void addType(PyObject* module, const char* name, const char* doc, std::vector<PyType_Slot> slots,
+             unsigned flags = Py_TPFLAGS_DEFAULT)
 {
     const auto add = [&](int slot, const void* value) {
         slots.push_back({slot, const_cast<void*>(value)});
@@ -702,7 +883,7 @@ void addType(PyObject* module, const char* name, const char* doc, std::vector<Py
     add(Py_tp_doc, doc);
     add(Py_tp_dealloc, reinterpret_cast<void*>(destroy<T>));
     add(0, nullptr);
-    PyType_Spec spec{name, int(sizeof(Box<T>)), 0, Py_TPFLAGS_DEFAULT, slots.data()};
+    PyType_Spec spec{name, int(sizeof(Box<T>)), 0, flags, slots.data()};
     typeOf<T> = reinterpret_cast<PyTypeObject*>(check(PyType_FromSpec(&spec)).release());
     check(PyModule_AddType(module, typeOf<T>));
 }
@@ -749,6 +930,11 @@ PyMODINIT_FUNC PyInit_adelaide()
                         {Py_bf_getbuffer, slot(lend)}});
         addType<Mesh1D>(module.get(), "adelaide.Mesh1D", MESH_1D,
                         {{Py_tp_new, slot(newMesh1D)}, {Py_tp_getset, mesh1DArrays}});
+        addType<PythonPatch>(module.get(), "adelaide.Patch", PATCH,
+                             {{Py_tp_new, slot(newPatch)},
+                              {Py_tp_getset, patchMembers},
+                              {Py_tp_traverse, slot(visitPatch)}},
+                             Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC);
         addType<TriMesh>(module.get(), "adelaide.TriMesh", TRI_MESH,
                          {noNew, {Py_tp_getset, triMeshArrays}});
         addType<Interpolation>(module.get(), "adelaide.Interpolation", INTERPOLATION,

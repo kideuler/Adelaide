@@ -1,4 +1,4 @@
-// Patches of surfaces in, triangles out (docs/algorithm.md, section 12). A surface can be any
+// Patches of surfaces in, triangles out (docs/algorithm.md, section 11). A surface can be any
 // function of two parameters.
 #include "environment.hpp"
 #include "middle.hpp"
@@ -43,16 +43,6 @@ SurfacePoint evaluate(const Surface& surface, Vec2 x)
     char text[120];
     std::snprintf(text, sizeof text, "the surface is not finite at u = %.6g, v = %.6g", x.x, x.y);
     throw Error(ErrorCode::SamplingFailed, text);
-}
-
-UvSurface uvSurfaceOf(const Surface& surface)
-{
-    return [&surface](Vec2 x) {
-        SurfacePoint s = evaluate(surface, x);
-        constexpr double UNKNOWN = std::numeric_limits<double>::quiet_NaN();
-        if (!surface.hasDerivatives()) s.du = {UNKNOWN, UNKNOWN, UNKNOWN};
-        return s;
-    };
 }
 
 /// How far apart points may be that are to be one. That is at most `most`, and as far as possible
@@ -260,14 +250,15 @@ Quilt::Quilt(const std::vector<Patch>& patches, const SizeField& h, const Option
                 evaluateAt(k, {probe.x.x / domain.scale.x, probe.x.y / domain.scale.y});
             const double own = noiseOf(patches[k].surface, probes, domain.scale, sizes_);
             noise = std::max(noise, own);
-            if (patches[k].surface.hasDerivatives())
-                checkDerivatives(patches[k].surface, probes, domain.scale, own);
+            checkDerivatives(patches[k].surface, probes, domain.scale, own);
 
             // Only what is in the domain matters from here on. Its segments do not overlap.
             std::vector<int> index(mesh.P.size(), NONE), number(mesh.S.size(), NONE);
             for (const std::vector<int>& piece : piecesOf(mesh)) {
                 Part part;
-                part.surface = uvSurfaceOf(patches[k].surface);
+                part.surface = [&surface = patches[k].surface](Vec2 x) {
+                    return evaluate(surface, x);
+                };
                 part.noise = own;
                 const int mat = mesh.T[piece[0]].mat;
                 part.matID = mat != 0 ? mat : patches[k].matID;

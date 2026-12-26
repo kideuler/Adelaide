@@ -57,6 +57,11 @@ public:
     /// around a region name different ones.
     void carve(Interior rule);
 
+    /// Triangulates the domain again after the axes were scaled, so that it is Delaunay. Vertices
+    /// and segments keep their numbers, and the triangles become others. With flips alone that can
+    /// take quadratic time.
+    void rebuild();
+
     /// Adds a point inside the circumcircle of triangle `seed` and returns its vertex.
     /// Returns NONE and changes nothing if a segment hides the point from `seed`.
     int insert(Vec2 x, int seed);
@@ -86,7 +91,14 @@ public:
     /// The same for a single edge, which must not be a segment.
     void flip(Side e) { flip(e.t, e.i); }
 
-    /// The edge between a and b, in either direction. Looks at the triangles around a.
+    /// Gives new numbers to the triangles, and to the vertices from `first` on, which must all be
+    /// in use: what is close to each other gets similar numbers. That makes it much faster to go
+    /// through a large mesh, since less of the memory is needed at a time. Returns the old number
+    /// of each vertex.
+    std::vector<int> sort(int first);
+
+    /// The edge between a and b, in either direction. Does not take long if there are very many
+    /// triangles around only one of them.
     Side findEdge(int a, int b) const;
 
     Side across(Side e) const; ///< The same edge in the neighbour.

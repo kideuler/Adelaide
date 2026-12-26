@@ -2,12 +2,13 @@
 
 ![A puppy and the word Adelaide as one triangle mesh](docs/images/adelaide.svg)
 
-C++17 library with a [Python module](#python) that fills a planar domain with nearly equilateral triangles whose edges are about `h` long. `h` is a number, or a function of the position for [adaptive refinement](#adaptive-refinement). The [method](docs/algorithm.md) is an advancing front on a constrained Delaunay triangulation. The domain is
+C++17 library with a [Python module](#python) that fills planar domains and curved surfaces with nearly equilateral triangles whose edges are about `h` long. `h` is a number, or a function of the position for [adaptive refinement](#adaptive-refinement). The [method](docs/algorithm.md) is an advancing front on a constrained Delaunay triangulation. The domain is
 
-- a **1D mesh**: points in a plane, joined by segments, or
-- one or more **`TopoDS_Face`s** of Open CASCADE in one plane, whose edges are sampled into a 1D mesh.
+- a [1D mesh](#1d-mesh): points in a plane, joined by segments,
+- one or more [`TopoDS_Face`s](#topods_face) of Open CASCADE, plane or curved, up to a whole CAD model, or
+- [any other surface](#any-surface): a function that turns two parameters into a point in space.
 
-The triangles use the segments of the 1D mesh as they are. Holes, slits, and lines or points inside the domain are allowed. For [several materials](#materials), every triangle holds a material id, and the mesh conforms to the interfaces between them. The result is always a valid mesh; if the input makes that impossible, an exception says why.
+The triangles use the segments of a 1D mesh as they are. Holes, slits, and lines or points inside the domain are allowed. For [several materials](#materials), every triangle holds a material id, and the mesh conforms to the interfaces between them. The result is always a valid mesh; if the input makes that impossible, an exception says why.
 
 ## Use
 
@@ -36,12 +37,41 @@ Outer loops run counter-clockwise, holes clockwise. If your segments have no suc
 ```cpp
 #include <adelaide/occt.hpp>
 
-const adelaide::TriMesh mesh = adelaide::triangulate(face, h);
+const adelaide::TriMesh one = adelaide::triangulate(face, h);
+const adelaide::TriMesh all = adelaide::triangulate(shape, h); // every face of a solid, for example
 ```
+
+![Meshes of three CAD models](docs/images/solids.svg)
+
+All points of the mesh are on the surface. Where that bends too much for `h`, the edges are shorter. Faces that share an edge share the points on it, so the mesh of a solid is closed. In the mesh of a shape, `matID` is the number of the face; [you can choose it](#materials), too.
+
+For a face in a plane, `sampleFace(face, h)` gives only the 1D mesh.
 
 ![Meshes of four CAD faces](docs/images/faces.svg)
 
-`sampleFace(face, h)` gives only the 1D mesh.
+### Any surface
+
+```cpp
+const double pi = std::acos(-1.0);
+const auto torus = [](double u, double v) {
+    const double r = 3 + std::cos(v);
+    return adelaide::Point3{r * std::cos(u), r * std::sin(u), std::sin(v)};
+};
+
+const adelaide::Patch patch{torus, adelaide::rectangle(0, 2 * pi, 0, 2 * pi)};
+const adelaide::TriMesh mesh = adelaide::triangulate(patch, h);
+```
+
+![Meshes of a tank, a knotted tube and a shell](docs/images/surfaces.svg)
+
+The function can be a formula, a spline, or a call to your own CAD kernel. Edges are about `h` long in space, however the function stretches them. It is only evaluated: nothing is ever projected onto the surface.
+
+- **The boundary** is a 1D mesh with points `{u, v}`. It can have holes, lines inside and materials, like any other one. Segments that are too long are cut into pieces.
+- **Sides that meet in space are joined**, so the torus is a closed mesh. This works for several patches as well: `adelaide::triangulate({wall, top, bottom}, h)`. A side can also be a single point, like the poles of a sphere.
+- **The surface has to be smooth.** Where it has a crease, let the sides of two patches meet, or put a line inside the boundary (`w = 0`).
+- **Derivatives** are not needed. But if the function returns them too, as a `SurfacePoint{p, du, dv}`, it is called only about 4 times per triangle instead of 10.
+
+[tank.cpp](examples/tank.cpp) makes the first picture out of three functions.
 
 ### Size that depends on the position
 
@@ -118,17 +148,19 @@ For **CAD**, give each face its material:
 const adelaide::TriMesh mesh = adelaide::triangulate({{plate, STEEL}, {inclusion, COPPER}}, h);
 ```
 
-The faces must not overlap, and must share the edges where they touch. `BRepAlgoAPI_BuilderAlgo` makes such faces out of any others; [solder.cpp](examples/solder.cpp) shows how. Faces that touch without a common edge are an error, never a mesh with a crack.
+The faces must not overlap, and must share the edges where they touch. `BRepAlgoAPI_BuilderAlgo` makes such faces out of any others; [solder.cpp](examples/solder.cpp) shows how. `BRepBuilderAPI_Sewing` is enough if they only lie side by side, as in IGES files. Faces that touch without a common edge are an error, never a mesh with a crack.
+
+For **other surfaces**, `Patch{surface, boundary, STEEL}` is the material where the segments name none.
 
 ### Result
 
 | `TriMesh` | |
 | --- | --- |
-| `points` | The points of the 1D mesh, unchanged and in the same order, then the new ones |
+| `points` | The points on the boundary and on lines inside, then the new ones. Those of a 1D mesh are unchanged and in the same order |
 | `triangles` | Three point indices each, counter-clockwise about the normal |
 | `matID` | The material of each triangle, 0 if you give none |
-| `segments` | The 1D mesh with the new point indices, and the materials on both sides. `w` is 0 on interfaces. `edge` is your number, or for faces the index of the edge in `TopExp::MapShapes` |
-| `source` | For each point its index in the 1D mesh, or -1 for a new one |
+| `segments` | The 1D mesh with the new point indices, and the materials on both sides. `w` is 0 on interfaces and where sides are joined. `edge` is your number, or for faces the index of the edge in `TopExp::MapShapes` |
+| `source` | For each point its index in the 1D mesh, or -1 for a new one. For several patches the points of all boundaries are counted, one patch after the other |
 | `h` | For each point the edge length that was wanted there |
 
 ### Options
@@ -138,10 +170,12 @@ The faces must not overlap, and must share the edges where they touch. `BRepAlgo
 | `interior` | `Left` | `EvenOdd` ignores the direction of the segments |
 | `normal` | from the input | Side of the plane that the triangles face. With `Left` it follows from the loops, and a value only checks them |
 | `smoothingSweeps` | 3 | 0 turns smoothing off |
-| `planeTolerance` | 1e-3 | Allowed distance from the plane, in units of `h`, or of the domain if that is smaller |
+| `planeTolerance` | 1e-3 | Allowed distance from the plane, in units of `h`, or of the domain if that is smaller. CAD faces that are farther from one plane count as curved |
 | `maxHalvings` | 20 | How often a piece of a CAD edge may be [halved](docs/algorithm.md#32-chords-that-cross) where `h` is too coarse for it, for example along thin layers |
+| `maxTurn` | 45 | By how many degrees a curved surface may turn along one edge. Where `h` is too long for that, the edges are shorter |
+| `keepSegments` | `false` | Keeps the segments of a `Patch` as they are, instead of cutting them |
 
-The first two are for 1D meshes only; a CAD face has a direction.
+CAD faces ignore the first two, since they have a direction, and a `Patch` ignores `normal`: its triangles face the side that `du × dv` points to if its boundary runs counter-clockwise.
 
 ### Errors
 
@@ -151,11 +185,12 @@ Every error is an `adelaide::Error` with a message in `what()`, a `code()`, and 
 | --- | --- |
 | `InvalidInput` | `h` is not positive or far too small, an index or a coordinate is out of range |
 | `OpenBoundary` | The segments do not form closed loops |
-| `NotPlanar` | The points or the faces are not in one plane, or a face is curved |
+| `NotPlanar` | The points of a 1D mesh are not in one plane |
 | `Crossing` | Segments cross or overlap, or faces touch without a common edge |
 | `WrongLoops` | The loops do not enclose a domain, for example if a hole runs the wrong way, or faces overlap |
 | `WrongMaterials` | No segments separate two materials, or one is given for the outside |
-| `SamplingFailed` | Open CASCADE cannot evaluate an edge or the surface |
+| `SamplingFailed` | A surface jumps, folds back on itself or has far too many bends, or a CAD edge is broken |
+| `TooCoarse` | The triangles are too large for a sharp bend of the surface, and smaller ones do not help or are not allowed |
 
 The functions have no global state, so faces can be meshed in several threads at once. 128 KB of stack are enough, however large the mesh is.
 
@@ -173,6 +208,7 @@ Some limits remain:
 - `h` cannot be smaller than that either: 1e-12 of the largest coordinate. Coordinates and `h` may be as large as 1e30, `h` and the domain as small as 1e-30.
 - More than a billion triangles are an error.
 - `h` is only looked at in places up to `h` apart. A spot that is smaller can be missed, unless `h` grows with the distance from it.
+- Bends of a surface with a radius of less than `h`/10 are taken for sharp edges: the triangles cut them off. Two walls that are closer to each other than `h`/10 can cross in the mesh, since only its points are on the surface.
 
 ## Python
 
@@ -205,9 +241,15 @@ Names and meanings are those of C++, so all of the above applies. What is differ
 - The members of a mesh are read-only. `np.array` copies them, and `np.asarray` does not. Without NumPy they work like lists: `mesh.triangles[0]` is a tuple. What you give can be a list or an array.
 - Options are named arguments: `triangulate(boundary, h, interior="EvenOdd", maxGrowth=1.1)`.
 - `adelaide.Error` has a `code`, such as `"Crossing"`, and `edges`.
-- CAD faces come from a BREP file of Open CASCADE. For one face or several, `sampleFaces` gives only the 1D mesh.
+- The function of a `Patch` returns `(x, y, z)`, or `((x, y, z), (xu, yu, zu), (xv, yv, zv))` with the derivatives.
+- CAD faces come from a BREP file of Open CASCADE. For faces in one plane, `sampleFaces` gives only the 1D mesh.
 
 ```python
+# A curved surface
+pipe = adelaide.Patch(lambda u, v: (np.cos(u), np.sin(u), v), adelaide.rectangle(0, 2 * np.pi, 0, 5))
+mesh = adelaide.triangulate(pipe, 0.1)
+
+# CAD faces
 plate, inclusion = adelaide.readFaces("part.brep")
 mesh = adelaide.triangulate([(plate, STEEL), (inclusion, COPPER)], 0.1)
 
@@ -236,7 +278,7 @@ target_link_libraries(your_target PRIVATE Adelaide::adelaide)
 | Needed | |
 | --- | --- |
 | CMake | 3.16 or later |
-| Open CASCADE | 7.6 or later, tested with 7.6.3 and 8.0.2. Not needed with `-DADELAIDE_WITH_OCCT=OFF`; then only 1D meshes can be the input |
+| Open CASCADE | 7.6 or later, tested with 7.6.3 and 8.0.2. Not needed with `-DADELAIDE_WITH_OCCT=OFF`; then CAD faces cannot be the input |
 | Python | 3.9 or later with its headers, only for the [Python module](#python) |
 
 On Ubuntu 24.04, `apt install libocct-data-exchange-dev libtbb-dev` installs all that the CMake files of Open CASCADE ask for, and `apt install python3-dev` the headers of Python.
@@ -256,13 +298,14 @@ The [examples](examples) are in `build/examples`. All take `h` as their first ar
 | Example | Input | Output |
 | --- | --- | --- |
 | `mesh1d` | A square with a hole as a 1D mesh | OBJ file |
-| `faces` | The planar faces of a block with a hole, or of a CAD file: `faces 0.5 part.brep` | OBJ file |
+| `faces` | A block with a hole, or a CAD file: `faces 0.5 part.brep` | OBJ file |
 | `interfaces` | Layers and coated fibres: interfaces as lines in a 1D mesh | VTK file with `matID` |
 | `grains` | A polycrystal: a loop around every grain | VTK file with `matID` |
 | `solder` | Overlapping CAD faces, which it cuts and fuses first | VTK file with `matID` |
 | `adaptive` | A square of two materials and a function that rises steeply in it | VTK file for each step |
+| `tank` | Three surfaces given as functions: a wall with a window, and two domes | VTK file with `matID` |
 
-The last four also check, from the triangles alone, that the mesh conforms to every interface and to the boundary.
+The last five also check, from the triangles alone, that the mesh conforms to every interface and to the boundary.
 
 ## Performance
 

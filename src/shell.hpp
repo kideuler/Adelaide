@@ -1,4 +1,4 @@
-// Meshes of CAD faces that are not in one plane (docs/algorithm.md, section 12).
+// Meshes of CAD faces that are not in one plane (docs/algorithm.md, section 11).
 #pragma once
 
 #include "adelaide/occt.hpp"

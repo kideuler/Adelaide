@@ -1,4 +1,4 @@
-// Meshes all planar faces of a CAD shape: of a BREP file, or of a block with a hole through it.
+// Meshes all faces of a CAD shape: of a BREP file, or of a block with a hole through it.
 //   faces [h] [file.brep]
 #include "obj.hpp"
 
@@ -9,8 +9,6 @@
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
-#include <TopExp_Explorer.hxx>
-#include <TopoDS.hxx>
 #include <gp_Ax2.hxx>
 
 #include <iostream>
@@ -28,18 +26,10 @@ try {
                                 BRepPrimAPI_MakeCylinder(axis, 3., 4.).Shape());
     }
 
-    ObjFile file("faces.obj");
-    for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
-        try {
-            const adelaide::TriMesh mesh = adelaide::triangulate(TopoDS::Face(it.Current()), h);
-            file.add(mesh);
-            std::cout << mesh.triangles.size() << " triangles\n";
-        } catch (const adelaide::Error& e) {
-            if (e.code() != adelaide::ErrorCode::NotPlanar) throw;
-            std::cout << "skipped: " << e.what() << '\n';
-        }
-    }
-    std::cout << "written to faces.obj\n";
+    // One mesh. Every triangle has the number of its face as matID.
+    const adelaide::TriMesh mesh = adelaide::triangulate(shape, h);
+    ObjFile("faces.obj").add(mesh);
+    std::cout << mesh.triangles.size() << " triangles written to faces.obj\n";
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;

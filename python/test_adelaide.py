@@ -1,9 +1,11 @@
 """Tests of the Python module. NumPy is tested too if it is there."""
+import gc
 import math
 import subprocess
 import sys
 import tempfile
 import unittest
+import weakref
 from pathlib import Path
 
 import adelaide
@@ -32,6 +34,27 @@ def area(mesh, matID=None):
             a, b, c = (points[v] for v in triangle)
             total += ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) / 2
     return total
+
+
+def sphere(u, v):
+    return math.cos(v) * math.cos(u), math.cos(v) * math.sin(u), math.sin(v)
+
+
+def volume(mesh):
+    """Inside of a closed surface."""
+    points = list(mesh.points)
+    total = 0
+    for triangle in mesh.triangles:
+        a, b, c = (points[v] for v in triangle)
+        total += (a.x * (b.y * c.z - b.z * c.y) + a.y * (b.z * c.x - b.x * c.z) +
+                  a.z * (b.x * c.y - b.y * c.x)) / 6
+    return total
+
+
+def isClosed(mesh):
+    """Whether there are two triangles at every edge that face the same side."""
+    edges = [(t[i], t[(i + 1) % 3]) for t in mesh.triangles for i in range(3)]
+    return len(edges) == len(set(edges)) and {(b, a) for a, b in edges} == set(edges)
 
 
 class Triangulate(unittest.TestCase):
@@ -125,6 +148,93 @@ class Triangulate(unittest.TestCase):
             mesh = adelaide.triangulate(iter([disk()]), 0.3)
             self.assertEqual(set(mesh.matID), {7})
             self.assertGreater(area(mesh), 0.7)
+
+
+    @unittest.skipUnless(hasattr(adelaide, "readFaces"), "built without Open CASCADE")
+    def test_curved_faces(self):
+        rod = adelaide.readFaces(HERE / "rod.brep")
+        mesh = adelaide.triangulate([(face, k) for k, face in enumerate(rod)], 0.2)
+        self.assertEqual(set(mesh.matID), {0, 1, 2})
+        self.assertTrue(isClosed(mesh))
+        self.assertAlmostEqual(volume(mesh), 2 * math.pi, delta=0.05)
+
+
+class Surfaces(unittest.TestCase):
+    WHOLE = adelaide.rectangle(0, 2 * math.pi, -math.pi / 2, math.pi / 2)
+
+    def test_sphere(self):
+        calls = []
+
+        def withDerivatives(u, v):
+            calls.append((u, v))
+            x, y, z = sphere(u, v)
+            return (x, y, z), (-y, x, 0), (-z * math.cos(u), -z * math.sin(u), math.cos(v))
+
+        for surface in [sphere, withDerivatives]:
+            mesh = adelaide.triangulate(adelaide.Patch(surface, self.WHOLE), 0.2)
+            self.assertTrue(isClosed(mesh))
+            self.assertAlmostEqual(volume(mesh), 4 / 3 * math.pi, delta=0.1)
+        for u, v in calls:
+            self.assertTrue(0 <= u <= 2 * math.pi and abs(v) <= math.pi / 2)
+
+    def test_several_patches(self):
+        def side(u, v):
+            return math.cos(u), math.sin(u), v
+
+        def top(u, v):
+            return v * math.cos(u), v * math.sin(u), 2
+
+        def bottom(u, v):
+            return v * math.cos(u), -v * math.sin(u), 0
+
+        patches = [adelaide.Patch(side, adelaide.rectangle(0, 2 * math.pi, 0, 2), 1),
+                   adelaide.Patch(top, adelaide.rectangle(0, -2 * math.pi, 0, 1), matID=2),
+                   adelaide.Patch(bottom, adelaide.rectangle(0, -2 * math.pi, 0, 1), 3)]
+        mesh = adelaide.triangulate(patches, lambda x, y, z: 0.1 + 0.1 * z)
+        self.assertEqual(set(mesh.matID), {1, 2, 3})
+        self.assertTrue(isClosed(mesh))
+        self.assertAlmostEqual(volume(mesh), 2 * math.pi, delta=0.1)
+        for p, h in zip(mesh.points, mesh.h):
+            self.assertAlmostEqual(h, 0.1 + 0.1 * p.z)
+
+    def test_options(self):
+        coarse = adelaide.triangulate(adelaide.Patch(sphere, self.WHOLE), 10)
+        fine = adelaide.triangulate(adelaide.Patch(sphere, self.WHOLE), 10, maxTurn=10)
+        self.assertGreater(len(fine.triangles), 5 * len(coarse.triangles))
+
+    def test_wrong_surfaces(self):
+        for surface, error in [(5, TypeError),
+                               (lambda u: (u, u, u), TypeError),
+                               (lambda u, v: (u, v), TypeError),
+                               (lambda u, v: "abc", TypeError),
+                               (lambda u, v: 1 / 0, ZeroDivisionError)]:
+            with self.assertRaises(error):
+                adelaide.Patch(surface, self.WHOLE)
+        jump = adelaide.Patch(lambda u, v: (u, v, u > 1), self.WHOLE)
+        with self.assertRaises(adelaide.Error) as caught:
+            adelaide.triangulate(jump, 0.3)
+        self.assertEqual(caught.exception.code, "SamplingFailed")
+
+    def test_patch_in_a_cycle(self):
+        class Model:
+            def __init__(self):
+                self.patch = adelaide.Patch(self.surface, Surfaces.WHOLE)
+
+            def surface(self, u, v):
+                return sphere(u, v)
+
+        model = Model()
+        self.assertEqual(model.patch.surface, model.surface)
+        self.assertTrue(isClosed(adelaide.triangulate(model.patch, 0.5)))
+        gone = weakref.ref(model)
+        del model
+        gc.collect()
+        self.assertIsNone(gone())
+
+    @unittest.skipUnless(np, "needs NumPy")
+    def test_arrays(self):
+        patch = adelaide.Patch(lambda u, v: np.array(sphere(u, v)), self.WHOLE)
+        self.assertTrue(isClosed(adelaide.triangulate(patch, 0.3)))
 
 
 class Arrays(unittest.TestCase):

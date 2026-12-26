@@ -366,6 +366,119 @@ TEST(Cdt, InsertRefusesAPointBehindASegment)
     EXPECT_DOUBLE_EQ(area(mesh), 7);
 }
 
+TEST(Cdt, FindEdge)
+{
+    // A wheel of very many triangles. Looking at all of them each time would take minutes.
+    constexpr int n = 200000;
+    std::vector<Vec2> points;
+    for (int k = 0; k < n; ++k)
+        points.push_back({std::cos(2 * PI * k / n), std::sin(2 * PI * k / n)});
+    points.push_back({0, 0});
+    Cdt mesh(points, ring(n));
+    mesh.carve(Interior::Left);
+    const double seconds = secondsOf([&] {
+        for (int k = 0; k < n; ++k)
+            for (const auto& [a, b] : {std::pair{k, n}, {n, k}, {k, (k + 1) % n}}) {
+                const Side e = mesh.findEdge(a, b);
+                ASSERT_NE(e.t, NONE);
+                const Triangle& t = mesh.T[e.t];
+                ASSERT_EQ(std::minmax(t.v[next(e.i)], t.v[prev(e.i)]), std::minmax(a, b));
+            }
+        for (int k = 0; k < n; ++k) ASSERT_EQ(mesh.findEdge(k, (k + 2) % n).t, NONE);
+    });
+    EXPECT_LT(seconds, PATIENCE);
+}
+
+TEST(Cdt, RebuildAfterTheAxesWereScaled)
+{
+    // A square with two materials and a hole, one of the corners twice, and a point outside.
+    std::vector<Vec2> points{{0, 0},     {1, 0}, {1, 1}, {0, 1},   {0.6, 0.6}, {0.8, 0.6},
+                             {0.7, 0.8}, {0, 0}, {5, 5}, {0.5, 0}, {0.5, 1}};
+    std::vector<Segment> segments{{0, 9, 1, 1, 1}, {9, 1, 1},    {1, 2, 2}, {2, 10, 3, 1, 2},
+                                  {10, 3, 3},      {3, 0, 4},    {4, 6, 5}, {6, 5, 5},
+                                  {5, 4, 5},       {9, 10, 6, 0}};
+    std::mt19937 random(8);
+    std::uniform_real_distribution<double> u(0.01, 0.99);
+    for (int k = 0; k < 500; ++k) {
+        const Vec2 x{u(random), u(random)};
+        if (x.x < 0.59 || x.y < 0.59) points.push_back(x);
+    }
+    Cdt mesh(points, segments);
+    mesh.carve(Interior::Left);
+    const auto areas = [&] {
+        std::map<int, double> sum;
+        for (const Triangle& t : mesh.T)
+            sum[t.mat] +=
+                0.5 * cross(mesh.P[t.v[1]] - mesh.P[t.v[0]], mesh.P[t.v[2]] - mesh.P[t.v[0]]);
+        return sum;
+    };
+    const Cdt before = mesh;
+    const std::map<int, double> old = areas();
+    ASSERT_EQ(old.size(), 2u);
+    for (Vec2& x : mesh.P) x.y *= 256;
+    EXPECT_EQ(defects(mesh).substr(0, 12), "not Delaunay");
+    mesh.rebuild();
+
+    EXPECT_EQ(defects(mesh), "");
+    EXPECT_EQ(mesh.T.size(), before.T.size());
+    for (const auto& [mat, area] : areas()) EXPECT_NEAR(area, 256 * old.at(mat), 1e-9);
+    ASSERT_EQ(mesh.P.size(), points.size());
+    for (int v = 0; v < int(points.size()); ++v)
+        EXPECT_EQ(mesh.v2t[v] == NONE, before.v2t[v] == NONE) << v;
+    std::multiset<int> lines, linesBefore;
+    for (const Triangle& t : mesh.T) lines.insert(t.s.begin(), t.s.end());
+    for (const Triangle& t : before.T) linesBefore.insert(t.s.begin(), t.s.end());
+    EXPECT_EQ(lines, linesBefore);
+}
+
+TEST(Cdt, SortOnlyChangesTheNumbers)
+{
+    // Two squares, one of the corners twice, and many points in any order.
+    std::vector<Vec2> points{{0, 0}, {1, 0}, {1, 1}, {0, 1}, {2, 0},
+                             {3, 0}, {3, 1}, {2, 1}, {0, 0}};
+    std::vector<Segment> segments = ring(4);
+    for (const Segment& s : ring(4)) segments.push_back({s.a + 4, s.b + 4});
+    const int first = int(points.size());
+    std::mt19937 random(8);
+    std::uniform_real_distribution<double> u(0.01, 0.99);
+    for (int k = 0; k < 2000; ++k) points.push_back({u(random) + (k % 3 == 0 ? 2 : 0), u(random)});
+    Cdt mesh(points, segments);
+    mesh.carve(Interior::Left);
+    const auto trianglesOf = [](const Cdt& m) { // each one starts at its lowest and leftmost corner
+        std::set<std::array<std::pair<double, double>, 3>> all;
+        for (const Triangle& t : m.T) {
+            std::array<std::pair<double, double>, 3> c;
+            for (int i = 0; i < 3; ++i) c[i] = {m.P[t.v[i]].y, m.P[t.v[i]].x};
+            std::rotate(c.begin(), std::min_element(c.begin(), c.end()), c.end());
+            all.insert(c);
+        }
+        return all;
+    };
+    const auto farApart = [](const Cdt& m) { // how many neighbours have very different numbers
+        int count = 0;
+        for (int t = 0; t < int(m.T.size()); ++t)
+            for (const int n : m.T[t].n) count += n != NONE && std::abs(n - t) > 200;
+        return count;
+    };
+    const Cdt before = mesh;
+    const std::vector<int> old = mesh.sort(first);
+
+    EXPECT_EQ(defects(mesh), "");
+    EXPECT_EQ(trianglesOf(mesh), trianglesOf(before));
+    EXPECT_GT(farApart(before), 1000);
+    EXPECT_EQ(farApart(mesh), 0);
+    ASSERT_EQ(old.size(), points.size());
+    EXPECT_EQ(std::set<int>(old.begin(), old.end()).size(), points.size());
+    for (int v = 0; v < int(old.size()); ++v) {
+        if (v < first) {
+            EXPECT_EQ(old[v], v);
+        }
+        EXPECT_EQ(mesh.P[v].x, points[old[v]].x);
+        EXPECT_EQ(mesh.P[v].y, points[old[v]].y);
+        EXPECT_EQ(mesh.v2t[v] == NONE, before.v2t[old[v]] == NONE);
+    }
+}
+
 TEST(Cdt, RestoreDelaunayRepairsMovedVertices)
 {
     std::vector<Vec2> points{{0, 0}, {10, 0}, {10, 10}, {0, 10}};

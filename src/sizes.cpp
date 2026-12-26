@@ -181,7 +181,8 @@ private:
     double farthest_;         // the places may not be farther apart than this
     std::size_t next_ = 0;    // the first triangle of the domain that is still to be visited, ...
     std::vector<Quad> ahead_; // ... and parts of the one before it
-    double many_;             // triangles, and it is time to guess how many there will be
+    double visits_ = 0;       // can be far more than the triangles, if a part has hardly any area
+    double many_;             // triangles or visits, and it is time to guess what is still to come
 };
 
 Sizes::Look::Look(const Sizes& sizes, const Corners& domain, bool isLinear)
@@ -257,18 +258,19 @@ void Sizes::Look::visit(const Quad& q)
         if (high.size > limit) found.push_back({low.p, low.size});
     }
     triangles += countOf(q);
+    ++visits_;
 
     // If there will be more than a billion triangles, it takes far too long to look at everything.
     // A guess can be too high if the mesh is very fine at a place where nothing told of that. But
     // not five of them.
-    if (triangles < many_ && found.size() < 50000000) return;
-    many_ = 2 * triangles;
+    if (std::max(triangles, visits_) < many_ && found.size() < 50000000) return;
+    many_ = 2 * std::max(triangles, visits_);
     std::minstd_rand random; // the same numbers each time
     int high = 0;
     while (high < 5 && triangles + guessRest(random) > 1e9) ++high;
     if (high == 5 || found.size() >= 50000000)
         throw Error(ErrorCode::InvalidInput,
-                    "h is too small: the mesh would have far too many triangles");
+                    sizes_.cause() + " is too small: the mesh would have far too many triangles");
 }
 
 double Sizes::Look::guess() const
@@ -379,16 +381,6 @@ Sizes::Sizes(const SizeField& h, const std::vector<std::array<Point3, 3>>& domai
              std::vector<Bend> bends)
     : Sizes(h)
 {
-    bends_ = std::move(bends);
-    bendTree_ = BoxTree(bends_, [&](const Bend& bend) {
-        Box box = boxAround(bend.where);
-        box.offset = bend.most / bendSlope() - bend.away;
-        return box;
-    });
-    if (!h.function_) {
-        if (!bends_.empty()) expected_ = Look(*this, cornersOf(domain), true).guess();
-        return;
-    }
     // For smaller sizes the coordinates would not be exact enough. One that is the same everywhere,
     // as in the plane z = 5, does not matter.
     const auto raiseSmallest = [&](const auto& triangles, const auto& placeOf) {
@@ -402,7 +394,18 @@ Sizes::Sizes(const SizeField& h, const std::vector<std::array<Point3, 3>>& domai
             if (low < high) smallest_ = std::max({smallest_, 1e-12 * -low, 1e-12 * high});
         }
     };
-    raiseSmallest(domain, [](Point3 p) { return p; });
+    if (h.function_ || !bends.empty()) raiseSmallest(domain, [](Point3 p) { return p; });
+    bends_ = std::move(bends);
+    for (Bend& bend : bends_) bend.most = std::max(bend.most, smallest_);
+    bendTree_ = BoxTree(bends_, [&](const Bend& bend) {
+        Box box = boxAround(bend.where);
+        box.offset = bend.most / bendSlope() - bend.away;
+        return box;
+    });
+    if (!h.function_) {
+        if (!bends_.empty()) expected_ = Look(*this, cornersOf(domain), true).guess();
+        return;
+    }
     if (!h.mesh_) {
         look(cornersOf(domain), false);
         return;

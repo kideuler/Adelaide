@@ -20,8 +20,7 @@ struct MaterialFace {
 /// points of the mesh are on it. The triangles are counter-clockwise about the face normal, so a
 /// REVERSED face gives reversed triangles.
 ///
-/// Where the surface bends too much for h, the edges are shorter, see Options::maxTurn. If h is a
-/// function, it is also called for places near the face that are not on it.
+/// Where the surface bends too much for h, the edges are shorter, see Options::maxTurn.
 ///
 /// Edges get more points where h is too coarse to keep them apart, see Options::maxHalvings.
 /// Segment::edge in the result is the index of the edge in TopExp::MapShapes(face, TopAbs_EDGE,

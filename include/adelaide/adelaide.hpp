@@ -1,13 +1,14 @@
 // Adelaide: triangle meshes of planar domains and of surfaces by an advancing-front Delaunay
 // method.
 //
-// Start from a 1D mesh or from a surface that is given as a function with the functions below, or
-// from CAD faces with adelaide/occt.hpp.
+// Start from a 1D mesh, from a surface that is given as a function of two parameters, or from CAD
+// faces with adelaide/occt.hpp.
 // The method is described in docs/algorithm.md.
 #pragma once
 
 #include <array>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -101,10 +102,10 @@ Interpolation interpolate(const TriMesh& mesh, const std::vector<double>& values
 ///     triangulate(boundary, interpolate(mesh, sizes)); // sizes at the points of another mesh
 ///
 /// The function must be positive in the domain, and may be infinite where any length will do. It is
-/// called some 10 times per triangle, and never for a place outside the domain. The places that it
-/// is asked for are up to h apart, but no more than a tenth of the domain. So a spot in which h is
-/// much smaller than around it can be missed if it is tiny: let h grow with the distance from there
-/// instead of jumping.
+/// called some 10 times per triangle, and never for a place outside the domain. (If a surface is
+/// curved, some places are a little beside it.) The places that it is asked for are up to h apart,
+/// but no more than a tenth of the domain. So a spot in which h is much smaller than around it can
+/// be missed if it is tiny: let h grow with the distance from there instead of jumping.
 class SizeField {
 public:
     SizeField(double h) : number_(h) {}
@@ -127,9 +128,13 @@ private:
     double number_ = 0;
 };
 
-/// A place on a surface, and the derivatives of that place by u and by v.
+/// A place on a surface, and the derivatives of that place by u and by v. Leave them out where they
+/// are not known.
 struct SurfacePoint {
-    Point3 p, du, dv;
+    static constexpr double UNKNOWN = std::numeric_limits<double>::quiet_NaN();
+
+    Point3 p;
+    Point3 du{UNKNOWN, UNKNOWN, UNKNOWN}, dv{UNKNOWN, UNKNOWN, UNKNOWN};
 };
 
 /// A surface, given as a function of two parameters. A cylinder, for example:
@@ -138,10 +143,10 @@ struct SurfacePoint {
 ///
 /// If the function returns a SurfacePoint, it has to be called only a third as often.
 ///
-/// The surface must be smooth, apart from lines that the triangles have to follow (segments with
-/// w = 0 or between patches). It may be stretched, bent or closed in any way, but not be folded
-/// back on itself. At poles, where a whole line of the (u, v) plane is in one place, the function
-/// may be singular. It is only called for places in the domain.
+/// The surface must be smooth, apart from creases that are segments: the sides of a patch, or lines
+/// inside it with w = 0. It may be stretched, bent or closed in any way, but not be folded back on
+/// itself. At poles, where a whole segment is in one place in space, the function may be singular.
+/// It is only called for places in the domain.
 class Surface {
 public:
     template <class Function, class = std::enable_if_t<
@@ -149,23 +154,19 @@ public:
                                   (std::is_invocable_r_v<Point3, Function&, double, double> ||
                                    std::is_invocable_r_v<SurfacePoint, Function&, double, double>)>>
     Surface(Function f)
-        : hasDerivatives_(std::is_invocable_r_v<SurfacePoint, Function&, double, double>)
     {
         if constexpr (std::is_invocable_r_v<SurfacePoint, Function&, double, double>)
             function_ = std::move(f);
         else
             function_ = [f = std::move(f)](double u, double v) mutable {
-                return SurfacePoint{f(u, v), {}, {}};
+                return SurfacePoint{f(u, v)};
             };
     }
 
-    /// The derivatives are 0 if the function does not tell them.
     SurfacePoint operator()(double u, double v) const { return function_(u, v); }
-    bool hasDerivatives() const { return hasDerivatives_; }
 
 private:
     std::function<SurfacePoint(double, double)> function_;
-    bool hasDerivatives_;
 };
 
 /// A piece of a surface: all that is inside of a boundary in the (u, v) plane.
@@ -202,6 +203,7 @@ struct Options {
     /// moves far any more.
     int smoothingSweeps = 3;
     /// How far a point may be from the plane, in units of h or of the domain if that is smaller.
+    /// CAD faces that are not so close to one plane count as curved.
     double planeTolerance = 1e-3;
     /// For CAD faces: how often a piece of an edge may be halved. That is done where something lies
     /// between a chord and its curve, for example in thin layers, and where the chords would make a
@@ -219,12 +221,12 @@ struct Options {
 enum class ErrorCode {
     InvalidInput,   ///< h is not positive or far too small, or an index or another number is wrong.
     OpenBoundary,   ///< The segments do not form closed loops, or change direction on the way.
-    NotPlanar,      ///< A point is too far from the plane.
+    NotPlanar,      ///< A point of a 1D mesh is too far from the plane.
     Crossing,       ///< Segments cross or overlap, or CAD faces touch without a common edge.
     WrongLoops,     ///< The loops do not enclose a domain, for example if one runs the wrong way.
-    SamplingFailed, ///< Open CASCADE could not evaluate an edge or the surface.
+    SamplingFailed, ///< A surface jumps or folds back on itself, or a CAD edge is broken.
     WrongMaterials, ///< No segments separate two materials, or one is given for the outside.
-    TooCoarse,      ///< The segments are too long for the bends of a surface.
+    TooCoarse,      ///< The triangles are too large for the bends of a surface.
 };
 
 /// Everything the library throws, apart from std::bad_alloc and what your own h throws.
