@@ -43,23 +43,12 @@ SurfacePoint evaluate(const Surface& surface, Vec2 x)
     throw Error(ErrorCode::SamplingFailed, text);
 }
 
-/// A surface with its derivatives. If the function does not tell them, they follow from two more
-/// places near by. These are at most a ten thousandth of the size of the domain away.
-Shape shapeOf(const Surface& surface, Vec2 size)
+UvSurface uvSurfaceOf(const Surface& surface)
 {
-    return [&surface, size](Vec2 x, Vec2 b, Vec2 c) {
+    return [&surface](Vec2 x) {
         SurfacePoint s = evaluate(surface, x);
-        if (surface.hasDerivatives() && isFinite(s.du) && isFinite(s.dv)) return s;
-        const auto shorten = [&](Vec2 d) {
-            const double part = std::max(std::abs(d.x) / size.x, std::abs(d.y) / size.y);
-            return std::min(1.0, 1e-4 / part) * d;
-        };
-        b = shorten(b);
-        c = shorten(c);
-        const Point3 toB = evaluate(surface, x + b).p - s.p, toC = evaluate(surface, x + c).p - s.p;
-        const double det = 1 / cross(b, c);
-        s.du = det * (c.y * toB - b.y * toC);
-        s.dv = det * (b.x * toC - c.x * toB);
+        constexpr double UNKNOWN = std::numeric_limits<double>::quiet_NaN();
+        if (!surface.hasDerivatives()) s.du = {UNKNOWN, UNKNOWN, UNKNOWN};
         return s;
     };
 }
@@ -91,7 +80,29 @@ std::pair<double, double> closest(const Curve& curve, double from, double to, Po
     return best;
 }
 
-/// Patches that are to be joined where their sides meet.
+/// The triangles of a mesh, in groups that are separated by segments.
+std::vector<std::vector<int>> piecesOf(const Cdt& mesh)
+{
+    std::vector<std::vector<int>> pieces;
+    std::vector<bool> isKnown(mesh.T.size(), false);
+    for (int start = 0; start < int(mesh.T.size()); ++start) {
+        if (isKnown[start]) continue;
+        isKnown[start] = true;
+        std::vector<int> piece{start};
+        for (std::size_t k = 0; k < piece.size(); ++k)
+            for (int i = 0; i < 3; ++i) {
+                const Triangle& t = mesh.T[piece[k]];
+                if (t.s[i] != NONE || t.n[i] == NONE || isKnown[t.n[i]]) continue;
+                isKnown[t.n[i]] = true;
+                piece.push_back(t.n[i]);
+            }
+        pieces.push_back(std::move(piece));
+    }
+    return pieces;
+}
+
+/// Patches that are to be joined where their sides meet. A line that divides a patch makes two
+/// parts of it: the surface can have a crease there.
 class Quilt {
 public:
     /// `patches` must outlive this.
@@ -104,9 +115,9 @@ public:
                   std::vector<Sample>& surprises) const;
 
 private:
-    /// A part of a segment. t is 0 where the segment starts and 1 where it ends.
+    /// A stretch of a segment. t is 0 where the segment starts and 1 where it ends.
     struct Stretch {
-        int patch, segment;
+        int part, segment;
         double from, to;
     };
     /// Stretches that are in the same place in space, all the way from one place to another.
@@ -120,12 +131,12 @@ private:
         int place;
     };
 
-    Vec2 uvAt(int patch, int segment, double t) const;
+    Vec2 uvAt(int part, int segment, double t) const;
     auto curveOf(const Stretch& s) const
     {
-        return [this, s](double part) {
-            const double t = part == 1 ? s.to : s.from + part * (s.to - s.from);
-            return evaluate(patches_[s.patch].surface, uvAt(s.patch, s.segment, t)).p;
+        return [this, s](double x) {
+            const double t = x == 1 ? s.to : s.from + x * (s.to - s.from);
+            return parts_[s.part].surface(uvAt(s.part, s.segment, t)).p;
         };
     }
     void findPoles();
@@ -135,17 +146,17 @@ private:
     Patchwork assemble(const std::vector<Part>& parts, std::vector<Place> places) const;
 
     const std::vector<Patch>& patches_;
-    Interior rule_;
     Sizes sizes_;
     double tolerance_; // places that are closer to each other than this are one
     std::vector<Part> parts_;
+    std::vector<int> patchOf_; // for each part
     std::vector<Place> places_;
-    std::vector<std::vector<std::vector<Joint>>> joints_; // for each segment of each patch
+    std::vector<std::vector<std::vector<Joint>>> joints_; // for each segment of each part
     std::vector<Seam> seams_;
 };
 
 Quilt::Quilt(const std::vector<Patch>& patches, const SizeField& h, const Options& options)
-    : patches_(patches), rule_(options.interior), sizes_(h)
+    : patches_(patches), sizes_(h)
 {
     double least = HUGE_LENGTH, largest = 0;
     Point3 low{HUGE_LENGTH, HUGE_LENGTH, HUGE_LENGTH}, high = -1.0 * low;
@@ -161,36 +172,52 @@ Quilt::Quilt(const std::vector<Patch>& patches, const SizeField& h, const Option
         inPatch(patches, k, [&] {
             const Mesh1D& boundary = patches[k].boundary;
             validate(boundary);
-            Part part;
-            for (const Point3& p : boundary.points) part.points.push_back({p.x, p.y});
-            const Domain domain = enclose(part.points, boundary.segments, rule_);
+            std::vector<Vec2> points;
+            for (const Point3& p : boundary.points) points.push_back({p.x, p.y});
+            const Domain domain = enclose(points, boundary.segments, options.interior);
             const Cdt& mesh = domain.mesh;
-            const auto toUv = [&](Vec2 x) {
-                return Vec2{x.x / domain.scale.x, x.y / domain.scale.y};
-            };
+            for (const Probe& probe : probesIn(mesh))
+                evaluateAt(k, {probe.x.x / domain.scale.x, probe.x.y / domain.scale.y});
 
             // Only what is in the domain matters from here on. Its segments do not overlap.
-            part.places.assign(part.points.size(), NONE);
-            Vec2 first = toUv(mesh.P[mesh.T[0].v[0]]), last = first;
-            for (int v = 0; v < int(mesh.P.size()); ++v) {
-                if (mesh.v2t[v] == NONE) continue;
-                const Vec2 x = part.points[v] = part.points[domain.first[v]];
-                first = {std::min(first.x, x.x), std::min(first.y, x.y)};
-                last = {std::max(last.x, x.x), std::max(last.y, x.y)};
-                part.places[v] = int(places_.size());
-                places_.push_back({evaluateAt(k, x), before + domain.first[v]});
-                least = std::min(least, sizes_(places_.back().p));
+            std::vector<int> index(mesh.P.size(), NONE), number(mesh.S.size(), NONE);
+            for (const std::vector<int>& piece : piecesOf(mesh)) {
+                Part part;
+                part.surface = uvSurfaceOf(patches[k].surface);
+                const int mat = mesh.T[piece[0]].mat;
+                part.matID = mat != 0 ? mat : patches[k].matID;
+                for (const int t : piece)
+                    for (const int v : mesh.T[t].v) {
+                        if (index[v] != NONE) continue;
+                        index[v] = int(part.points.size());
+                        part.points.push_back(points[domain.first[v]]);
+                        part.places.push_back(int(places_.size()));
+                        const Point3 p = evaluateAt(k, part.points.back());
+                        places_.push_back({p, before + domain.first[v]});
+                        least = std::min(least, sizes_(p));
+                    }
+                for (const int t : piece)
+                    for (int i = 0; i < 3; ++i) {
+                        const Triangle& tri = mesh.T[t];
+                        if (tri.s[i] == NONE) continue;
+                        const Segment& s = mesh.S[tri.s[i]];
+                        const int side = s.a == tri.v[next(i)] ? 1 : -1;
+                        int& known = number[tri.s[i]];
+                        if (known != NONE) { // the other side of it is in this part, too
+                            part.segments[known].w += side;
+                            continue;
+                        }
+                        known = int(part.segments.size());
+                        part.segments.push_back({index[s.a], index[s.b], s.edge, side});
+                    }
+                for (const int t : piece) {
+                    for (const int v : mesh.T[t].v) index[v] = NONE;
+                    for (const int s : mesh.T[t].s)
+                        if (s != NONE) number[s] = NONE;
+                }
+                parts_.push_back(std::move(part));
+                patchOf_.push_back(int(k));
             }
-            std::vector<bool> isUsed(mesh.S.size(), false);
-            for (const Triangle& t : mesh.T)
-                for (const int s : t.s)
-                    if (s != NONE) isUsed[s] = true;
-            for (std::size_t s = 0; s < mesh.S.size(); ++s)
-                if (isUsed[s]) part.segments.push_back(mesh.S[s]);
-            for (const Probe& probe : probesIn(mesh)) evaluateAt(k, toUv(probe.x));
-            part.shape = shapeOf(patches[k].surface, last - first);
-            part.matID = patches[k].matID;
-            parts_.push_back(std::move(part));
             before += int(boundary.points.size());
         });
     if (least < 1e-12 * largest)
@@ -201,19 +228,18 @@ Quilt::Quilt(const std::vector<Patch>& patches, const SizeField& h, const Option
     for (const Place& place : places_) positions.push_back(place.p);
     const std::vector<int> first = weld(positions, tolerance_);
     for (Part& part : parts_)
-        for (int& place : part.places)
-            if (place != NONE) place = first[place];
+        for (int& place : part.places) place = first[place];
     findPoles();
     if (options.keepSegments) return;
     findJoints();
     findSeams();
 }
 
-Vec2 Quilt::uvAt(int patch, int segment, double t) const
+Vec2 Quilt::uvAt(int part, int segment, double t) const
 {
-    const Part& part = parts_[patch];
-    const Segment& s = part.segments[segment];
-    const Vec2 a = part.points[s.a], b = part.points[s.b];
+    const std::vector<Vec2>& points = parts_[part].points;
+    const Segment& s = parts_[part].segments[segment];
+    const Vec2 a = points[s.a], b = points[s.b];
     return t == 1 ? b : a + t * (b - a);
 }
 
@@ -270,12 +296,12 @@ void Quilt::findJoints()
         const Point3 p = places_[place].p;
         tree.search(p, std::numeric_limits<double>::min(), [&](int i) {
             const Stretch& s = steps[i].where;
-            const Part& part = parts_[s.patch];
+            const Part& part = parts_[s.part];
             const Segment& segment = part.segments[s.segment];
             if (part.places[segment.a] == place || part.places[segment.b] == place) return;
             const auto [distance, t] = closest(curveOf(s), 0, 1, p);
             if (distance > tolerance_) return;
-            joints_[s.patch][s.segment].push_back({s.from + t * (s.to - s.from), place});
+            joints_[s.part][s.segment].push_back({s.from + t * (s.to - s.from), place});
         });
     }
     for (auto& segments : joints_)
@@ -334,12 +360,17 @@ bool Quilt::areTogether(const Stretch& a, const Stretch& b) const
     Ruler rulerA(0), rulerB(0);
     rulerA.extend(alongA, 1, sizes_);
     rulerB.extend(alongB, 1, sizes_);
-    if (std::abs(rulerA.length() - rulerB.length()) > 0.01 * rulerA.length()) return false;
+    const double length = rulerB.length();
+    if (std::abs(rulerA.length() - length) > 0.01 * length) return false;
     for (const double part : {0.25, 0.5, 0.75}) {
         const Point3 p = alongA(rulerA.parameterAt(part * rulerA.length()));
-        const auto parameterAt = [&](double x) { return rulerB.parameterAt(x * rulerB.length()); };
-        if (closest(alongB, parameterAt(part - 0.02), parameterAt(part + 0.02), p).first >
-            tolerance_)
+        // Lengths have small errors. So the place on the other one can be a bit farther along.
+        const auto parameterAt = [&](double along) { return rulerB.parameterAt(along); };
+        const double away = norm(alongB(parameterAt(part * length)) - p);
+        if (away <= tolerance_) continue;
+        if (away > 0.02 * length || closest(alongB, parameterAt(part * length - 2 * away),
+                                            parameterAt(part * length + 2 * away), p)
+                                            .first > tolerance_)
             return false;
     }
     return true;
@@ -351,7 +382,7 @@ Patchwork Quilt::cut(const Sizes& sizes, const std::vector<Tip>& tips,
     std::vector<Place> places = places_;
     std::vector<std::vector<std::vector<Joint>>> cuts = joints_;
     for (const auto& [start, end, sides] : seams_) {
-        const int edge = parts_[sides[0].patch].segments[sides[0].segment].edge;
+        const int edge = parts_[sides[0].part].segments[sides[0].segment].edge;
         const auto curve = curveOf(sides[0]);
         std::vector<Ruler> rulers;
         for (const Stretch& s : sides) {
@@ -399,7 +430,7 @@ Patchwork Quilt::cut(const Sizes& sizes, const std::vector<Tip>& tips,
             for (std::size_t k = 0; k < sides.size(); ++k) {
                 const Stretch& s = sides[k];
                 const double part = rulers[k].parameterAt(all[i] / length * rulers[k].length());
-                cuts[s.patch][s.segment].push_back({s.from + part * (s.to - s.from), place});
+                cuts[s.part][s.segment].push_back({s.from + part * (s.to - s.from), place});
             }
         }
     }
@@ -432,7 +463,7 @@ Patchwork Quilt::assemble(const std::vector<Part>& parts, std::vector<Place> pla
     Patchwork patchwork;
     for (std::size_t k = 0; k < parts.size(); ++k)
         patchwork.regions.push_back(
-            inPatch(patches_, k, [&] { return regionOf(parts[k], places, rule_); }));
+            inPatch(patches_, patchOf_[k], [&] { return regionOf(parts[k], places); }));
     patchwork.places = std::move(places);
     return patchwork;
 }

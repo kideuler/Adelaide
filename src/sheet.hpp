@@ -75,15 +75,22 @@ using Shape = std::function<SurfacePoint(Vec2 x, Vec2 b, Vec2 c)>;
 /// steps, differences between them are exact.
 Spot look(const Shape& shape, Vec2 x, const std::array<Vec2, 3>& corners, Vec2 more = {});
 
-/// A slender tip. Around it there is so little space that a ring needs some distance to have at
-/// least three points.
+/// A slender tip, as that of a cone. Around it there is so little space that a ring needs some
+/// distance to have at least three points.
 struct Tip {
+    struct Ring {
+        double distance; ///< from the tip
+        double length;   ///< on the surface
+    };
+
     int place;
     Point3 p;
-    double angle; ///< all around the tip, measured on the surface
+    std::vector<Ring> rings; ///< by distance
 
     /// How long a ring around the tip is that goes through q.
-    double around(Point3 q) const { return angle * norm(q - p); }
+    double around(Point3 q) const { return lengthOf(rings, norm(q - p)); }
+    /// How long a ring at this distance is.
+    static double lengthOf(const std::vector<Ring>& rings, double distance);
 };
 
 /// Fills a surface with good triangles. In the flat mesh every triangle keeps its orientation,

@@ -39,7 +39,7 @@ struct Expansion {
 
     void push(double x)
     {
-        if (x != 0) c[n++] = x;
+        if (x != 0 && n < N) c[n++] = x; // n is only too large if a coordinate is not a number
     }
     double sign() const { return n > 0 ? c[n - 1] : 0; }
     double estimate() const

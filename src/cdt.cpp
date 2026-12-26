@@ -193,7 +193,7 @@ Cdt::Cdt(std::vector<Vec2> chain)
             T[e.t].s[e.i] = NONE;
             T.push_back({{i, a, b}, {e.t, NONE, NONE}});
             stack.push_back(edge(v2t[i], 0));
-            flipEdges(stack, [this](int t, int k) { return !isDelaunay(t, k); });
+            flipEdges(stack, [this](int t, int side) { return !isDelaunay(t, side); });
         } else {
             // The point is inside, and the corner in front of it has to go.
             dig(P[i], locate(P[i], e.t, a));

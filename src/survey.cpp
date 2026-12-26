@@ -1,15 +1,32 @@
 #include "survey.hpp"
-#include "striptree.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 namespace adelaide::detail {
 namespace {
 
 /// How much a piece of the surface may turn that counts as flat, in radians.
 constexpr double FLAT = 0.4;
+/// Normals can have errors of this size, in radians.
+constexpr double NOISE = 1e-4;
+/// Pieces that are smaller than this part of the domain show nothing new.
+constexpr double TINY = 1e-9;
+constexpr std::size_t MOST_PIECES = 3000000;
 
+[[noreturn]] void failAt(const char* what, Point3 p)
+{
+    char text[160];
+    std::snprintf(text, sizeof text, "%s near (%.6g, %.6g, %.6g)", what, p.x, p.y, p.z);
+    throw Error(ErrorCode::SamplingFailed, text);
+}
+
+/// Each triangle of the flat mesh is seen as a square whose first side is one point, the corner
+/// that is opposite to the shortest side. So the square is about as long as the triangle in one
+/// direction and as wide as it in the other one. It is halved in either direction until all pieces
+/// are almost flat. This comes to an end whatever the surface is like, and a long strip does not
+/// need narrower pieces than a short one.
 class Surveyor {
 public:
     Surveyor(const SurfaceMesh& mesh, const Shape& shape, const Sizes& sizes,
@@ -18,189 +35,274 @@ public:
     Survey result;
 
 private:
-    struct Corner {
-        Vec2 x;
-        Spot s;
-    };
+    /// A part of the square with nine places on it: in the corners, in the middle of the sides and
+    /// in the middle.
     struct Piece {
-        std::array<Corner, 3> corners;
-        std::array<bool, 3> isAtPole; ///< the sides
-
-        const Corner& operator[](int i) const { return corners[i]; }
+        std::array<double, 2> from, to;
+        std::array<std::array<Spot, 3>, 3> spots;
     };
 
-    static double bendOf(const Corner& a, const Corner& b);
-    double curvatureAt(const Piece& q, Vec2 x) const;
-    double lengthOf(const Piece& q, int i) const;
-    double widthOf(const Piece& q, int i) const;
-    void split(const Piece& q, int i);
-    void visit(const Piece& q);
+    /// What a piece is like in one direction.
+    struct Extent {
+        double width = 0;  ///< in the flat mesh, compared to the parts of the box around it
+        double length = 0; ///< on the surface
+        double bend = 0;   ///< how much the surface turns, in radians
+    };
 
+    Vec2 placeOf(double along, double across) const;
+    Spot spotAt(double along, double across) const;
+    const Spot& spot(const Piece& q, int direction, int line, int k) const;
+    Extent extentOf(const Piece& q, int direction) const;
+    void lookAt(int t);
+    void split(const Piece& q, int direction);
+    std::array<double, 2> curvatureOf(const Piece& q) const;
+    void visit(const Piece& q);
+    void add(const Piece& q, double most);
+
+    const SurfaceMesh& mesh_;
     const Shape& shape_;
     const Sizes& sizes_;
     const SurveyRules& rules_;
     Vec2 box_;      // around the domain in the flat mesh
     double extent_; // its size. In space the surface is about as large.
     std::vector<Piece> ahead_;
+
+    // The triangle that is looked at. The first corner is the point where the square starts.
+    std::array<Vec2, 3> corners_;
+    std::array<const Spot*, 3> known_; // of its corners
+    std::array<bool, 3> isPole_;       // its sides, opposite to the corners
 };
 
 Surveyor::Surveyor(const SurfaceMesh& mesh, const Shape& shape, const Sizes& sizes,
                    const SurveyRules& rules)
-    : shape_(shape), sizes_(sizes), rules_(rules)
+    : mesh_(mesh), shape_(shape), sizes_(sizes), rules_(rules)
 {
     const Cdt& flat = mesh.flat;
     Vec2 low = flat.P[flat.T[0].v[0]], high = low;
-    std::vector<Corner> corners;
     for (std::size_t v = 0; v < flat.P.size(); ++v) {
-        const Vec2 x = flat.P[v];
-        corners.push_back({x, mesh.spots[v]});
         if (flat.v2t[v] == NONE) continue;
+        const Vec2 x = flat.P[v];
         low = {std::min(low.x, x.x), std::min(low.y, x.y)};
         high = {std::max(high.x, x.x), std::max(high.y, x.y)};
-        corners.back().s.h = sizes(corners.back().s.p);
     }
     box_ = high - low;
     extent_ = norm(box_);
-    for (int t = 0; t < int(flat.T.size()); ++t) {
-        const auto& [a, b, c] = flat.T[t].v;
-        ahead_.push_back({{corners[a], corners[b], corners[c]},
-                          {mesh.isPoleAt(t, 0), mesh.isPoleAt(t, 1), mesh.isPoleAt(t, 2)}});
-        while (!ahead_.empty()) {
-            const Piece q = ahead_.back();
-            ahead_.pop_back();
-            visit(q);
+    for (int t = 0; t < int(flat.T.size()); ++t) lookAt(t);
+}
+
+Vec2 Surveyor::placeOf(double along, double across) const
+{
+    const auto& [a, b, c] = corners_;
+    if (along == 1 && across == 1) return c;
+    return a + along * ((b - a) + across * (c - b));
+}
+
+Spot Surveyor::spotAt(double along, double across) const
+{
+    Spot s;
+    if (along == 0)
+        s = *known_[0];
+    else if (along == 1 && across == 0)
+        s = *known_[1];
+    else if (along == 1 && across == 1)
+        s = *known_[2];
+    else {
+        s = look(shape_, placeOf(along, across), corners_);
+        for (const int side : {0, 1, 2}) {
+            const bool isOnIt = side == 0 ? along == 1 : side == 1 ? across == 1 : across == 0;
+            if (!isOnIt || !isPole_[side]) continue;
+            const Spot& pole = *known_[next(side)];
+            s.p = pole.p;
+            s.normal = {};
+            s.isPole = true;
+            s.isTip = pole.isTip;
         }
     }
+    s.h = sizes_(s.p);
+    return s;
 }
 
-/// How much the surface turns from a to b, in radians, about. It also counts if the speed changes.
-double Surveyor::bendOf(const Corner& a, const Corner& b)
+/// The places of a piece lie on three lines in each direction.
+const Spot& Surveyor::spot(const Piece& q, int direction, int line, int k) const
 {
-    // If the surface went on as it does at a or at b, the way between them would be:
-    const Vec2 d = b.x - a.x;
-    const Point3 atA = d.x * a.s.du + d.y * a.s.dv, atB = d.x * b.s.du + d.y * b.s.dv,
-                 way = b.s.p - a.s.p;
-    const double length = std::max({norm(atA), norm(atB), norm(way)});
-    if (length == 0) return 0;
-    const double bend = 2 * std::max(norm(way - atA), norm(way - atB)) / length;
-    if (norm(a.s.normal) == 0 || norm(b.s.normal) == 0) return bend;
-    return std::max(bend, norm(a.s.normal - b.s.normal));
+    return direction == 0 ? q.spots[k][line] : q.spots[line][k];
 }
 
-/// The largest curvature at x, a place in the piece: how much the surface turns on a short way,
-/// divided by the length of that. 0 if it cannot be told.
-double Surveyor::curvatureAt(const Piece& q, Vec2 x) const
+Surveyor::Extent Surveyor::extentOf(const Piece& q, int direction) const
 {
-    const std::array<Vec2, 3> corners{q[0].x, q[1].x, q[2].x};
-    const Spot here = look(shape_, x, corners);
-    const Metric& m = here.metric;
-    const double width = m.G - m.F * m.F / m.E;
-    if (!(m.E > 0 && width > 0)) return 0;
-    // Two short steps at right angles that stay in the piece: 2% of the radius of the circle in it.
-    double around = 0;
-    for (int i = 0; i < 3; ++i) around += std::sqrt(m.of(q[next(i)].x - q[i].x));
-    const double area2 = std::abs(cross(q[1].x - q[0].x, q[2].x - q[0].x)) * std::sqrt(m.E * width);
-    const double step = 0.02 * area2 / around;
-    if (!(step > 1e-12 * around)) return 0;
-    const Spot s = look(shape_, x, corners, {step / std::sqrt(m.E), 0}),
-               t = look(shape_, x, corners, step / std::sqrt(width) * Vec2{-m.F / m.E, 1});
-    if (norm(here.normal) == 0 || norm(s.normal) == 0 || norm(t.normal) == 0) return 0;
-    const Metric turn(1 / step * (s.normal - here.normal), 1 / step * (t.normal - here.normal));
-    return std::sqrt(0.5 * (turn.E + turn.G) + std::hypot(0.5 * (turn.E - turn.G), turn.F));
-}
-
-/// The length of side i on the surface, about: the greatest one that a corner tells. If the piece
-/// is so thin that its sides are almost on one line, the longest side in the flat mesh is always
-/// the longest one here, too. So if that is divided, the pieces do not get thinner and thinner.
-double Surveyor::lengthOf(const Piece& q, int i) const
-{
-    const Vec2 side = q[prev(i)].x - q[next(i)].x;
-    double length = 1e-3 * norm(side); // on the average the lengths there are those on the surface
-    for (const Corner& corner : q.corners)
-        length = std::max(length, std::sqrt(corner.s.metric.of(side)));
-    return length;
-}
-
-/// How wide side i is in the flat mesh, compared to the parts of the box around the domain.
-double Surveyor::widthOf(const Piece& q, int i) const
-{
-    const Vec2 side = q[prev(i)].x - q[next(i)].x;
-    return std::max(std::abs(side.x) * rules_.width / box_.x,
-                    std::abs(side.y) * rules_.height / box_.y);
-}
-
-/// Halves the piece at the middle of side i.
-void Surveyor::split(const Piece& q, int i)
-{
-    const Corner &a = q[i], &b = q[next(i)], &c = q[prev(i)];
-    const Vec2 x = 0.5 * (b.x + c.x);
-    Corner middle{x, Spot(shape_(x, b.x - x, a.x - x))};
-    if (q.isAtPole[i]) {
-        middle.s.p = b.s.p;
-        middle.s.normal = {};
-        middle.s.isTip = b.s.isTip;
+    Extent extent;
+    for (int line = 0; line < 3; ++line) {
+        const std::array<const Spot*, 3> s{&spot(q, direction, line, 0),
+                                           &spot(q, direction, line, 1),
+                                           &spot(q, direction, line, 2)};
+        const Point3 a = s[0]->p, b = s[1]->p, c = s[2]->p;
+        const double length = norm(b - a) + norm(c - b);
+        extent.length = std::max(extent.length, length);
+        // The angle at which a line bends in the surface does not matter so much. But there may be
+        // no normals that tell about the other one.
+        if (length > 0) extent.bend = std::max(extent.bend, 4 * norm(b - 0.5 * (a + c)) / length);
+        for (const auto& [i, j] : {std::pair{0, 1}, {1, 2}, {0, 2}})
+            if (norm(s[i]->normal) > 0 && norm(s[j]->normal) > 0)
+                extent.bend = std::max(extent.bend, norm(s[i]->normal - s[j]->normal));
     }
-    middle.s.h = sizes_(middle.s.p);
-    ahead_.push_back({{a, b, middle}, {q.isAtPole[i], false, q.isAtPole[prev(i)]}});
-    ahead_.push_back({{a, middle, c}, {q.isAtPole[i], q.isAtPole[next(i)], false}});
+    const auto place = [&](int k, int line) {
+        const double at = k == 0 ? q.from[direction] : q.to[direction];
+        const double other = line == 0 ? q.from[1 - direction] : q.to[1 - direction];
+        return direction == 0 ? placeOf(at, other) : placeOf(other, at);
+    };
+    for (const int line : {0, 1}) {
+        const Vec2 side = place(1, line) - place(0, line);
+        extent.width = std::max({extent.width, std::abs(side.x) * rules_.width / box_.x,
+                                 std::abs(side.y) * rules_.height / box_.y});
+    }
+    return extent;
+}
+
+void Surveyor::lookAt(int t)
+{
+    const Triangle& tri = mesh_.flat.T[t];
+    int first = 0;
+    double shortest = std::numeric_limits<double>::infinity();
+    for (int i = 0; i < 3; ++i) {
+        const double side = norm(mesh_.flat.P[tri.v[prev(i)]] - mesh_.flat.P[tri.v[next(i)]]);
+        if (side < shortest) {
+            shortest = side;
+            first = i;
+        }
+    }
+    for (int k = 0; k < 3; ++k) {
+        const int i = (first + k) % 3;
+        corners_[k] = mesh_.flat.P[tri.v[i]];
+        known_[k] = &mesh_.spots[tri.v[i]];
+        isPole_[k] = mesh_.isPoleAt(t, i);
+    }
+    Piece all{{0, 0}, {1, 1}, {}};
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) all.spots[i][j] = spotAt(0.5 * i, 0.5 * j);
+    ahead_.push_back(all);
+    while (!ahead_.empty()) {
+        const Piece q = ahead_.back();
+        ahead_.pop_back();
+        visit(q);
+    }
+}
+
+/// Halves the piece.
+void Surveyor::split(const Piece& q, int direction)
+{
+    const double middle = 0.5 * (q.from[direction] + q.to[direction]);
+    for (const int half : {0, 1}) {
+        Piece part = q;
+        (half == 0 ? part.to : part.from)[direction] = middle;
+        for (int k = 0; k < 3; ++k)
+            for (int line = 0; line < 3; ++line) {
+                const std::array<double, 2> at = direction == 0
+                                                     ? std::array<double, 2>{0.5 * k, 0.5 * line}
+                                                     : std::array<double, 2>{0.5 * line, 0.5 * k};
+                Spot& s = direction == 0 ? part.spots[k][line] : part.spots[line][k];
+                if (k != 1)
+                    s = spot(q, direction, line, half + k / 2);
+                else
+                    s = spotAt(part.from[0] + at[0] * (part.to[0] - part.from[0]),
+                               part.from[1] + at[1] * (part.to[1] - part.from[1]));
+            }
+        ahead_.push_back(part);
+    }
+}
+
+/// The least and the greatest curvature in the four quarters of a piece: how much the surface turns
+/// on the way through one of them, divided by the length of that way. 0 where it cannot be told.
+std::array<double, 2> Surveyor::curvatureOf(const Piece& q) const
+{
+    double low = std::numeric_limits<double>::infinity(), high = 0;
+    for (const int i : {0, 1})
+        for (const int j : {0, 1}) {
+            const Spot &a = q.spots[i][j], &b = q.spots[i + 1][j], &c = q.spots[i][j + 1],
+                       &d = q.spots[i + 1][j + 1];
+            // Along and across the quarter, between the middles of its sides.
+            const auto along = [](Point3 from1, Point3 to1, Point3 from2, Point3 to2) {
+                return 0.5 * (to1 + to2 - from1 - from2);
+            };
+            const Point3 x = along(a.p, b.p, c.p, d.p), y = along(a.p, c.p, b.p, d.p);
+            const Metric way(x, y);
+            const double width = way.G - way.F * way.F / way.E; // squared, at right angles to x
+            double curvature = 0;
+            const bool isKnown = norm(a.normal) > 0 && norm(b.normal) > 0 && norm(c.normal) > 0 &&
+                                 norm(d.normal) > 0;
+            if (isKnown && way.E > 0 && width > 1e-12 * way.E) {
+                const Point3 n = along(a.normal, b.normal, c.normal, d.normal),
+                             m = along(a.normal, c.normal, b.normal, d.normal);
+                const auto speed = [](Point3 turn, double length2) {
+                    const double angle = norm(turn);
+                    return std::max(0.0, 1 - NOISE / angle) / std::sqrt(length2) * turn;
+                };
+                const Metric turn(speed(n, way.E), speed(m - way.F / way.E * n, width));
+                curvature = std::sqrt(0.5 * (turn.E + turn.G) +
+                                      std::hypot(0.5 * (turn.E - turn.G), turn.F));
+            }
+            low = std::min(low, curvature);
+            high = std::max(high, curvature);
+        }
+    return {low, high};
 }
 
 void Surveyor::visit(const Piece& q)
 {
-    std::array<double, 3> lengths;
-    int longest = 0, widest = 0, bent = NONE; // the last one is the longest one of those that are
+    double least = std::numeric_limits<double>::infinity(), greatest = 0;
     bool isAtTip = false; // there the surface turns as much as anywhere, however close one looks
-    for (int i = 0; i < 3; ++i) {
-        lengths[i] = lengthOf(q, i);
-        if (lengths[i] > lengths[longest]) longest = i;
-        if (widthOf(q, i) > widthOf(q, widest)) widest = i;
-        if (!q.isAtPole[i] && bendOf(q[next(i)], q[prev(i)]) > FLAT &&
-            (bent == NONE || lengths[i] > lengths[bent]))
-            bent = i;
-        isAtTip = isAtTip || q[i].s.isTip;
-    }
-    const double length = lengths[longest];
-    const auto [least, greatest] = std::minmax({q[0].s.h, q[1].s.h, q[2].s.h});
+    for (const auto& line : q.spots)
+        for (const Spot& s : line) {
+            least = std::min(least, s.h);
+            greatest = std::max(greatest, s.h);
+            isAtTip = isAtTip || s.isTip;
+        }
     const double h = std::min(greatest, extent_), finest = rules_.finest * std::min(least, extent_);
+    const std::array<Extent, 2> extents{extentOf(q, 0), extentOf(q, 1)};
+    const int longer = extents[0].length < extents[1].length,
+              wider = extents[0].width < extents[1].width;
+    const auto canBeHalved = [&](int i) {
+        if (extents[i].length <= finest) return false;
+        if (extents[i].width < TINY) failAt("the surface jumps", q.spots[1][1].p);
+        return true;
+    };
 
-    // Divide it until it is almost flat. A long side can look straight only because the surface is
-    // the same at both ends.
-    const bool isSmall = length <= finest || widthOf(q, widest) < 1e-9;
-    if (!isSmall && widthOf(q, widest) > 1 + 1e-9) return split(q, widest);
-    bool isBent = bent != NONE;
-    if (!isSmall && isBent && lengths[bent] > finest)
-        return split(q, lengths[bent] < 0.5 * length ? bent : longest);
-    const Vec2 middle = 1.0 / 3 * (q[0].x + q[1].x + q[2].x);
-    if (!isBent) {
-        const Spot s = look(shape_, middle, {q[0].x, q[1].x, q[2].x});
-        const Point3 mean = 1.0 / 3 * (q[0].s.p + q[1].s.p + q[2].s.p);
-        isBent = norm(s.p - mean) > 0.25 * FLAT * length;
-        for (const Corner& corner : q.corners)
-            if (norm(corner.s.normal) > 0 && norm(corner.s.normal - s.normal) > FLAT) isBent = true;
-        if (!isSmall && isBent) return split(q, longest);
+    // Halve it until it is almost flat.
+    if (extents[wider].width > 1 + 1e-9 && extents[longer].length > finest) return split(q, wider);
+    bool isBent = false;
+    for (const int i : {longer, 1 - longer}) {
+        if (extents[i].bend <= FLAT) continue;
+        if (canBeHalved(i)) return split(q, i);
+        isBent = true;
     }
-    if (isAtTip && length > h) return split(q, longest);
+    if (isAtTip && extents[longer].length > h) return split(q, longer);
 
     // How long may an edge be there?
     double most = h;
     if (!isBent && !isAtTip) {
-        double high = curvatureAt(q, middle), low = high;
-        if (high * h > rules_.maxTurn / 4)
-            for (int i = 0; i < 3; ++i) {
-                const double curvature = curvatureAt(q, 0.7 * q[i].x + 0.3 * middle);
-                high = std::max(high, curvature);
-                low = std::min(low, curvature);
-            }
+        const auto [low, high] = curvatureOf(q);
         most = rules_.maxTurn / high;
-        if (most < h && high > 2 * low && length > most && !isSmall) return split(q, longest);
+        if (most < h && high > 2 * low && extents[longer].length > most && canBeHalved(longer))
+            return split(q, longer);
     }
-    result.triangles.push_back({q[0].s.p, q[1].s.p, q[2].s.p});
-    if (result.triangles.size() > 3000000)
-        throw Error(ErrorCode::InvalidInput, "the surface has far too many bends");
-    if (isBent || most < finest)
+    if (isBent || most < finest) {
         result.isComplete = false;
-    else if (most < h)
-        result.bends.push_back({result.triangles.back(), most});
+        most = h;
+    }
+    add(q, most < h ? most : 0);
+}
+
+/// Adds the two triangles that a piece consists of, and how long edges may be there if that is less
+/// than h.
+void Surveyor::add(const Piece& q, double most)
+{
+    const Point3 a = q.spots[0][0].p, b = q.spots[2][0].p, c = q.spots[2][2].p, d = q.spots[0][2].p;
+    for (const std::array<Point3, 3>& t : {std::array<Point3, 3>{a, b, c}, {a, c, d}}) {
+        if (q.from[0] == 0 && t[2].x == a.x && t[2].y == a.y && t[2].z == a.z) continue;
+        result.triangles.push_back(t);
+        if (most > 0) result.bends.push_back({t, most});
+    }
+    if (result.triangles.size() > 2 * MOST_PIECES)
+        failAt("the surface has far too many bends", q.spots[1][1].p);
 }
 
 } // namespace

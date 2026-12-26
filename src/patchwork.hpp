@@ -11,6 +11,7 @@ namespace adelaide::detail {
 
 /// A domain in the (u, v) plane, filled with triangles between the points of its boundary.
 struct Domain {
+    Vec2 size;              ///< of the box around it
     Vec2 scale;             ///< turns (u, v) into coordinates of the mesh, which is about a square
     std::vector<int> first; ///< for each point the first one in the same place
     Cdt mesh;
@@ -34,9 +35,12 @@ struct Place {
     int source = -1; ///< see TriMesh::source
 };
 
+/// The surface above a place in the (u, v) plane. Derivatives that are not known are not finite.
+using UvSurface = std::function<SurfacePoint(Vec2)>;
+
 /// A part of a surface with its boundary, both in the (u, v) plane.
 struct Part {
-    Shape shape;
+    UvSurface surface;
     std::vector<Vec2> points;
     std::vector<int> places; ///< for each point the number of its place
     std::vector<Segment> segments;
@@ -55,8 +59,8 @@ struct Region {
     double width, height;
 };
 
-/// Throws an Error if its segments do not enclose a domain.
-Region regionOf(Part part, const std::vector<Place>& places, Interior rule);
+/// Throws an Error if its segments do not enclose a domain. w tells on which side of them it is.
+Region regionOf(Part part, const std::vector<Place>& places);
 
 /// A surface that is ready to be filled.
 struct Patchwork {

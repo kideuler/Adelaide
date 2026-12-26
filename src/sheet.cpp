@@ -65,9 +65,10 @@ double quality(const Spot& a, const Spot& b, const Spot& c)
 {
     if (isSamePlace(a, b) || isSamePlace(b, c) || isSamePlace(c, a)) return -1;
     constexpr double SQRT12 = 3.46410161513775458705;
-    const Point3 ab = b.p - a.p, bc = c.p - b.p, ca = a.p - c.p, n = cross(ab, bc);
-    const double q = SQRT12 * norm(n) / (length2(ab) + length2(bc) + length2(ca));
-    return dot(n, a.normal + b.normal + c.normal) < 0 ? -q : q;
+    const Point3 ab = b.p - a.p, bc = c.p - b.p, ca = a.p - c.p, n = cross(ab, bc),
+                 normal = a.normal + b.normal + c.normal;
+    const double length = norm(normal), area2 = length > 0 ? dot(n, normal) / length : norm(n);
+    return SQRT12 * area2 / (length2(ab) + length2(bc) + length2(ca));
 }
 
 bool SurfaceMesh::isPoleAt(int t, int i) const
@@ -109,6 +110,17 @@ Spot look(const Shape& shape, Vec2 x, const std::array<Vec2, 3>& corners, Vec2 m
             std::abs(cross(way[next(best)], way[prev(best)])))
             best = i;
     return Spot(shape(x + more, 0.5 * way[next(best)], 0.5 * way[prev(best)]));
+}
+
+double Tip::lengthOf(const std::vector<Ring>& rings, double distance)
+{
+    const auto next = std::find_if(rings.begin(), rings.end(),
+                                   [&](const Ring& ring) { return ring.distance > distance; });
+    if (next == rings.end())
+        return rings.empty() ? 0 : distance / rings.back().distance * rings.back().length;
+    const Ring last = next == rings.begin() ? Ring{0, 0} : *(next - 1);
+    return last.length + (distance - last.distance) / (next->distance - last.distance) *
+                             (next->length - last.length);
 }
 
 Sheet::Sheet(SurfaceMesh& mesh, const Shape& shape, std::function<double(Point3)> h,
@@ -329,7 +341,7 @@ bool Sheet::correct(Candidate& c, Point3 a, Point3 b, double length, double h, i
 int Sheet::insertAt(int t, int i)
 {
     const std::optional<Candidate> c = idealPoint(t, i);
-    if (!c) return NONE;
+    if (!c || norm(c->spot.normal) == 0) return NONE;
     for (const Tip& tip : tips_)
         if (tip.around(c->spot.p) < RING * c->spot.h) return NONE;
     // For what is in its way, the lengths at the new point are the right ones.

@@ -22,15 +22,39 @@ double powerOf2(double x)
     return x > 0 && std::isfinite(x) ? std::exp2(std::round(std::log2(x))) : 1;
 }
 
-/// The same surface above a flat mesh that is scaled.
-Shape scaled(const Shape& shape, Vec2 scale)
+bool isFinite(Point3 p) { return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z); }
+
+/// A surface above a flat mesh, which is the (u, v) plane multiplied by `scale`. The domain has
+/// this size there. If the derivatives are not known, they follow from two more places near by.
+/// These are at most a hundred thousandth of the size of the domain away.
+Shape flatten(const UvSurface& surface, Vec2 scale, Vec2 size)
 {
     const Vec2 back{1 / scale.x, 1 / scale.y};
-    const auto toUv = [back](Vec2 x) { return Vec2{back.x * x.x, back.y * x.y}; };
-    return [shape, back, toUv](Vec2 x, Vec2 b, Vec2 c) {
-        SurfacePoint s = shape(toUv(x), toUv(b), toUv(c));
-        s.du = back.x * s.du;
-        s.dv = back.y * s.dv;
+    const auto at = [surface, back](Vec2 x) { return surface({back.x * x.x, back.y * x.y}); };
+    return [at, back, size](Vec2 x, Vec2 b, Vec2 c) {
+        SurfacePoint s = at(x);
+        if (isFinite(s.du) && isFinite(s.dv)) {
+            s.du = back.x * s.du;
+            s.dv = back.y * s.dv;
+            return s;
+        }
+        // The angle between the two ways can be very small. So make them equally long: then the
+        // bend of the surface changes both differences in the same way. If they are at an obtuse
+        // angle, take one between them first that is at right angles to b.
+        s.du = s.dv = {};
+        if (const double k = -dot(b, c) / dot(b, b); k > 0) c = 1 / (1 + k) * (c + k * b);
+        const auto lengthFor = [&](Vec2 d) {
+            return std::min(1.0, 1e-5 / std::max(std::abs(d.x) / size.x, std::abs(d.y) / size.y)) *
+                   norm(d);
+        };
+        const double length = std::min(lengthFor(b), lengthFor(c));
+        b = length / norm(b) * b;
+        c = length / norm(c) * c;
+        const double area2 = cross(b, c);
+        if (area2 == 0 || !std::isfinite(area2)) return s;
+        const Point3 toB = at(x + b).p - s.p, toC = at(x + c).p - s.p;
+        s.du = 1 / area2 * (c.y * toB - b.y * toC);
+        s.dv = 1 / area2 * (b.x * toC - c.x * toB);
         return s;
     };
 }
@@ -67,6 +91,7 @@ void divideAtPoles(Part& part)
 struct AtPole {
     int place;
     std::array<Point3, 2> directions, normals; ///< unit vectors
+    std::vector<Tip::Ring> rings;              ///< this part of them, by distance
 };
 
 std::vector<AtPole> looksAtPoles(const Region& region)
@@ -79,14 +104,24 @@ std::vector<AtPole> looksAtPoles(const Region& region)
             const auto& v = flat.T[t].v;
             const Vec2 a = flat.P[v[next(i)]], b = flat.P[v[prev(i)]], c = flat.P[v[i]];
             const Spot& pole = region.mesh.spots[v[next(i)]];
-            looks.push_back({pole.place, {}, {}});
-            for (const int k : {0, 1}) {
-                const Vec2 end = k == 0 ? a : b;
-                const Spot s = look(region.shape, end + 1e-3 * (c - end), {a, b, c});
-                const Point3 way = s.p - pole.p;
-                looks.back().normals[k] = s.normal;
-                if (norm(way) > 0) looks.back().directions[k] = 1 / norm(way) * way;
+            AtPole look{pole.place, {}, {}, {}};
+            for (double part = 1.0 / (1 << 20); part < 1; part *= 2) {
+                std::array<Point3, 2> ways;
+                for (const int k : {0, 1}) {
+                    const Vec2 end = k == 0 ? a : b;
+                    const Spot s = detail::look(region.shape, end + part * (c - end), {a, b, c});
+                    ways[k] = s.p - pole.p;
+                    if (part > 1e-3) continue;
+                    look.normals[k] = s.normal;
+                    if (norm(ways[k]) > 0) look.directions[k] = 1 / norm(ways[k]) * ways[k];
+                }
+                // The two ways meet in c. The rings do not get shorter because of that.
+                const Tip::Ring ring{0.5 * (norm(ways[0]) + norm(ways[1])),
+                                     norm(ways[1] - ways[0]) / (1 - part)};
+                if (ring.distance > (look.rings.empty() ? 0 : look.rings.back().distance))
+                    look.rings.push_back(ring);
             }
+            looks.push_back(std::move(look));
         }
     return looks;
 }
@@ -94,14 +129,11 @@ std::vector<AtPole> looksAtPoles(const Region& region)
 /// Looks for tips. Around a smooth pole there is always space enough.
 std::vector<Tip> findTips(const Patchwork& surface)
 {
-    std::map<int, double> angles;
+    std::map<int, std::vector<AtPole>> poles;
     std::map<std::pair<int, int>, int>
         sides; // how many triangles have a segment between two places
     for (const Region& region : surface.regions) {
-        for (const AtPole& look : looksAtPoles(region)) {
-            const auto& [a, b] = look.directions;
-            angles[look.place] += std::atan2(norm(cross(a, b)), dot(a, b));
-        }
+        for (AtPole& look : looksAtPoles(region)) poles[look.place].push_back(std::move(look));
         const std::vector<Spot>& spots = region.mesh.spots;
         for (const Triangle& t : region.mesh.flat.T)
             for (int i = 0; i < 3; ++i)
@@ -109,15 +141,29 @@ std::vector<Tip> findTips(const Patchwork& surface)
                     ++sides[std::minmax(spots[t.v[next(i)]].place, spots[t.v[prev(i)]].place)];
     }
     std::vector<Tip> tips;
-    for (const auto& [place, angle] : angles) {
+    for (const auto& [place, looks] : poles) {
+        double angle = 0; // all around the pole, measured on the surface
+        for (const AtPole& look : looks) {
+            const auto& [a, b] = look.directions;
+            angle += std::atan2(norm(cross(a, b)), dot(a, b));
+        }
         if (angle > 5) continue;
         // The surface may end beside the pole. Then no ring has to fit around that.
         const int pole = place;
-        if (std::none_of(sides.begin(), sides.end(), [&](const auto& side) {
+        if (std::any_of(sides.begin(), sides.end(), [&](const auto& side) {
                 const auto [a, b] = side.first;
                 return (a == pole) != (b == pole) && side.second == 1;
             }))
-            tips.push_back({place, surface.places[place].p, angle});
+            continue;
+        Tip tip{place, surface.places[place].p, {}};
+        for (const AtPole& look : looks)
+            for (const Tip::Ring& ring : look.rings) tip.rings.push_back({ring.distance, 0});
+        std::sort(tip.rings.begin(), tip.rings.end(),
+                  [](const Tip::Ring& a, const Tip::Ring& b) { return a.distance < b.distance; });
+        for (Tip::Ring& ring : tip.rings)
+            for (const AtPole& look : looks)
+                ring.length += Tip::lengthOf(look.rings, ring.distance);
+        tips.push_back(std::move(tip));
     }
     return tips;
 }
@@ -271,7 +317,7 @@ Domain enclose(const std::vector<Vec2>& points, std::vector<Segment> segments, I
     requireClosedLoops(welded, rule);
     Cdt mesh(std::move(flat), std::move(segments), tolerance);
     mesh.carve(rule);
-    return {scale, std::move(first), std::move(mesh)};
+    return {size, scale, std::move(first), std::move(mesh)};
 }
 
 std::vector<Probe> probesIn(const Cdt& mesh)
@@ -298,26 +344,34 @@ std::vector<Probe> probesIn(const Cdt& mesh)
     return probes;
 }
 
-Region regionOf(Part part, const std::vector<Place>& places, Interior rule)
+Region regionOf(Part part, const std::vector<Place>& places)
 {
     divideAtPoles(part);
-    Domain domain = enclose(part.points, part.segments, rule);
+    Domain domain = enclose(part.points, part.segments, Interior::Left);
     Region region{{std::move(domain.mesh), {}, {}}, {}, part.width, part.height};
     Cdt& mesh = region.mesh.flat;
     for (Triangle& t : mesh.T)
         if (t.mat == 0) t.mat = part.matID;
 
-    // From here on, lengths in the flat mesh are about the same as in space.
-    const Shape shape = scaled(part.shape, domain.scale);
-    const std::vector<Probe> probes = probesIn(mesh);
-    Vec2 speed; // the mean length of the two derivatives
-    for (const Probe& probe : probes) {
-        const Spot s = look(shape, probe.x, probe.corners);
-        speed = speed + 1.0 / double(probes.size()) * Vec2{norm(s.du), norm(s.dv)};
+    // Scale it until lengths in the flat mesh are about those in space.
+    Vec2 scale = domain.scale;
+    const auto surfaceAbove = [&] {
+        return flatten(part.surface, scale,
+                       {std::abs(scale.x) * domain.size.x, scale.y * domain.size.y});
+    };
+    for (int round = 0; round < 2; ++round) {
+        const Shape shape = surfaceAbove();
+        const std::vector<Probe> probes = probesIn(mesh);
+        Vec2 speed; // the mean length of the two derivatives
+        for (const Probe& probe : probes) {
+            const Spot s = look(shape, probe.x, probe.corners);
+            speed = speed + 1.0 / double(probes.size()) * Vec2{norm(s.du), norm(s.dv)};
+        }
+        const Vec2 more{powerOf2(speed.x), powerOf2(speed.y)};
+        for (Vec2& x : mesh.P) x = {more.x * x.x, more.y * x.y};
+        scale = {more.x * scale.x, more.y * scale.y};
     }
-    const Vec2 more{powerOf2(speed.x), powerOf2(speed.y)};
-    for (Vec2& x : mesh.P) x = {more.x * x.x, more.y * x.y};
-    region.shape = scaled(part.shape, {more.x * domain.scale.x, more.y * domain.scale.y});
+    region.shape = surfaceAbove();
 
     // At each vertex look from the triangle with the widest angle.
     std::vector<double> widest(mesh.P.size(), -1);
@@ -379,6 +433,14 @@ void SurfaceSizes::look(int r)
     const Region& region = regions_[r];
     surveys_[r] = survey(region.mesh, region.shape, Sizes(*h_),
                          {maxTurn_, finest_[r], region.width, region.height});
+    Point3 low = region.mesh.spots[region.mesh.flat.T[0].v[0]].p, high = low;
+    for (const auto& triangle : surveys_[r].triangles)
+        for (const Point3 p : triangle) {
+            low = {std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z)};
+            high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
+        }
+    if (!(areaOf(surveys_[r].triangles) > 1e-12 * dot(high - low, high - low)))
+        throw Error(ErrorCode::SamplingFailed, "the surface has no area");
 }
 
 void SurfaceSizes::update()
@@ -441,7 +503,7 @@ void SurfaceSizes::lower(const std::vector<Flaw>& flaws)
 // ---- Meshes ----
 
 /// How often to lower the sizes because of flaws.
-constexpr int MOST_TRIES = 8;
+constexpr int MOST_TRIES = 6;
 
 /// Fills the regions with triangles of these sizes. Returns nothing if it lowers the sizes because
 /// h is much smaller somewhere than it seemed.
