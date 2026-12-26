@@ -1,0 +1,28 @@
+# GitHub often has too few machines with macOS, and drops a job that has waited 15 minutes for one.
+# This starts such a job again, but never one that has run.
+name: Retry
+
+on:
+  workflow_run: # works only when this file is on the default branch
+    workflows: [Tests]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 10
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN: ${{ github.event.workflow_run.id }}
+    steps:
+      - name: Start a dropped job again
+        run: |
+          job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs" \
+            --jq 'first(.jobs[] | select(.conclusion == "cancelled" and .steps == []) | .id)')
+          echo "Dropped: ${job:-none}"
+          if [ "$job" ]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/actions/jobs/$job/rerun"
+          fi
