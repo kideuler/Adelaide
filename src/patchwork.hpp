@@ -1,6 +1,7 @@
 // Meshes of surfaces that consist of several parts (docs/algorithm.md, section 12).
 #pragma once
 
+#include "lines.hpp"
 #include "sheet.hpp"
 #include "survey.hpp"
 
@@ -62,6 +63,8 @@ struct Region {
 
 /// Throws an Error if its segments do not enclose a domain. w tells on which side of them it is.
 Region regionOf(Part part, const std::vector<Place>& places);
+/// The area of the surface there, about.
+double areaOf(const Region& region);
 
 /// A surface that is ready to be filled.
 struct Patchwork {
@@ -69,21 +72,7 @@ struct Patchwork {
     std::vector<Place> places;
 };
 
-/// A line on a surface from one place to another. at(s) is the point after a length s.
-struct Line {
-    std::function<Point3(double)> at;
-    double from, to; ///< such lengths
-    int start, end;  ///< the numbers of the places
-};
-
-/// Cuts a line into pieces of these sizes, and returns where they end: none if there would be more
-/// than 10 million. Where the line comes from a tip, the first piece ends where a ring around the
-/// tip is at least 3 sizes long. Adds the places to `surprises` from which h grows much faster than
-/// it seemed.
-std::vector<double> divide(const Line& line, const Sizes& sizes, const std::vector<Tip>& tips,
-                           std::vector<Sample>& surprises);
-
-/// Cuts the boundary of a surface into such pieces.
+/// Cuts the boundary of a surface into pieces, see `divide`.
 using Cutter = std::function<Patchwork(const Sizes& sizes, const std::vector<Tip>& tips,
                                        std::vector<Sample>& surprises)>;
 

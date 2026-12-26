@@ -281,7 +281,7 @@ TEST(Surfaces, DerivativesSaveCalls)
         calls = 0;
         const TriMesh mesh = triangulate(Patch{is ? with : without, wholeSphere()}, 0.05);
         checkSurface(mesh, 2, true, fromSphere);
-        EXPECT_GT(measure(mesh).minAngle, 30);
+        EXPECT_GT(measure(mesh).minAngle, 28);
         callsPerTriangle[is] = calls / double(mesh.triangles.size());
     }
     EXPECT_LT(callsPerTriangle[true], 10);

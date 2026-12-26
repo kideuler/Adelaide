@@ -83,6 +83,9 @@ public:
     /// what this changes. After that, created() has all triangles that are new.
     void flipCreated(const Test& shouldFlip);
 
+    /// The same for a single edge, which must not be a segment.
+    void flip(Side e) { flip(e.t, e.i); }
+
     /// The edge between a and b, in either direction. Looks at the triangles around a.
     Side findEdge(int a, int b) const;
 

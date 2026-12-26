@@ -32,6 +32,14 @@ struct Flattening {
     Vec2 operator()(Vec2 d) const { return {a * d.x + b * d.y, c * d.y}; }
 };
 
+/// How far p is from the straight line between a and b.
+double distance(Point3 p, Point3 a, Point3 b)
+{
+    const Point3 ab = b - a;
+    const double along = length2(ab) > 0 ? dot(p - a, ab) / length2(ab) : 0;
+    return norm(p - a - std::clamp(along, 0.0, 1.0) * ab);
+}
+
 /// The circumradius of a triangle with these sides.
 double circumradius(Vec2 ab, Vec2 bc, Vec2 ca)
 {
@@ -154,7 +162,7 @@ Sheet::Sheet(SurfaceMesh& mesh, const Shape& shape, std::function<double(Point3)
     : all_(mesh), mesh_(mesh.flat), spots_(mesh.spots), shape_(shape), h_(std::move(h)),
       tips_(std::move(tips)), state_(mesh.flat.T.size()), radius_(mesh.flat.T.size())
 {
-    mesh_.flipAll([this](int t, int i) { return isBetterFlipped(t, i); });
+    flipAll(false);
     if (std::all_of(mesh.isAtPole.begin(), mesh.isAtPole.end(), [](bool is) { return is; })) seed();
     state_.resize(mesh_.T.size());
     radius_.resize(mesh_.T.size());
@@ -186,37 +194,99 @@ double Sheet::badness(int a, int b, int c) const
     return sum / (SQRT48 * std::max(area, 1e-12 * sum));
 }
 
-/// Whether the two triangles at edge i of t become better if the other diagonal divides them. In
-/// the plane that is so if they are not Delaunay. Each flip lowers the sum over all triangles, so
-/// there is an end to it.
-bool Sheet::isBetterFlipped(int t, int i) const
+/// Whether the quadrilateral a, b, d, c is better divided from a to d than from b to c. In the
+/// plane that is so if the triangles are not Delaunay. Each flip lowers the sum over all triangles,
+/// so there is an end to it.
+bool Sheet::isBetterDiagonal(int a, int b, int c, int d) const
 {
-    const Side other = mesh_.across({t, i});
-    const Triangle& tri = mesh_.T[t];
-    const int a = tri.v[i], b = tri.v[next(i)], c = tri.v[prev(i)], d = mesh_.T[other.t].v[other.i];
-    const std::vector<Vec2>& P = mesh_.P;
-    if (orient(P[a], P[b], P[d]) <= 0 || orient(P[a], P[d], P[c]) <= 0) return false;
     return badness(a, b, d) + badness(a, d, c) < (1 - 1e-9) * (badness(a, b, c) + badness(d, c, b));
 }
 
-/// Whether the worse one of the two triangles at edge i of t becomes better if the other diagonal
-/// divides them. This looks at the triangles as they are in space.
-bool Sheet::isWorstBetterFlipped(int t, int i) const
+/// The same for the worse one of the two triangles, which are looked at as they are in space.
+/// isAtPole tells which sides are at a pole: a-b, b-d, d-c and c-a.
+bool Sheet::isWorstBetterDiagonal(int a, int b, int c, int d, std::array<bool, 4> isAtPole) const
+{
+    const Spot &p = spots_[a], &q = spots_[b], &r = spots_[c], &s = spots_[d];
+    if (isSamePlace(p, s)) return false;
+    // A triangle with a side at a pole is as good as any other.
+    const auto [atPQ, atQS, atSR, atRP] = isAtPole;
+    const auto worse = [](double x, double y) { return std::min(x, y); };
+    return worse(atPQ || atQS ? 1 : quality(p, q, s), atSR || atRP ? 1 : quality(p, s, r)) >
+           worse(atPQ || atRP ? 1 : quality(p, q, r), atQS || atSR ? 1 : quality(s, r, q)) + 1e-9;
+}
+
+/// Whether the two triangles at edge i of t become better if the other diagonal divides them.
+bool Sheet::isBetterFlipped(int t, int i, bool inSpace) const
 {
     const Side other = mesh_.across({t, i});
     const Triangle &tri = mesh_.T[t], &tri2 = mesh_.T[other.t];
     const int a = tri.v[i], b = tri.v[next(i)], c = tri.v[prev(i)], d = tri2.v[other.i];
     const std::vector<Vec2>& P = mesh_.P;
     if (orient(P[a], P[b], P[d]) <= 0 || orient(P[a], P[d], P[c]) <= 0) return false;
-    const Spot &p = spots_[a], &q = spots_[b], &r = spots_[c], &s = spots_[d];
-    if (isSamePlace(p, s)) return false;
-    // A triangle with a side at a pole is as good as any other.
-    const bool atPQ = all_.isPoleAt(t, prev(i)), atRP = all_.isPoleAt(t, next(i)),
-               atQS = all_.isPoleAt(other.t, next(other.i)),
-               atSR = all_.isPoleAt(other.t, prev(other.i));
-    const auto worse = [](double x, double y) { return std::min(x, y); };
-    return worse(atPQ || atQS ? 1 : quality(p, q, s), atSR || atRP ? 1 : quality(p, s, r)) >
-           worse(atPQ || atRP ? 1 : quality(p, q, r), atQS || atSR ? 1 : quality(s, r, q)) + 1e-9;
+    if (!inSpace) return isBetterDiagonal(a, b, c, d);
+    return isWorstBetterDiagonal(a, b, c, d,
+                                 {all_.isPoleAt(t, prev(i)), all_.isPoleAt(other.t, next(other.i)),
+                                  all_.isPoleAt(other.t, prev(other.i)),
+                                  all_.isPoleAt(t, next(i))});
+}
+
+/// Flips edges as long as triangles become better.
+void Sheet::flipAll(bool inSpace)
+{
+    const auto isBetter = [=](int t, int i) { return isBetterFlipped(t, i, inSpace); };
+    for (int round = 0; round < 10; ++round) {
+        mesh_.flipAll(isBetter);
+        bool isDone = true;
+        for (int t = 0; t < int(mesh_.T.size()); ++t)
+            if (const int side = all_.poleSideOf(t); side != NONE && flipFan(t, side, inSpace))
+                isDone = false;
+        if (isDone) return;
+    }
+}
+
+/// In space, a fan of triangles with sides at a pole is one edge from their apex to the pole. This
+/// flips it if that makes the two triangles beside it better: a single flip in the flat mesh would
+/// not change anything there. t must be the first triangle of the fan, and its side is at the pole.
+bool Sheet::flipFan(int t, int side, bool inSpace)
+{
+    const std::vector<Triangle>& T = mesh_.T;
+    const std::vector<Vec2>& P = mesh_.P;
+    // The vertices around the apex: one before the fan, those at the pole, and one after it.
+    const int apex = T[t].v[side];
+    Side before{t, prev(side)};
+    if (T[t].s[before.i] != NONE || T[t].n[before.i] == NONE) return false;
+    before = mesh_.across(before);
+    if (all_.poleSideOf(before.t) != NONE) return false; // t is not the first one
+    const int first = T[before.t].v[before.i];
+    std::vector<int> fan{T[t].v[next(side)]};
+    while (all_.isPoleAt(t, side)) {
+        fan.push_back(T[t].v[prev(side)]);
+        if (T[t].s[next(side)] != NONE || T[t].n[next(side)] == NONE) return false;
+        t = T[t].n[next(side)];
+        side = T[t].indexOf(apex);
+    }
+    const int last = T[t].v[prev(side)];
+    if (all_.poleSideOf(t) != NONE || !(orient(P[apex], P[first], P[last]) > 0)) return false;
+
+    // One of those at the pole becomes the end of the edges from both sides.
+    int middle = NONE;
+    double least = std::numeric_limits<double>::infinity();
+    for (int k = 0; k < int(fan.size()); ++k) {
+        bool isValid = orient(P[first], P[fan[k]], P[last]) > 0;
+        for (int i = 0; i + 1 < int(fan.size()) && isValid; ++i)
+            isValid = orient(P[i < k ? first : last], P[fan[i]], P[fan[i + 1]]) > 0;
+        if (const double bad = badness(first, fan[k], last); isValid && bad < least) {
+            middle = k;
+            least = bad;
+        }
+    }
+    if (middle == NONE) return false;
+    if (inSpace ? !isWorstBetterDiagonal(last, apex, fan[middle], first, {})
+                : !isBetterDiagonal(last, apex, fan[middle], first))
+        return false;
+    for (int k = 0; k < middle; ++k) mesh_.flip(mesh_.findEdge(apex, fan[k]));
+    for (int k = int(fan.size()) - 1; k >= middle; --k) mesh_.flip(mesh_.findEdge(apex, fan[k]));
+    return true;
 }
 
 /// The circumradius of triangle t. The one in space is too small if the triangle is large compared
@@ -271,8 +341,20 @@ void Sheet::wake(int t)
 int Sheet::find(int t, int i, Vec2 x) const
 {
     const std::vector<Vec2>& P = mesh_.P;
-    const Vec2 a = P[mesh_.T[t].v[next(i)]], b = P[mesh_.T[t].v[prev(i)]], middle = 0.5 * (a + b);
-    if (!(orient(a, b, x) > 0)) return NONE;
+    Vec2 middle;
+    for (;;) {
+        const Triangle& tri = mesh_.T[t];
+        const Vec2 a = P[tri.v[next(i)]], b = P[tri.v[prev(i)]];
+        middle = 0.5 * (a + b);
+        if (orient(a, b, x) > 0) break;
+        // Triangles at a pole have no area in space. So those behind the edge do not count.
+        if (tri.s[i] != NONE || tri.n[i] == NONE) return NONE;
+        const Side other = mesh_.across({t, i});
+        const int pole = all_.poleSideOf(other.t);
+        if (pole == NONE || pole == other.i) return NONE;
+        t = other.t;
+        i = 3 - pole - other.i;
+    }
     for (;;) {
         const Triangle& tri = mesh_.T[t];
         i = orient(middle, x, P[tri.v[i]]) > 0 ? next(i) : prev(i); // the way out
@@ -321,7 +403,12 @@ std::optional<Sheet::Candidate> Sheet::idealPoint(int t, int i) const
 
     const Flattening flat(metric);
     const Vec2 ab = flat(pb - pa), oa = flat(pa - po), ob = flat(pb - po);
-    const double q = 0.5 * norm(ab) * dot(oa, ob) / cross(oa, ob); // from middle to circumcentre
+    double q = 0.5 * norm(ab) * dot(oa, ob) / cross(oa, ob); // from the middle to the circumcentre
+    // The surface can be stretched quite differently beyond the edge. In space the triangle looks
+    // too small if it is large compared to the bends.
+    const Point3 toA = a.p - spots_[tri.v[i]].p, toB = b.p - spots_[tri.v[i]].p;
+    if (const double area2 = norm(cross(toA, toB)); area2 > 0)
+        q = std::max(q, 0.5 * norm(side) * dot(toA, toB) / area2);
     if (!(q > 0)) return {};
     const double l2 = length2(side);
     const auto height = [&](double h) { // of a triangle on this edge whose other sides are h long
@@ -331,20 +418,31 @@ std::optional<Sheet::Candidate> Sheet::idealPoint(int t, int i) const
     // known until it is placed. One guess is enough.
     const double onEdge = 0.5 * (a.h + b.h);
     const Point3 up = cross(normal, side);
-    c.x = from + stepAlong(du, dv, way + height(onEdge) / norm(up) * up);
-    if (!isFinite(c.x)) return {};
-    c.t = find(t, i, c.x);
-    if (c.t == NONE) return {};
-    c.spot = look(shape_, c.x, cornersOf(c.t));
-    const double h = 0.5 * (onEdge + h_(c.spot.p)), high = height(h);
+    const Vec2 step = stepAlong(du, dv, way + height(onEdge) / norm(up) * up);
+    if (!isFinite(step)) return {};
 
-    // That is only exact near the edge. If it cannot be improved, it has to do.
-    const Candidate guess = c;
-    if (!correct(c, a.p, b.p, std::sqrt(high * high + l2 / 4), h, t, i) ||
-        length2(c.spot.p - guess.spot.p) > 0.25 * h * h)
-        c = guess;
-    c.spot.h = h_(c.spot.p);
-    return c;
+    const auto isAhead = [&](const Spot& s) { // and not behind the edge or on the back of a sheet
+        const Point3 ahead = s.p - 0.5 * (a.p + b.p);
+        return dot(ahead, up) > 0.5 * norm(ahead) * norm(up) && dot(s.normal, normal) > 0;
+    };
+
+    // That is only exact near the edge. The step is too long if the surface is stretched more over
+    // there. If it cannot be improved, it has to do.
+    std::optional<Candidate> guess;
+    for (double part = 1; part > 0.1; part *= 0.5) {
+        c.x = from + part * step;
+        c.t = find(t, i, c.x);
+        if (c.t == NONE) continue;
+        c.spot = look(shape_, c.x, cornersOf(c.t));
+        c.spot.h = h_(c.spot.p);
+        if (part == 1) guess = c;
+        const double h = 0.5 * (onEdge + c.spot.h), high = height(h);
+        if (correct(c, a.p, b.p, std::sqrt(high * high + l2 / 4), h, t, i) && isAhead(c.spot)) {
+            c.spot.h = h_(c.spot.p);
+            return c;
+        }
+    }
+    return guess;
 }
 
 /// Moves the candidate until its distance to a and to b has this length. That is Newton's method:
@@ -386,12 +484,13 @@ int Sheet::insert(const Candidate& c)
     const double h = c.spot.h;
     const auto isTooClose = [&](int v, int w, int s) {
         return norm(spots_[v].p - c.spot.p) < SPACING * h ||
-               (s != NONE && !all_.isAtPole[s] && distance({0, 0}, seen(v), seen(w)) < MARGIN * h);
+               (s != NONE && !all_.isAtPole[s] &&
+                distance(c.spot.p, spots_[v].p, spots_[w].p) < MARGIN * h);
     };
     const int v = mesh_.insert(c.x, c.t, isInTheWay, isTooClose);
     if (v == NONE) return NONE;
     spots_.push_back(c.spot);
-    mesh_.flipCreated([this](int u, int k) { return isBetterFlipped(u, k); });
+    mesh_.flipCreated([this](int u, int k) { return isBetterFlipped(u, k, false); });
     return v;
 }
 
@@ -509,9 +608,6 @@ bool Sheet::run(double most)
 
 void Sheet::smooth(int first, int sweeps)
 {
-    const auto improve = [&] {
-        mesh_.flipAll([this](int t, int i) { return isWorstBetterFlipped(t, i); });
-    };
     // The neighbours of a vertex, counter-clockwise, and whether the way from the one before is at
     // a pole.
     std::vector<int> ring;
@@ -536,7 +632,7 @@ void Sheet::smooth(int first, int sweeps)
         return Spot(shape_(x, 0.5 * room.alongX(), 0.5 * room.alongY()));
     };
 
-    improve();
+    flipAll(true);
     bool isDone = false;
     for (int sweep = 0; sweep < std::min(sweeps, 100) && !isDone; ++sweep) {
         isDone = true;
@@ -579,7 +675,7 @@ void Sheet::smooth(int first, int sweeps)
                 }
             }
         }
-        improve();
+        flipAll(true);
     }
 }
 

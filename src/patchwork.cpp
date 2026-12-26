@@ -208,7 +208,7 @@ int segmentOn(const SurfaceMesh& mesh, int t, int i)
 /// A triangle that is turned over, or is in the way of another one, because it is too large for the
 /// bends of the surface there.
 struct Flaw {
-    int region;
+    int region, t;
     std::array<Point3, 3> where;
     std::array<Vec2, 3> flat; ///< in the flat mesh
 };
@@ -220,7 +220,7 @@ std::vector<Flaw> findFlaws(const std::vector<SurfaceMesh>& meshes)
     const auto add = [&](int k, int t) {
         const Cdt& flat = meshes[k].flat;
         const auto& v = flat.T[t].v;
-        flaws.push_back({k, meshes[k].cornersOf(t), {flat.P[v[0]], flat.P[v[1]], flat.P[v[2]]}});
+        flaws.push_back({k, t, meshes[k].cornersOf(t), {flat.P[v[0]], flat.P[v[1]], flat.P[v[2]]}});
     };
     // Edges in the direction in which a triangle uses them, and triangles. Only those that touch
     // the boundary can have twins.
@@ -253,7 +253,8 @@ std::vector<Flaw> findFlaws(const std::vector<SurfaceMesh>& meshes)
             uses.push_back({points, k, t, false});
         }
         for (std::size_t v = 0; v < isUsed.size(); ++v)
-            if (!isUsed[v] && meshes[k].spots[v].place == NONE) add(k, meshes[k].flat.v2t[v]);
+            if (!isUsed[v] && meshes[k].spots[v].place == NONE && meshes[k].flat.v2t[v] != NONE)
+                add(k, meshes[k].flat.v2t[v]);
         before += int(meshes[k].spots.size());
     }
     // Two triangles may only use an edge in the same direction if it is on the boundary for both:
@@ -269,14 +270,101 @@ std::vector<Flaw> findFlaws(const std::vector<SurfaceMesh>& meshes)
     return flaws;
 }
 
+/// Looks near a triangle for a place where the surface has no normal, and where the normals beside
+/// it point to opposite sides. There it is folded, or pinched like an umbrella.
+std::optional<Point3> pinchNear(const SurfaceMesh& mesh, const Shape& shape, int start)
+{
+    const Cdt& flat = mesh.flat;
+    // A place in a triangle. s and t tell how far it is from the first corner to the others.
+    struct View {
+        int t;
+        double x, y;
+    };
+    const auto cornersOf = [&](int t) {
+        const auto& [a, b, c] = flat.T[t].v;
+        return std::array<Vec2, 3>{flat.P[a], flat.P[b], flat.P[c]};
+    };
+    const auto placeOf = [&](const View& v) {
+        const auto [a, b, c] = cornersOf(v.t);
+        return a + v.x * (b - a) + v.y * (c - a);
+    };
+    const auto spotAt = [&](const View& v) { return look(shape, placeOf(v), cornersOf(v.t)); };
+    const auto normalAt = [&](const View& v) { // its length tells how large the surface is
+        const Spot s = spotAt(v);
+        return cross(s.du, s.dv);
+    };
+    // Goes from one place straight to another, or stops where a segment is in the way.
+    const auto go = [&](const View& from, Vec2 x) -> std::optional<View> {
+        int t = from.t;
+        for (int k = 0; k < 100; ++k) {
+            const auto c = cornersOf(t);
+            const double area2 = orient(c[0], c[1], c[2]);
+            const std::array<double, 3> part{orient(c[1], c[2], x) / area2,
+                                             orient(c[2], c[0], x) / area2,
+                                             orient(c[0], c[1], x) / area2};
+            const int i = int(std::min_element(part.begin(), part.end()) - part.begin());
+            if (part[i] >= 0) return View{t, part[1], part[2]};
+            if (flat.T[t].s[i] != NONE || flat.T[t].n[i] == NONE) return {};
+            t = flat.T[t].n[i];
+        }
+        return {};
+    };
+
+    const auto [a, b, c] = cornersOf(start);
+    const double size = std::max({norm(b - a), norm(c - b), norm(a - c)});
+    double most = 0;
+    for (const View& v : {View{start, 0.01, 0.01}, {start, 0.98, 0.01}, {start, 0.01, 0.98}})
+        most = std::max(most, norm(normalAt(v)));
+    for (View v :
+         {View{start, 0.33, 0.33}, {start, 0.1, 0.1}, {start, 0.8, 0.1}, {start, 0.1, 0.8}}) {
+        const Vec2 from = placeOf(v);
+        Point3 n = normalAt(v);
+        for (int k = 0; k < 30 && norm(n) > 1e-4 * most; ++k) { // Newton's method
+            const double step = v.x + v.y < 0.9 ? 1e-3 : -1e-3;
+            const Point3 along = 1 / step * (normalAt({v.t, v.x + step, v.y}) - n),
+                         across = 1 / step * (normalAt({v.t, v.x, v.y + step}) - n);
+            const Metric m(along, across);
+            const double E = m.E * (1 + 1e-9), G = m.G * (1 + 1e-9), det = E * G - m.F * m.F,
+                         x = -dot(along, n), y = -dot(across, n);
+            if (!(det > 0)) break;
+            const auto [p, q, r] = cornersOf(v.t);
+            const Vec2 here = placeOf(v),
+                       way = (G * x - m.F * y) / det * (q - p) + (E * y - m.F * x) / det * (r - p);
+            std::optional<View> next;
+            for (double part = 1; part > 1e-3 && !next; part *= 0.5)
+                if (const Vec2 to = here + part * way; norm(to - from) <= 3 * size)
+                    next = go(v, to);
+            if (!next) break;
+            v = *next;
+            n = normalAt(v);
+        }
+        if (norm(n) > 1e-4 * most) continue;
+        std::vector<Point3> normals;
+        for (int k = 0; k < 12; ++k)
+            if (const double angle = k * 0.5235987755982988;
+                const auto beside =
+                    go(v, placeOf(v) + 0.01 * size * Vec2{std::cos(angle), std::sin(angle)}))
+                normals.push_back(spotAt(*beside).normal);
+        for (const Point3 one : normals)
+            for (const Point3 other : normals)
+                if (dot(one, other) < -0.9) return spotAt(v).p;
+    }
+    return {};
+}
+
 /// Throws an Error if the surface folds back onto itself in one of these triangles. No mesh can
 /// follow that, however fine it is.
-void requireNoFolds(const std::vector<Flaw>& flaws, const std::vector<Region>& regions)
+void requireNoFolds(const std::vector<Flaw>& flaws, const std::vector<Region>& regions,
+                    const std::vector<SurfaceMesh>& meshes)
 {
     struct View {
         Vec2 x;
         Point3 normal;
     };
+    for (std::size_t k = 0; k < flaws.size(); k += 1 + flaws.size() / 100)
+        if (const auto pinch =
+                pinchNear(meshes[flaws[k].region], regions[flaws[k].region].shape, flaws[k].t))
+            failAt(ErrorCode::SamplingFailed, "the surface is folded or pinched", *pinch);
     for (const Flaw& flaw : flaws) {
         const Region& region = regions[flaw.region];
         const auto viewAt = [&](Vec2 x) {
@@ -495,42 +583,20 @@ Region regionOf(Part part, const std::vector<Place>& places)
     return region;
 }
 
-// ---- Lines ----
-
-std::vector<double> divide(const Line& line, const Sizes& sizes, const std::vector<Tip>& tips,
-                           std::vector<Sample>& surprises)
+double areaOf(const Region& region)
 {
-    const auto sizeAt = [&](double along) { return sizes(line.at(along)); };
-    std::vector<double> jumps;
-    std::vector<double> ends = sizes.isUniform()
-                                   ? divide(line.from, line.to, sizeAt(line.from))
-                                   : divide(line.from, line.to, sizeAt, sizes.slope(), jumps);
-    for (const double along : jumps) surprises.push_back({line.at(along), sizeAt(along)});
-    if (ends.empty()) return ends;
-
-    for (const Tip& tip : tips) {
-        if (tip.place != line.start && tip.place != line.end) continue;
-        const auto isTooClose = [&](double along) {
-            const Point3 p = line.at(along);
-            return tip.around(p) < 3 * sizes(p);
-        };
-        ends.erase(std::remove_if(ends.begin(), ends.end() - 1, isTooClose), ends.end() - 1);
+    const Cdt& flat = region.mesh.flat;
+    double size = 0, share = 0; // the area of the flat mesh, and how much larger the surface is
+    for (const Triangle& t : flat.T) {
+        const Vec2 a = flat.P[t.v[0]];
+        size += 0.5 * cross(flat.P[t.v[1]] - a, flat.P[t.v[2]] - a);
     }
-
-    // Each piece turns into a straight line. That must not be much shorter than the piece: a circle
-    // gets at least three of them.
-    std::vector<double> all;
-    double last = line.from;
-    const std::function<void(double, int)> add = [&](double to, int depth) {
-        const double from = last, chord = norm(line.at(to) - line.at(from));
-        const int n = depth > 10 || chord > 0.8 * (to - from) ? 1
-                      : chord > 0.3 * (to - from)             ? 2
-                                                              : 3;
-        if (n == 1) return all.push_back(last = to);
-        for (int i = 1; i <= n; ++i) add(from + (to - from) * i / n, depth + 1);
-    };
-    for (const double to : ends) add(to, 0);
-    return all;
+    const std::vector<Probe> probes = probesIn(flat);
+    for (const Probe& probe : probes) {
+        const Spot s = look(region.shape, probe.x, probe.corners);
+        share += norm(cross(s.du, s.dv)) / double(probes.size());
+    }
+    return share * size;
 }
 
 // ---- Sizes ----
@@ -769,7 +835,7 @@ TriMesh triangulate(Patchwork outline, const Cutter& cut, const SizeField& h,
         if (const auto meshes = fill(surface.regions, *tips, sizes, options.smoothingSweeps)) {
             const std::vector<Flaw> flaws = findFlaws(*meshes);
             if (flaws.empty()) return join(*meshes, surface.places, sizes());
-            requireNoFolds(flaws, surface.regions);
+            requireNoFolds(flaws, surface.regions, *meshes);
             if (++tries == MOST_TRIES) {
                 const auto& [a, b, c] = flaws[0].where;
                 failAt(ErrorCode::TooCoarse,

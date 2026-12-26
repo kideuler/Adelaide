@@ -1,21 +1,19 @@
 // Surfaces for the tests, and what must hold for any mesh of them.
 #pragma once
 
+#include "point3.hpp"
 #include "support.hpp"
 
 #include <optional>
 
 namespace adelaide {
 
-inline Point3 operator+(Point3 a, Point3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
-inline Point3 operator-(Point3 a, Point3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
-inline Point3 operator*(double s, Point3 a) { return {s * a.x, s * a.y, s * a.z}; }
-inline double dot(Point3 a, Point3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-inline Point3 cross(Point3 a, Point3 b)
-{
-    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
-}
-inline double norm(Point3 a) { return std::hypot(a.x, a.y, a.z); }
+using detail::operator+;
+using detail::operator-;
+using detail::operator*;
+using detail::cross;
+using detail::dot;
+using detail::norm;
 
 // ---- Surfaces ----
 

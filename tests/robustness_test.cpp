@@ -1,6 +1,7 @@
 // Input at the limits: extreme numbers, strange shapes, hostile environments, and shapes that could
 // take very long. Most of these went wrong once.
 #include "support.hpp"
+#include "surface_support.hpp"
 #include "triangulate.hpp"
 
 #include <cfenv>
@@ -417,6 +418,17 @@ std::vector<std::function<TriMesh()>> uses()
             const SizeField h =
                 interpolate(coarse, std::vector<double>(coarse.points.size(), 0.06));
             return triangulate(splitLongSegments(shape, h), h);
+        },
+        [=] {
+            const Patch ball{sphere(), wholeSphere()};
+            const TriMesh coarse = triangulate(ball, 0.8);
+            return triangulate(ball,
+                               interpolate(coarse, std::vector<double>(coarse.points.size(), 0.5)));
+        },
+        [=] { // a cup: its bottom has a pole in the middle, and its wall a line
+            const Mesh1D wall = withLine(rectangle(0, 2 * PI, 0, 1), {{1, 0, 0}, {2, 1, 0}});
+            return triangulate({{cylinder(), wall, 1}, {disk(), rectangle(0, 2 * PI, 0, 1), 2}},
+                               [](Point3 p) { return 0.3 + 0.2 * p.z; });
         },
     };
 }

@@ -152,8 +152,11 @@ private:
 
     std::array<Vec2, 3> cornersOf(int t) const;
     double badness(int a, int b, int c) const;
-    bool isBetterFlipped(int t, int i) const;
-    bool isWorstBetterFlipped(int t, int i) const;
+    bool isBetterDiagonal(int a, int b, int c, int d) const;
+    bool isWorstBetterDiagonal(int a, int b, int c, int d, std::array<bool, 4> isAtPole) const;
+    bool isBetterFlipped(int t, int i, bool inSpace) const;
+    void flipAll(bool inSpace);
+    bool flipFan(int t, int side, bool inSpace);
     double radiusOf(int t) const;
     void classify(int t);
     void enqueueIfFront(int t);

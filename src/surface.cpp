@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <limits>
 #include <map>
+#include <tuple>
 
 namespace adelaide {
 namespace {
@@ -53,31 +54,75 @@ UvSurface uvSurfaceOf(const Surface& surface)
     };
 }
 
-/// The least distance between p and a curve from `from` to `to`, and the parameter there. The curve
-/// is short enough to have only one place that is the closest.
-template <class Curve>
-std::pair<double, double> closest(const Curve& curve, double from, double to, Point3 p)
+/// How far apart points may be that are to be one. That is at most `most`, and as far as possible
+/// from all distances between two of them. So it is clear what is one point and what are two.
+double toleranceFor(const std::vector<Point3>& points, double most)
 {
-    constexpr double GOLDEN = 0.61803398874989484820;
-    const auto distanceAt = [&](double t) { return norm(curve(t) - p); };
-    double a = to - GOLDEN * (to - from), b = from + GOLDEN * (to - from);
-    double atA = distanceAt(a), atB = distanceAt(b);
-    for (int k = 0; k < 50; ++k) {
-        if (atA < atB) {
-            to = b;
-            b = a;
-            atB = atA;
-            atA = distanceAt(a = to - GOLDEN * (to - from));
-        } else {
-            from = a;
-            a = b;
-            atA = atB;
-            atB = distanceAt(b = from + GOLDEN * (to - from));
+    // Which distances there are, in powers of 2. STEPS[k] is about most / 2^(k - ABOVE).
+    constexpr int ABOVE = 5, BELOW = 4, STEPS = 18;
+    std::array<bool, ABOVE + STEPS + BELOW> isThere{};
+    std::vector<int> index;
+    const std::vector<int> first = weld(points, std::ldexp(most, -STEPS - BELOW));
+    for (int k = 0; k < int(points.size()); ++k)
+        if (first[k] == k) index.push_back(k);
+    const BoxTree tree(index, [&](int k) { return Box{points[k], points[k]}; });
+    for (std::size_t i = 0; i < index.size(); ++i) {
+        double reach = std::ldexp(most, ABOVE);
+        int seen = 0;
+        tree.search(points[index[i]], reach, [&](int j) {
+            const double distance = norm(points[index[j]] - points[index[i]]);
+            const double step = ABOVE - std::log2(distance / most);
+            if (step >= 0 && step < double(isThere.size())) isThere[std::size_t(step)] = true;
+            if (++seen > 1000) reach = 0; // there are more than enough
+        });
+    }
+
+    int best = 0, bestRoom = -1;
+    for (int k = 0; k < STEPS; ++k) {
+        int above = 0, below = 0;
+        while (above < ABOVE && !isThere[ABOVE + k - 1 - above]) ++above;
+        while (below < BELOW && !isThere[ABOVE + k + below]) ++below;
+        const int room = std::min(above, below + ABOVE - BELOW);
+        if (room > bestRoom) {
+            best = k;
+            bestRoom = room;
         }
     }
-    std::pair<double, double> best{atA, a};
-    for (const double t : {b, from, to}) best = std::min(best, {distanceAt(t), t});
-    return best;
+    return std::ldexp(most, -best);
+}
+
+/// Throws an Error if the function tells derivatives that do not go with its places. The probes are
+/// in a mesh that is `scale` times as large as the (u, v) plane.
+void checkDerivatives(const Surface& surface, const std::vector<Probe>& probes, Vec2 scale)
+{
+    int right = 0;
+    std::vector<Vec2> wrong;
+    for (const Probe& probe : probes) {
+        const auto placeOf = [&](Vec2 x) { return Vec2{x.x / scale.x, x.y / scale.y}; };
+        const Vec2 x = placeOf(probe.x);
+        const SurfacePoint s = evaluate(surface, x);
+        if (!isFinite(s.du) || !isFinite(s.dv)) continue; // they are not used either
+        bool isRight = true, isKnown = true;
+        for (const int i : {0, 1}) { // two small steps, which stay in the triangle
+            const Vec2 step = 1e-4 * (placeOf(probe.corners[i]) - x);
+            const Point3 way = evaluate(surface, x + step).p - s.p,
+                         told = step.x * s.du + step.y * s.dv;
+            const double length = std::max(norm(way), norm(told));
+            isKnown = isKnown && length > 1e-10 * norm(s.p);
+            isRight = isRight && norm(way - told) <= 0.1 * length;
+        }
+        if (!isKnown) continue;
+        if (isRight)
+            ++right;
+        else
+            wrong.push_back(x);
+    }
+    if (int(wrong.size()) <= right) return; // there can be creases
+    char text[160];
+    std::snprintf(text, sizeof text,
+                  "the function of the surface returns wrong derivatives, as at u = %.6g, v = %.6g",
+                  wrong[0].x, wrong[0].y);
+    throw Error(ErrorCode::InvalidInput, text);
 }
 
 /// The triangles of a mesh, in groups that are separated by segments.
@@ -143,6 +188,7 @@ private:
     void findJoints();
     void findSeams();
     bool areTogether(const Stretch& a, const Stretch& b) const;
+    void findThinParts();
     Patchwork assemble(const std::vector<Part>& parts, std::vector<Place> places) const;
 
     const std::vector<Patch>& patches_;
@@ -153,6 +199,7 @@ private:
     std::vector<Place> places_;
     std::vector<std::vector<std::vector<Joint>>> joints_; // for each segment of each part
     std::vector<Seam> seams_;
+    std::vector<bool> isThin_; // for each part whether nothing is left of it
 };
 
 Quilt::Quilt(const std::vector<Patch>& patches, const SizeField& h, const Options& options)
@@ -176,8 +223,11 @@ Quilt::Quilt(const std::vector<Patch>& patches, const SizeField& h, const Option
             for (const Point3& p : boundary.points) points.push_back({p.x, p.y});
             const Domain domain = enclose(points, boundary.segments, options.interior);
             const Cdt& mesh = domain.mesh;
-            for (const Probe& probe : probesIn(mesh))
+            const std::vector<Probe> probes = probesIn(mesh);
+            for (const Probe& probe : probes)
                 evaluateAt(k, {probe.x.x / domain.scale.x, probe.x.y / domain.scale.y});
+            if (patches[k].surface.hasDerivatives())
+                checkDerivatives(patches[k].surface, probes, domain.scale);
 
             // Only what is in the domain matters from here on. Its segments do not overlap.
             std::vector<int> index(mesh.P.size(), NONE), number(mesh.S.size(), NONE);
@@ -223,16 +273,19 @@ Quilt::Quilt(const std::vector<Patch>& patches, const SizeField& h, const Option
     if (least < 1e-12 * largest)
         throw Error(ErrorCode::InvalidInput, "h is too small for coordinates as large as these");
 
-    tolerance_ = std::max(std::min(1e-6 * norm(high - low), 1e-3 * least), 1e-15 * largest);
     std::vector<Point3> positions;
     for (const Place& place : places_) positions.push_back(place.p);
+    tolerance_ = std::max(toleranceFor(positions, std::min(1e-6 * norm(high - low), 1e-3 * least)),
+                          1e-15 * largest);
     const std::vector<int> first = weld(positions, tolerance_);
     for (Part& part : parts_)
         for (int& place : part.places) place = first[place];
     findPoles();
+    isThin_.resize(parts_.size(), false);
     if (options.keepSegments) return;
     findJoints();
     findSeams();
+    findThinParts();
 }
 
 Vec2 Quilt::uvAt(int part, int segment, double t) const
@@ -265,6 +318,7 @@ void Quilt::findJoints()
     struct Step { // a short part of a segment
         Stretch where;
         Point3 a, b;
+        double bulge; // how far the middle of the curve is from that of its ends
     };
     std::vector<Step> steps;
     std::vector<bool> isUsed(places_.size(), false);
@@ -280,17 +334,24 @@ void Quilt::findJoints()
             ruler.extend(curve, 1, sizes_);
             for (std::size_t i = 1; i < ruler.size(); ++i) {
                 const double from = ruler.parameter(i - 1), to = ruler.parameter(i);
-                steps.push_back({{k, s, from, to}, curve(from), curve(to)});
+                const Point3 a = curve(from), b = curve(to);
+                steps.push_back(
+                    {{k, s, from, to}, a, b, norm(curve(0.5 * (from + to)) - 0.5 * (a + b))});
             }
         }
     }
     const BoxTree tree(steps, [&](const Step& step) {
-        // The curve is almost straight there.
-        const double more = 0.01 * norm(step.b - step.a) + tolerance_;
+        const double more = 3 * step.bulge + tolerance_;
         const Point3 a = step.a, b = step.b, margin{more, more, more};
         return Box{Point3{std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z)} - margin,
                    Point3{std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)} + margin};
     });
+    struct Touch { // a place that is on a step
+        int part, segment, place;
+        double from, to; // the step
+        double distance, t;
+    };
+    std::vector<Touch> touches;
     for (int place = 0; place < int(places_.size()); ++place) {
         if (!isUsed[place]) continue;
         const Point3 p = places_[place].p;
@@ -300,19 +361,30 @@ void Quilt::findJoints()
             const Segment& segment = part.segments[s.segment];
             if (part.places[segment.a] == place || part.places[segment.b] == place) return;
             const auto [distance, t] = closest(curveOf(s), 0, 1, p);
-            if (distance > tolerance_) return;
-            joints_[s.part][s.segment].push_back({s.from + t * (s.to - s.from), place});
+            if (distance <= tolerance_)
+                touches.push_back({s.part, s.segment, place, s.from, s.to, distance,
+                                   s.from + t * (s.to - s.from)});
         });
     }
+    const auto keyOf = [](const Touch& t) { return std::tie(t.part, t.segment, t.place, t.from); };
+    std::sort(touches.begin(), touches.end(),
+              [&](const Touch& a, const Touch& b) { return keyOf(a) < keyOf(b); });
+    for (std::size_t i = 0, end = 0; i < touches.size(); i = end) {
+        // It can be on two steps that follow each other. One of them is the better one.
+        Touch best = touches[i];
+        for (end = i + 1; end < touches.size(); ++end) {
+            const Touch& t = touches[end];
+            if (t.part != best.part || t.segment != best.segment || t.place != best.place ||
+                t.from > touches[end - 1].to)
+                break;
+            if (t.distance < best.distance) best = t;
+        }
+        joints_[best.part][best.segment].push_back({best.t, best.place});
+    }
     for (auto& segments : joints_)
-        for (std::vector<Joint>& joints : segments) {
+        for (std::vector<Joint>& joints : segments)
             std::sort(joints.begin(), joints.end(),
                       [](const Joint& a, const Joint& b) { return a.t < b.t; });
-            joints.erase(
-                std::unique(joints.begin(), joints.end(), // it can be on two steps
-                            [](const Joint& a, const Joint& b) { return a.place == b.place; }),
-                joints.end());
-        }
 }
 
 /// Finds out which sides meet.
@@ -376,33 +448,70 @@ bool Quilt::areTogether(const Stretch& a, const Stretch& b) const
     return true;
 }
 
+/// Looks for parts that are so narrow that their sides meet each other. They vanish: what is beside
+/// them is joined.
+void Quilt::findThinParts()
+{
+    // Each side of such a part runs back where another one has come from. But so it is with a
+    // sphere, too.
+    std::vector<double> length(parts_.size(), 0);
+    isThin_.assign(parts_.size(), true);
+    for (const Seam& seam : seams_) {
+        std::map<int, int> balance;
+        for (const Stretch& s : seam.sides)
+            balance[s.part] += (s.from < s.to ? 1 : -1) * parts_[s.part].segments[s.segment].w;
+        for (const auto& [part, sum] : balance)
+            if (sum != 0) isThin_[part] = false;
+        for (const Stretch& s : seam.sides) {
+            if (!isThin_[s.part]) continue;
+            Ruler ruler(0);
+            ruler.extend(curveOf(s), 1, sizes_);
+            length[s.part] += ruler.length();
+        }
+    }
+    for (std::size_t k = 0; k < parts_.size(); ++k)
+        if (isThin_[k])
+            isThin_[k] = inPatch(patches_, patchOf_[k], [&] {
+                return areaOf(regionOf(parts_[k], places_)) <=
+                       tolerance_ * (length[k] + 16 * tolerance_);
+            });
+    if (std::find(isThin_.begin(), isThin_.end(), false) == isThin_.end())
+        throw Error(ErrorCode::SamplingFailed, "the surface has no area");
+}
+
 Patchwork Quilt::cut(const Sizes& sizes, const std::vector<Tip>& tips,
                      std::vector<Sample>& surprises) const
 {
+    std::vector<std::vector<Ruler>> rulers; // for the sides of each seam
+    std::vector<Line> lines;
+    for (const auto& [start, end, sides] : seams_) {
+        std::vector<Ruler>& own = rulers.emplace_back();
+        for (const Stretch& s : sides) {
+            own.emplace_back(0);
+            own.back().extend(curveOf(s), 1, sizes);
+        }
+        const auto placeAt = [curve = curveOf(sides[0]), k = lines.size(), &rulers](double along) {
+            return curve(rulers[k][0].parameterAt(along));
+        };
+        lines.push_back({placeAt, 0, own[0].length(), start, end});
+    }
+    const std::vector<std::vector<double>> ends = divide(lines, sizes, tips, surprises);
+
     std::vector<Place> places = places_;
     std::vector<std::vector<std::vector<Joint>>> cuts = joints_;
-    for (const auto& [start, end, sides] : seams_) {
-        const int edge = parts_[sides[0].part].segments[sides[0].segment].edge;
-        const auto curve = curveOf(sides[0]);
-        std::vector<Ruler> rulers;
-        for (const Stretch& s : sides) {
-            rulers.emplace_back(0);
-            rulers.back().extend(curveOf(s), 1, sizes);
-        }
-        const double length = rulers[0].length();
-        const auto placeAt = [&](double along) { return curve(rulers[0].parameterAt(along)); };
-        const std::vector<double> ends =
-            divide({placeAt, 0, length, start, end}, sizes, tips, surprises);
-        if (ends.empty())
+    for (std::size_t k = 0; k < seams_.size(); ++k) {
+        const std::vector<Stretch>& sides = seams_[k].sides;
+        if (ends[k].empty())
             throw Error(ErrorCode::InvalidInput,
                         "h is too small: a segment would be cut into more than 10 million pieces",
-                        {edge});
-        for (std::size_t i = 0; i + 1 < ends.size(); ++i) {
+                        {parts_[sides[0].part].segments[sides[0].segment].edge});
+        for (std::size_t i = 0; i + 1 < ends[k].size(); ++i) {
             const int place = int(places.size());
-            places.push_back({placeAt(ends[i])});
-            for (std::size_t k = 0; k < sides.size(); ++k) {
-                const Stretch& s = sides[k];
-                const double part = rulers[k].parameterAt(ends[i] / length * rulers[k].length());
+            places.push_back({lines[k].at(ends[k][i])});
+            for (std::size_t j = 0; j < sides.size(); ++j) {
+                const Stretch& s = sides[j];
+                const Ruler& ruler = rulers[k][j];
+                const double part = ruler.parameterAt(ends[k][i] / lines[k].to * ruler.length());
                 cuts[s.part][s.segment].push_back({s.from + part * (s.to - s.from), place});
             }
         }
@@ -435,8 +544,9 @@ Patchwork Quilt::assemble(const std::vector<Part>& parts, std::vector<Place> pla
 {
     Patchwork patchwork;
     for (std::size_t k = 0; k < parts.size(); ++k)
-        patchwork.regions.push_back(
-            inPatch(patches_, patchOf_[k], [&] { return regionOf(parts[k], places); }));
+        if (!isThin_[k])
+            patchwork.regions.push_back(
+                inPatch(patches_, patchOf_[k], [&] { return regionOf(parts[k], places); }));
     patchwork.places = std::move(places);
     return patchwork;
 }

@@ -331,22 +331,37 @@ TEST(BadSurfaces, ThatFoldBack)
     EXPECT_GT(errors, 3);
 }
 
+TEST(BadSurfaces, ThatArePinched)
+{
+    // The normal turns around once on the way around the middle, however close that is. A mesh is
+    // fine if a triangle gets around that.
+    const auto umbrella = [](double u, double v) { return Point3{u * v, u, v * v}; };
+    const double time = secondsOf([&] {
+        for (const double shift : {0.0, 0.1, 0.123, 0.2, 0.3})
+            meshOrFlaw({umbrella, rectangle(-1 - shift, 1, -1, 1 + shift)},
+                       {1, 0.5, 0.3, 0.2, 0.1, 0.05}, 1, false);
+    });
+    EXPECT_LT(time, 5); // it does not help to look closer and closer
+}
+
 TEST(BadSurfaces, WrongDerivatives)
 {
-    // If they are not finite, the library finds them itself.
-    const auto pipe = [](Point3 du) {
+    // It is a common mistake to leave out a factor, or to forget them.
+    const Mesh1D half = rectangle(0, 180, 0, 2);
+    const auto pipe = [&](double speed, double up) {
         return Patch{[=](double u, double v) {
-                         return SurfacePoint{{std::cos(u), std::sin(u), v}, du, {1, 0, 0}};
+                         const double x = u * PI / 180, c = std::cos(x), s = std::sin(x);
+                         return SurfacePoint{{c, s, v}, {-speed * s, speed * c, 0}, {0, 0, up}};
                      },
-                     rectangle(0, 2 * PI, 0, 2)};
+                     half};
     };
-    checkSurface(triangulate(pipe({NOT_A_NUMBER, 0, 0}), 0.2), 0, false, fromCylinder);
-    checkSurface(triangulate(pipe({INF, 0, 0}), 0.2), 0, false, fromCylinder);
-    const double time = secondsOf([&] {
-        EXPECT_THROW(triangulate(pipe({0, 0, 1}), 0.2), Error);
-        EXPECT_THROW(triangulate(pipe({0, 0, 0}), 0.2), Error);
-    });
-    EXPECT_LT(time, PATIENCE);
+    checkSurface(triangulate(pipe(PI / 180, 1), 0.2), 1, false, fromCylinder);
+    for (const auto& [speed, up] : {std::pair{1.0, 1.0}, {0.0, 1.0}, {PI / 180, -1.0}, {0.0, 0.0}})
+        expectError(ErrorCode::InvalidInput, "wrong derivatives",
+                    [&] { triangulate(pipe(speed, up), 0.2); });
+    // If they are not finite, the library finds them itself.
+    for (const double number : {NOT_A_NUMBER, INF})
+        checkSurface(triangulate(pipe(number, 1), 0.2), 1, false, fromCylinder);
 }
 
 TEST(BadSurfaces, ThatCoverThemselves)
@@ -492,6 +507,68 @@ TEST(Poles, WithoutAnyEdgeBesideThem)
     }
 }
 
+/// A part of the unit sphere from this height up to the pole. If `slow` is not 0, places are closer
+/// to each other or farther apart near the ends of the domain than in the middle.
+Patch capFrom(double v, double width, double slow = 0, int matID = 0)
+{
+    const auto cap = [=](double x, double y) {
+        const double t = y + slow / (2 * PI) * std::sin(2 * PI * y);
+        return sphere()(width * x, v + t * (PI / 2 - v)).p;
+    };
+    return {cap, SQUARE, matID};
+}
+
+TEST(Poles, CapsThatAreHardlyLargerThanTheTriangles)
+{
+    // The size of the parameters there changes much along a single edge.
+    for (const double slow : {-0.8, 0.0, 0.8})
+        for (double share = 1.4; share < 3.5; share += 0.1) {
+            SCOPED_TRACE(testing::Message() << slow << ", radius " << share << " h");
+            const double r = 0.21, v = std::acos(r);
+            const TriMesh mesh = triangulate(capFrom(v, 2 * PI, slow), r / share);
+            checkSurface(mesh, 1, false, fromSphere);
+            EXPECT_NEAR(edgeLengths(mesh).mean, 1, 0.25);
+            EXPECT_GT(measure(mesh).minAngle, 20);
+        }
+}
+
+TEST(Poles, CapsWithSpeedsThatChange)
+{
+    // How far a step in the parameters goes is different at every end of it. So the first guess for
+    // a new point can be off by more than an edge.
+    const auto uneven = [](double t, int waves) {
+        return t + 0.8 / (2 * PI * waves) * std::sin(2 * PI * waves * t);
+    };
+    for (double low = -0.4; low < 0.7; low += 0.1)
+        for (const int waves : {-2, -1, 1, 2}) { // slow or fast at the ends
+            const auto cap = [=](double u, double v) {
+                const double x = 2 * PI * uneven(u, waves),
+                             y = low + (PI / 2 - low) * uneven(v, waves);
+                return Point3{std::cos(x) * std::cos(y), std::sin(x) * std::cos(y), std::sin(y)};
+            };
+            for (double h = 0.25; h < 0.55 * std::cos(low); h *= 1.1) {
+                SCOPED_TRACE(testing::Message() << low << ", " << waves << " waves, h " << h);
+                const TriMesh mesh = triangulate(Patch{cap, rectangle(0, 1, 0, 1)}, h);
+                checkSurface(mesh, 1, false, fromSphere);
+                EXPECT_NEAR(edgeLengths(mesh).mean, 1, 0.22);
+                EXPECT_GT(measure(mesh).minAngle, 24);
+            }
+        }
+}
+
+TEST(Poles, SlenderPartsOfASphere)
+{
+    // All its triangles have corners on both long sides. None may have one at the pole and one on
+    // the side across from there.
+    for (const double slow : {-0.8, -0.4, 0.0, 0.4, 0.8})
+        for (const double width : {0.02, 0.1, 0.25, 0.4}) {
+            SCOPED_TRACE(testing::Message() << slow << ", width " << width);
+            const TriMesh mesh = triangulate(capFrom(0.2, width, slow), 0.2);
+            checkSurface(mesh, 1, false, fromSphere);
+            EXPECT_NEAR(areaOf(mesh) / (width * (1 - std::sin(0.2))), 1, 0.02);
+        }
+}
+
 // ---- Long and thin ----
 
 TEST(Strips, ThinTubes)
@@ -552,6 +629,96 @@ TEST(Strips, BumpsThatAreEasilyMissed)
     double highest = 0;
     for (const Point3 p : mesh.points) highest = std::max(highest, p.z);
     EXPECT_GT(highest, 0.09);
+}
+
+TEST(Strips, PatchesThatAreHardlyWiderThanNothing)
+{
+    // From some width on they vanish, and what is beside them is joined.
+    const Surface flat = [](double u, double v) { return Point3{u, v}; };
+    const double end = 2 * PI;
+    for (const auto& [surface, euler] : {std::pair{flat, 1}, {cylinder(), 0}})
+        for (double width = 1e-3; width > 1e-10; width *= 0.3) {
+            SCOPED_TRACE(width);
+            const TriMesh mesh = triangulate({{surface, rectangle(0, end, 0, 1), 1},
+                                              {surface, rectangle(0, end, 1, 1 + width), 2},
+                                              {surface, rectangle(0, end, 1 + width, 2), 3}},
+                                             0.3);
+            checkSurface(mesh, euler, false);
+            const std::map<int, double> found = areas(mesh);
+            EXPECT_NEAR(found.at(1), end, 0.05 * end);
+            EXPECT_NEAR(found.at(3), end, 0.05 * end);
+            if (width > 1e-6 || width < 1e-8) {
+                EXPECT_EQ(found.count(2), width > 1e-6);
+            }
+        }
+    expectError(ErrorCode::SamplingFailed, "no area",
+                [&] { triangulate(Patch{flat, rectangle(0, 1, 0, 1e-8)}, 0.3); });
+}
+
+TEST(Strips, ThatAreMuchNarrowerThanTheTriangles)
+{
+    // Their sides are cut into straight pieces. Without points opposite to each other these would
+    // cross, and the triangles between them would lie across the strip.
+    const double a = 2 * PI;
+    for (const Surface& surface : {cylinder(), sphere(), torus(1, 0.4)})
+        for (const double width : {1e-2, 1e-3, 1e-4, 1e-5, 2e-6})
+            for (const double h : {0.7, 0.4, 0.2}) {
+                SCOPED_TRACE(testing::Message() << width << ", h " << h);
+                // The corners are in different places everywhere.
+                std::vector<Patch> patches;
+                double v = 0.3;
+                for (const auto& [start, cut, height] : {std::array{0.0, 0.3, 0.4},
+                                                         {1.0, 0.1, width},
+                                                         {-0.2, 0.43, 0.3 * width},
+                                                         {2.0, 0.77, width},
+                                                         {0.7, 0.5, 0.5}}) {
+                    for (const auto& [from, to] : {std::pair{0.0, cut}, {cut, 1.0}})
+                        patches.push_back(
+                            {surface, rectangle(start + from * a, start + to * a, v, v + height),
+                             int(patches.size()) + 1});
+                    v += height;
+                }
+                const TriMesh mesh = triangulate(patches, h);
+                checkSurface(mesh, 0, false);
+                EXPECT_EQ(areas(mesh).size(), patches.size());
+                EXPECT_GT(edgeLengths(mesh).most, 0.7); // it is not refined to the width
+                EXPECT_LT(mesh.triangles.size(), 200 + 60 / (h * h));
+            }
+}
+
+TEST(Strips, TinyPatchesAroundAPole)
+{
+    // Their sides are so short that it matters where exactly the corner of one is on the other.
+    for (double small = 1e-3; small > 1e-10; small *= 0.23)
+        for (const double part : {0.001, 0.02, 0.1, 0.37}) {
+            SCOPED_TRACE(testing::Message() << small << ", " << part);
+            const double v = PI / 2 - small, a = 2 * PI;
+            const TriMesh mesh = triangulate({{sphere(), rectangle(0.3, 0.3 + a, 0.8, v), 1},
+                                              {sphere(), rectangle(0, part * a, v, PI / 2), 2},
+                                              {sphere(), rectangle(part * a, a, v, PI / 2), 3}},
+                                             0.2);
+            checkSurface(mesh, 1, false, fromSphere);
+        }
+}
+
+TEST(Strips, TinyPatchesInTinyPatches)
+{
+    // The details have quite different sizes, so none of them can be taken for nothing.
+    const double a = 2 * PI, end = PI / 2;
+    for (const double large : {1e-2, 1e-4, 4e-6})
+        for (const double small : {0.1, 5e-3, 1e-4}) {
+            SCOPED_TRACE(testing::Message() << large << ", " << small);
+            const double v = end - large, w = end - small * large;
+            const TriMesh mesh =
+                triangulate({{sphere(), rectangle(0.6, 0.6 + a, 0.8, v), 1},
+                             {sphere(), rectangle(0, 0.05 * a, v, w), 2},
+                             {sphere(), rectangle(0.05 * a, 0.6 * a, v, w), 3},
+                             {sphere(), rectangle(0.6 * a, a, v, w), 4},
+                             {sphere(), rectangle(0.2, 0.2 + 0.6 * a, w, end), 5},
+                             {sphere(), rectangle(0.2 + 0.6 * a, 0.2 + a, w, end), 6}},
+                            0.1);
+            checkSurface(mesh, 1, false, fromSphere);
+        }
 }
 
 // ---- Shapes that could take very long ----

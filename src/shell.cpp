@@ -701,21 +701,27 @@ Patchwork Shell::cut(const Sizes& sizes, const std::vector<Tip>& tips,
                      std::vector<Sample>& surprises) const
 {
     Cuts cuts = start(sizes);
+    std::vector<Line> lines; // from one node to the next
     for (std::size_t id = 1; id < cuts.edges.size(); ++id) {
         if (!cuts.edges[id]) continue;
-        const EdgeCurve& curve = cuts.edges[id]->curve;
-        std::vector<Node> nodes{cuts.nodes[id][0]};
+        const auto at = [&curve = cuts.edges[id]->curve](double along) { return curve.at(along); };
         for (std::size_t k = 1; k < cuts.nodes[id].size(); ++k) {
             const Node &from = cuts.nodes[id][k - 1], &to = cuts.nodes[id][k];
-            const std::vector<double> ends = divide({[&](double along) { return curve.at(along); },
-                                                     from.along, to.along, from.place, to.place},
-                                                    sizes, tips, surprises);
-            if (ends.empty()) failTooManyPieces(int(id));
-            for (std::size_t i = 0; i + 1 < ends.size(); ++i) {
-                nodes.push_back({ends[i], int(cuts.places.size())});
-                cuts.places.push_back({curve.at(ends[i]), int(cuts.places.size())});
+            lines.push_back({at, from.along, to.along, from.place, to.place});
+        }
+    }
+    const std::vector<std::vector<double>> ends = divide(lines, sizes, tips, surprises);
+    std::size_t line = 0;
+    for (std::size_t id = 1; id < cuts.edges.size(); ++id) {
+        if (!cuts.edges[id]) continue;
+        std::vector<Node> nodes{cuts.nodes[id][0]};
+        for (std::size_t k = 1; k < cuts.nodes[id].size(); ++k, ++line) {
+            if (ends[line].empty()) failTooManyPieces(int(id));
+            for (std::size_t i = 0; i + 1 < ends[line].size(); ++i) {
+                nodes.push_back({ends[line][i], int(cuts.places.size())});
+                cuts.places.push_back({lines[line].at(ends[line][i]), int(cuts.places.size())});
             }
-            nodes.push_back(to);
+            nodes.push_back(cuts.nodes[id][k]);
         }
         cuts.nodes[id] = std::move(nodes);
     }

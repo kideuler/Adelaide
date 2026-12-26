@@ -22,6 +22,7 @@ include(GNUInstallDirs)
 add_library(adelaide
     src/cdt.cpp
     src/front.cpp
+    src/lines.cpp
     src/patchwork.cpp
     src/predicates.cpp
     src/sheet.cpp
