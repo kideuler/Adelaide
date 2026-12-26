@@ -807,6 +807,7 @@ Each face is a part, and its edges are the lines (`src/shell.cpp`). An edge is c
 - **Chords in the (u, v) plane** can cross where a face is thin, or if a hole lies between a curve and its chord. Then the pieces are halved as in §3.2.
 - **Splines.** The survey starts with at least two pieces between two knots.
 - **Common edges.** As in §3.1, faces that touch must share the edge. Two edges in the same place are an error, `Crossing`, unless a face between them is so narrow.
+- **Loose edges.** For Open CASCADE, an edge or a vertex may be as far from its face as its tolerance says. If the edges of plane faces leave the plane, the faces are filled like curved ones. But they are still seen from the same side, as in §3.1.
 
 ### 11.8 Limits
 
