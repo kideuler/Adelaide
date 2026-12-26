@@ -640,6 +640,22 @@ TEST(Poles, RingsOfThreeEdges)
     }
 }
 
+TEST(Poles, VeryManySegments)
+{
+    // A cone with its tip divided into thousands of segments, which are all in one place.
+    constexpr int n = 15000;
+    std::vector<Point3> loop;
+    for (int k = 0; k <= n; ++k) loop.push_back({2 * PI * k / n, 0});
+    loop.push_back({2 * PI, 1});
+    loop.push_back({0, 1});
+    Mesh1D boundary;
+    addLoop(boundary, loop);
+    TriMesh mesh;
+    EXPECT_LT(secondsOf([&] { mesh = triangulate(Patch{cone(0.3), boundary}, 0.1); }), PATIENCE);
+    checkSurface(mesh, 1, false);
+    EXPECT_NEAR(areaOf(mesh) / (PI * 0.3 * std::hypot(1, 0.3)), 1, 0.02);
+}
+
 TEST(Poles, FlatLens)
 {
     // The faces of both halves are almost in the same place.

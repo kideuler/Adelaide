@@ -548,6 +548,7 @@ If `h` is a function, termination follows in the same way from its smallest valu
 
 ```
 optimise():
+    give all triangles and new vertices numbers in the order of a breadth-first search
     repeat smoothingSweeps times:
         for each vertex v created by refine():      // boundary vertices never move
             c  = mean position of the neighbours of v
@@ -559,6 +560,8 @@ optimise():
 
 quality(a,b,c) = 2√3 · cross(b − a, c − a) / (|ab|² + |bc|² + |ca|²)    // 1 = equilateral, ≤ 0 = inverted
 ```
+
+The new numbers put neighbours next to each other in memory. That alone makes the smoothing three times as fast.
 
 A move is accepted only if the worst triangle improves, so nothing inverts. The limit is 1e-10 and not 0 because the quality is rounded. The final `lawson` leaves a CDT. The loop ends early when no vertex has moved by more than a hundredth of the way to a neighbour. That takes 10 or 20 sweeps, and it is never more than 100.
 
@@ -634,7 +637,7 @@ lift(O, U, V):
 
 | Quantity | Value |
 | --- | --- |
-| Time for 1.05 M triangles | boundary 0.004 s, front 1.5 s, smoothing 1.7 s |
+| Time for 1.05 M triangles | boundary 0.004 s, front 1.5 s, smoothing 0.6 s |
 | Triangles per cavity | 5.6 on average |
 | Edge length | mean 0.999 `h`, standard deviation 0.015 `h` |
 | Mean quality | 0.9992 after the front, 0.9996 after smoothing |
@@ -678,6 +681,7 @@ triangulate(parts, h):                              // src/patchwork.cpp
 ### 11.1 The flat mesh
 
 - **Scale.** The domain is multiplied by a power of two in each direction, so that the derivatives `Su` and `Sv` are about 1 long on average. A step in this flat mesh is then roughly as long as on the surface.
+- **Start.** The scale comes from a CDT of the boundary as it is given (§5), and then the scaled points get another one. Flips could turn the first one into it, but for a tube that is much longer than wide there are very many of them: their number grows with the square of its length.
 - **Metric.** A small step (x, y) in the flat mesh is `sqrt(E·x² + 2F·xy + G·y²)` long in space, with `E = Su·Su`, `F = Su·Sv`, `G = Sv·Sv`. A vertex has these numbers, its place in space, the derivatives, the unit normal and `h`.
 - **Derivatives** that `S` does not tell, or not there, come from two more evaluations, a millionth of the domain away. If the places are not exact, for example because they went through `float`, the step is longer: up to a hundredth of the domain. It goes to the side with more room, so `S` is never called outside the domain.
 - **Checks.** 200 places, spread evenly over the domain, show whether `S` is finite, whether its derivatives go with its places, and how exact these are. An error of more than `h`/100 is too much.
@@ -731,7 +735,7 @@ Lines are cut as in §3.1 (`src/lines.cpp`). But their pieces become straight, a
 
 - **Chords** have to be more than 0.8 times as long as their pieces, so a circle gets three of them at least. Waves that stay closer to the chord than 1/20 of its length may be left out.
 - **Lines beside each other**, for example the two rims of a ring that is much narrower than `h`: where they are closer than 1.5 times the height of a piece over its chord, each gets points opposite to those on the other one. So the triangles between them follow both.
-- **Tips.** Close to the tip of a slender cone there is so little space around it that no good triangles fit in. So the first point on a line from there is where a ring around the tip is three edges long.
+- **Tips.** Close to the tip of a slender cone there is so little space around it that no good triangles fit in. So the first point on a line from there is where a ring around the tip is three edges long. The triangles of the start mesh tell how long the rings are. Beyond these, the length goes on with the same power of the distance: with the first one for a cone, with the second one for a cusp.
 
 ### 11.5 The front
 
@@ -761,6 +765,7 @@ insert(X, seed):                                                // as in §5.1, 
 
 - **Newton's method** takes one evaluation of `S` per step. Mostly one or two steps are enough, because the guess is good already, and none in a plane. This is all that takes the place of a projection.
 - **Circumcircles** depend on where one measures, since the metric is different at each place. So there is no Delaunay triangulation in the strict sense. The cavity is star-shaped all the same, because `orient` decides about that, and flips repair what is left. They come to an end, because the sum gets smaller each time.
+- **No edge twice.** In space, an edge from one side of a seam to the other can have the same ends as one that goes the other way around, for example in the last ring around a tip. That would be one edge for the result. So there is no flip to an edge if other vertices in the same two places have one.
 - **No front.** The whole boundary of the domain can be at poles, for example if the centre of a sphere in polar coordinates is one pole and the outer circle the other one. Then a point far away from both is the start.
 - **Smoothing** (§8) moves a point along the tangent plane towards the mean of its neighbours, and `S` tells where it is then. So it stays on the surface. Quality is measured in space, and is negative if a triangle faces the wrong side.
 

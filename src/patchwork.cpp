@@ -172,9 +172,10 @@ std::vector<Tip> findTips(const Patchwork& surface)
             angle += std::atan2(norm(cross(a, b)), dot(a, b));
         }
         if (angle > 5) continue;
+        // There can be thousands of triangles. Some of them tell at which distances to have a ring.
         Tip tip{place, surface.places[place].p, {}};
-        for (const Look& look : looks)
-            for (const Tip::Ring& ring : look.rings) tip.rings.push_back({ring.distance, 0});
+        for (std::size_t k = 0; k < looks.size(); k += 1 + (looks.size() - 1) / 16)
+            for (const Tip::Ring& ring : looks[k].rings) tip.rings.push_back({ring.distance, 0});
         std::sort(tip.rings.begin(), tip.rings.end(),
                   [](const Tip::Ring& a, const Tip::Ring& b) { return a.distance < b.distance; });
         for (Tip::Ring& ring : tip.rings)
@@ -870,20 +871,20 @@ TriMesh triangulate(Patchwork outline, const Cutter& cut, const SizeField& h,
     const double first = std::max(sizes.expectedTriangles(), 1e4);
     int tries = 0;
     std::size_t before = 0; // the flaws in the last try
-    bool areTipsKnown = false;
+    bool areTipsKnown = tips.empty();
     for (int round = 0;; ++round) {
         requireFew(sizes.expectedTriangles(), sizes().cause());
         std::vector<Sample> surprises;
-        Patchwork surface = cut(sizes(), areTipsKnown ? tips : std::vector<Tip>{}, surprises);
+        const Patchwork surface = cut(sizes(), areTipsKnown ? tips : std::vector<Tip>{}, surprises);
         if (!surprises.empty() && round < MOST_ROUNDS) {
             sizes.lower(surprises);
             continue;
         }
-        if (!areTipsKnown && !tips.empty()) {
+        if (!areTipsKnown) {
+            areTipsKnown = true;
             tips = withoutThoseAtAnEnd(std::move(tips), surface);
-            if (!tips.empty()) surface = cut(sizes(), tips, surprises);
+            if (!tips.empty()) continue;
         }
-        areTipsKnown = true;
         const auto filling = fill(surface.regions, tips, sizes, options.smoothingSweeps);
         const std::vector<Flaw> flaws = filling ? findFlaws(filling->meshes) : std::vector<Flaw>{};
         if (filling && filling->isComplete && flaws.empty())
