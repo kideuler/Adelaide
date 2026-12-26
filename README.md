@@ -295,7 +295,7 @@ cmake --build build -j
 cd build && ctest
 ```
 
-GoogleTest is downloaded if it is not installed. The tests of the Python module are part of `ctest` if you build it; you can also run them with `python3 python/test_adelaide.py`. For every push, [GitHub](.github/workflows/tests.yml) runs all of them on Ubuntu and macOS.
+GoogleTest is downloaded if it is not installed. The tests of the Python module are part of `ctest` if you build it; you can also run them with `python3 python/test_adelaide.py`. For every push, [GitHub](.github/workflows/tests.yml) runs all of them on Ubuntu.
 
 The [examples](examples) are in `build/examples`. All take `h` as their first argument, except `adaptive`: that takes the error that is allowed.
 

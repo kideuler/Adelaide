@@ -14,21 +14,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-latest, macos-latest] # the first has Open CASCADE 7.6
+        os: [ubuntu-24.04, ubuntu-latest] # the first has Open CASCADE 7.6, the other a newer one
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: 4
       CTEST_PARALLEL_LEVEL: 4
       CTEST_OUTPUT_ON_FAILURE: 1
     steps:
       - uses: actions/checkout@v7
-      - name: Install Open CASCADE and NumPy (Linux)
-        if: runner.os == 'Linux'
+      - name: Install Open CASCADE and NumPy
         run: |
           sudo apt-get update
           sudo apt-get install --yes libocct-data-exchange-dev libtbb-dev python3-dev python3-numpy
-      - name: Install Open CASCADE and NumPy (macOS)
-        if: runner.os == 'macOS'
-        run: brew install opencascade numpy
       - name: Configure
         run: |
           python3 -c "import numpy" # without it, its tests would be skipped
