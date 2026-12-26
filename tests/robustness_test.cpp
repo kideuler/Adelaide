@@ -454,6 +454,8 @@ TEST(Environment, FloatingPointTraps)
 {
     // As in programs that call OSD::SetSignal of Open CASCADE.
     constexpr int TRAPS = FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW;
+    if (feenableexcept(TRAPS) < 0) GTEST_SKIP() << "this processor cannot do that";
+    fedisableexcept(TRAPS);
     for (const auto& use : uses()) {
         const TriMesh expected = use();
         std::feclearexcept(FE_ALL_EXCEPT);

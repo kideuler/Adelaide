@@ -2,6 +2,8 @@
 
 ![A puppy and the word Adelaide as one triangle mesh](docs/images/adelaide.svg)
 
+[![Tests](https://github.com/kideuler/Adelaide/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/kideuler/Adelaide/actions/workflows/tests.yml)
+
 C++17 library with a [Python module](#python) that fills planar domains and curved surfaces with nearly equilateral triangles whose edges are about `h` long. `h` is a number, or a function of the position for [adaptive refinement](#adaptive-refinement). The [method](docs/algorithm.md) is an advancing front on a constrained Delaunay triangulation. The domain is
 
 - a [1D mesh](#1d-mesh): points in a plane, joined by segments,
@@ -280,10 +282,10 @@ target_link_libraries(your_target PRIVATE Adelaide::adelaide)
 | Needed | |
 | --- | --- |
 | CMake | 3.16 or later |
-| Open CASCADE | 7.6 or later, tested with 7.6.3 and 8.0.2. Not needed with `-DADELAIDE_WITH_OCCT=OFF`; then CAD faces cannot be the input |
+| Open CASCADE | 7.6 or later, tested with 7.6.3, 7.9 and 8.0.2. Not needed with `-DADELAIDE_WITH_OCCT=OFF`; then CAD faces cannot be the input |
 | Python | 3.9 or later with its headers, only for the [Python module](#python) |
 
-On Ubuntu 24.04, `apt install libocct-data-exchange-dev libtbb-dev` installs all that the CMake files of Open CASCADE ask for, and `apt install python3-dev` the headers of Python.
+On Ubuntu 24.04 or later, `apt install libocct-data-exchange-dev libtbb-dev` installs all that the CMake files of Open CASCADE ask for, and `apt install python3-dev` the headers of Python. On macOS, `brew install opencascade python` is enough.
 
 ## Build and test
 
@@ -293,7 +295,7 @@ cmake --build build -j
 cd build && ctest
 ```
 
-GoogleTest is downloaded if it is not installed. The tests of the Python module are part of `ctest` if you build it; you can also run them with `python3 python/test_adelaide.py`.
+GoogleTest is downloaded if it is not installed. The tests of the Python module are part of `ctest` if you build it; you can also run them with `python3 python/test_adelaide.py`. For every push, [GitHub](.github/workflows/tests.yml) runs all of them on Ubuntu and macOS.
 
 The [examples](examples) are in `build/examples`. All take `h` as their first argument, except `adaptive`: that takes the error that is allowed.
 

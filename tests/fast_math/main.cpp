@@ -1,8 +1,9 @@
 // The flags of this program must not harm the library in it, see CMakeLists.txt.
 #include "adelaide/adelaide.hpp"
 
+#include <cstdint>
 #include <cstdio>
-#include <limits>
+#include <cstring>
 
 int main()
 {
@@ -17,9 +18,12 @@ int main()
         std::printf("%zu triangles\n", triangles);
         return 1;
     }
+    // Not a number. Only its bits, because here the compiler may drop any double that is not one.
+    const std::uint64_t bits = 0x7ff8000000000000;
+    std::memcpy(&boundary.points[0].x, &bits, sizeof bits);
     try {
-        adelaide::triangulate(boundary, std::numeric_limits<double>::quiet_NaN());
-        std::printf("no error if h is not a number\n");
+        adelaide::triangulate(boundary, 0.3);
+        std::printf("no error if a coordinate is not a number\n");
         return 1;
     } catch (const adelaide::Error&) {
         return 0;

@@ -413,6 +413,8 @@ TEST(FaceLimits, FloatingPointTraps)
 {
     // As after OSD::SetSignal(true). Then a wrong operation would end the program.
     constexpr int TRAPS = FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW;
+    if (feenableexcept(TRAPS) < 0) GTEST_SKIP() << "this processor cannot do that";
+    fedisableexcept(TRAPS);
     runInAnyEnvironment([&](const std::function<void()>& run) {
         std::feclearexcept(FE_ALL_EXCEPT);
         feenableexcept(TRAPS);
