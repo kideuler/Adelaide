@@ -330,24 +330,26 @@ int Shell::pointAt(Face& face, int place, Vec2 x) const
 void Shell::match(Use& use, const UvSurface& surface, const TopoDS_Edge& edge,
                   const CadEdge& line) const
 {
+    const double length = line.curve.length();
     const auto gap = [&] {
         double most = 0;
-        for (const double part : {0.2, 0.5, 0.8}) {
-            const double along = part * line.curve.length();
+        for (int k = 0; k < CHECKS; ++k) {
+            const double along = (k + 0.5) / CHECKS * length;
             most = std::max(most, norm(surface(uvAt(use, line, along)).p - line.curve.at(along)));
         }
         return most;
     };
-    const double tolerance = BRep_Tool::Tolerance(edge);
-    if (BRep_Tool::SameParameter(edge) && gap() <= 2 * tolerance) return;
+    // The tolerance of an edge covers the gap. But that can be a large one if a conversion failed.
+    const double tolerance = 2 * BRep_Tool::Tolerance(edge), before = gap();
+    if (BRep_Tool::SameParameter(edge) && before <= std::min(tolerance, 1e-4 * length)) return;
     // Their parameters do not run along with each other. But they have the same length.
     auto ruler = std::make_shared<Ruler>(use.first);
     ruler->extend([&](double t) { return surface(toVec2(use.curve->Value(t))).p; }, use.last,
                   sizes_);
-    const double before = gap();
     use.ruler = std::move(ruler);
     if (gap() > before) use.ruler.reset();
-    if (!(gap() <= std::max(2 * tolerance, 0.1 * sizes_(line.curve.at(0.5 * line.curve.length())))))
+    if (!(gap() <=
+          std::max(std::min(tolerance, 0.05 * length), 0.1 * sizes_(line.curve.at(0.5 * length)))))
         failAtEdge(ErrorCode::SamplingFailed, use.edge,
                    "is not where its curve in the (u, v) plane of a face is (ShapeFix_Edge may "
                    "help)");

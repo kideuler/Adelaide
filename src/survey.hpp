@@ -18,8 +18,8 @@ struct Survey {
 struct SurveyRules {
     /// From one end of an edge to the other a surface may turn by this angle, in radians.
     double maxTurn;
-    /// What needs edges shorter than so many times h is left out, as if it were a crease.
-    double finest = 1.0 / 16;
+    /// Bends with a radius of less than so many times h are left out, as if they were creases.
+    double leastRadius = 0.1;
     /// The box around the domain is divided in so many parts at least, in both directions.
     double width = 8, height = 8;
 };

@@ -209,7 +209,7 @@ struct Options {
     int maxHalvings = 20;
     /// For curved surfaces: by how much they may turn along one edge, in degrees. Where h is too
     /// long for that, the edges are shorter. With 45 a cylinder has at least 8 around it. Bends
-    /// with a radius of less than h/16 do not count: they are taken for sharp edges.
+    /// with a radius of less than h/10 do not count: they are taken for sharp edges.
     double maxTurn = 45;
     /// For patches of surfaces: keeps the segments as they are, instead of cutting them. Then they
     /// must be short enough for the bends of the surface.

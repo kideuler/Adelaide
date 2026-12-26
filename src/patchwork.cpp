@@ -349,7 +349,8 @@ private:
     const SizeField* h_;
     std::vector<Region> regions_;
     double maxTurn_;
-    std::vector<double> finest_; // see SurveyRules
+    std::vector<double> leastRadius_; // see SurveyRules
+    std::vector<bool> hadFlaws_;      // for every region
     std::vector<Survey> surveys_;
     std::vector<Sample> sources_;
     Sizes sizes_;
@@ -546,7 +547,8 @@ namespace {
 
 SurfaceSizes::SurfaceSizes(const SizeField& h, std::vector<Region> regions, const Options& options)
     : h_(&h), regions_(std::move(regions)), maxTurn_(options.maxTurn * std::acos(-1.0) / 180),
-      finest_(regions_.size(), 1.0 / 16), surveys_(regions_.size()), sizes_(h)
+      leastRadius_(regions_.size(), SurveyRules().leastRadius), hadFlaws_(regions_.size(), false),
+      surveys_(regions_.size()), sizes_(h)
 {
     for (std::size_t r = 0; r < regions_.size(); ++r) look(int(r));
     update();
@@ -556,7 +558,7 @@ void SurfaceSizes::look(int r)
 {
     const Region& region = regions_[r];
     surveys_[r] = survey(region.mesh, region.shape, Sizes(*h_),
-                         {maxTurn_, finest_[r], region.width, region.height});
+                         {maxTurn_, leastRadius_[r], region.width, region.height});
     Point3 low = region.mesh.spots[region.mesh.flat.T[0].v[0]].p, high = low;
     for (const auto& triangle : surveys_[r].triangles)
         for (const Point3 p : triangle) {
@@ -603,10 +605,12 @@ void SurfaceSizes::lower(const std::vector<Sample>& surprises)
 
 void SurfaceSizes::lower(const std::vector<Flaw>& flaws)
 {
-    std::set<int> again; // regions with sharper bends than those that count
+    // If it does not help to lower h at the flaws, they may come from the bends that were left out.
+    std::set<int> again;
     for (const Flaw& flaw : flaws) {
-        if (!surveys_[flaw.region].isComplete && finest_[flaw.region] > 1e-3) {
-            again.insert(flaw.region);
+        const int r = flaw.region;
+        if (hadFlaws_[r] && !surveys_[r].isComplete && leastRadius_[r] > 1e-3) {
+            again.insert(r);
             continue;
         }
         double longest = 0;
@@ -617,8 +621,9 @@ void SurfaceSizes::lower(const std::vector<Flaw>& flaws)
             sources_.push_back({p, 0.5 * (longest > 0 ? std::min(h, longest) : h)});
         }
     }
+    for (const Flaw& flaw : flaws) hadFlaws_[flaw.region] = true;
     for (const int r : again) {
-        finest_[r] /= 16;
+        leastRadius_[r] /= 16;
         look(r);
     }
     update();

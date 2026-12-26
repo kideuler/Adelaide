@@ -47,7 +47,8 @@ private:
     struct Extent {
         double width = 0;  ///< in the flat mesh, compared to the parts of the box around it
         double length = 0; ///< on the surface
-        double bend = 0;   ///< how much the surface turns, in radians
+        double turn = 0;   ///< how much the surface turns, in radians
+        double bend = 0;   ///< the same, or how much a line on it bends if that is more
     };
 
     Vec2 placeOf(double along, double across) const;
@@ -139,13 +140,18 @@ Surveyor::Extent Surveyor::extentOf(const Piece& q, int direction) const
         const Point3 a = s[0]->p, b = s[1]->p, c = s[2]->p;
         const double length = norm(b - a) + norm(c - b);
         extent.length = std::max(extent.length, length);
-        // The angle at which a line bends in the surface does not matter so much. But there may be
-        // no normals that tell about the other one.
-        if (length > 0) extent.bend = std::max(extent.bend, 4 * norm(b - 0.5 * (a + c)) / length);
+        if (length > 0) {
+            const Point3 bulge = b - 0.5 * (a + c), normal = s[1]->normal;
+            extent.bend = std::max(extent.bend, 4 * norm(bulge) / length);
+            extent.turn = std::max(
+                extent.turn,
+                4 / length * (norm(normal) > 0 ? std::abs(dot(bulge, normal)) : norm(bulge)));
+        }
         for (const auto& [i, j] : {std::pair{0, 1}, {1, 2}, {0, 2}})
             if (norm(s[i]->normal) > 0 && norm(s[j]->normal) > 0)
-                extent.bend = std::max(extent.bend, norm(s[i]->normal - s[j]->normal));
+                extent.turn = std::max(extent.turn, norm(s[i]->normal - s[j]->normal));
     }
+    extent.bend = std::max(extent.bend, extent.turn);
     const auto place = [&](int k, int line) {
         const double at = k == 0 ? q.from[direction] : q.to[direction];
         const double other = line == 0 ? q.from[1 - direction] : q.to[1 - direction];
@@ -257,40 +263,42 @@ void Surveyor::visit(const Piece& q)
             greatest = std::max(greatest, s.h);
             isAtTip = isAtTip || s.isTip;
         }
-    const double h = std::min(greatest, extent_), finest = rules_.finest * std::min(least, extent_);
+    const double h = std::min(greatest, extent_),
+                 radius = rules_.leastRadius * std::min(least, extent_),
+                 shortest = FLAT * radius; // almost flat pieces of such bends are longer
     const std::array<Extent, 2> extents{extentOf(q, 0), extentOf(q, 1)};
     const int longer = extents[0].length < extents[1].length,
               wider = extents[0].width < extents[1].width;
     const auto canBeHalved = [&](int i) {
-        if (extents[i].length <= finest) return false;
+        if (extents[i].length <= shortest) return false;
         if (extents[i].width < TINY)
             failAt(ErrorCode::SamplingFailed, "the surface jumps", q.spots[1][1].p);
         return true;
     };
 
     // Halve it until it is almost flat.
-    if (extents[wider].width > 1 + 1e-9 && extents[longer].length > finest) return split(q, wider);
-    bool isBent = false;
+    if (extents[wider].width > 1 + 1e-9 && extents[longer].length > shortest)
+        return split(q, wider);
+    bool isCrease = false, isSharp = false; // the first can also be one of the (u, v) lines alone
     for (const int i : {longer, 1 - longer}) {
         if (extents[i].bend <= FLAT) continue;
         if (canBeHalved(i)) return split(q, i);
-        isBent = true;
+        isCrease = true;
+        isSharp = isSharp || extents[i].turn > FLAT;
     }
     if (isAtTip && extents[longer].length > h) return split(q, longer);
 
     // How long may an edge be there?
     double most = h;
-    if (!isBent && !isAtTip) {
+    if (!isCrease && !isAtTip) {
         const auto [low, high] = curvatureOf(q);
         most = rules_.maxTurn / high;
         if (most < h && high > 2 * low && extents[longer].length > most && canBeHalved(longer))
             return split(q, longer);
+        isSharp = high * radius > 1;
     }
-    if (isBent || most < finest) {
-        result.isComplete = false;
-        most = h;
-    }
-    add(q, most < h ? most : 0);
+    if (isSharp) result.isComplete = false;
+    add(q, most < h && !isSharp ? most : 0);
 }
 
 /// Adds the two triangles that a piece consists of, and how long edges may be there if that is less
