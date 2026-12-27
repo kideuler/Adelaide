@@ -513,6 +513,43 @@ TEST(Solids, DivideEachOther)
     }
 }
 
+TEST(Solids, WithCrescents)
+{
+    // One circle touches the other one from inside. Near that point a chord of the outer one cuts
+    // through the inner one, unless it is much shorter than the chords of that.
+    for (const double r : {0.5, 0.8, 0.9, 0.98})
+        for (const double h : {0.3, 0.1}) {
+            SCOPED_TRACE("r " + std::to_string(r) + ", h " + std::to_string(h));
+            const TopoDS_Shape solid =
+                without(rod(at(0, 0, 0), 1, 0.5), rod(at(1 - r, 0, 0), r, 0.5));
+            const TriMesh mesh = triangulate(solid, h);
+            checkSurface(mesh, ANY, true);
+            for (const MaterialFace& f : facesOf(solid)) {
+                EXPECT_NEAR(areas(mesh)[f.matID], areaOf(f.face), 0.3 * h * h);
+            }
+        }
+}
+
+TEST(Solids, ThatTouchInTheMiddleOfAFace)
+{
+    // Open CASCADE knows these points, but does not always tell where on the faces they are.
+    const TopoDS_Shape shape = fused({box(-1, -1, -1, 2, 2, 2), ball(0, 0, 0, 1)});
+    for (const double h : {0.5, 0.2}) {
+        SCOPED_TRACE(h);
+        const TriMesh mesh = triangulate(shape, h);
+        checkSurface(mesh, ANY, true);
+        checkSolids(mesh, shape, 0.2 * h * h);
+        for (const Point3 p : {Point3{1, 0, 0}, Point3{0, 1, 0}, Point3{0, 0, 1}, Point3{-1, 0, 0},
+                               Point3{0, -1, 0}, Point3{0, 0, -1}}) {
+            std::set<int> faces;
+            for (std::size_t k = 0; k < mesh.triangles.size(); ++k)
+                for (const int v : mesh.triangles[k])
+                    if (length(mesh.points[v], p) < 1e-6) faces.insert(mesh.matID[k]);
+            EXPECT_EQ(faces.size(), 2u) << p.x << ", " << p.y << ", " << p.z;
+        }
+    }
+}
+
 TEST(Solids, WithAHundredHoles)
 {
     NCollection_List<TopoDS_Shape> plate, holes;

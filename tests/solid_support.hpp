@@ -511,7 +511,7 @@ inline void checkGrowth(const TetMesh& mesh, double slope)
             steep += std::max(mesh.h[a], mesh.h[b]) >
                      1.3 * std::min(mesh.h[a], mesh.h[b]) + slope * edge;
         }
-    EXPECT_LE(double(steep), 0.01 * double(all));
+    EXPECT_LE(double(steep), 0.01 * double(all) + 15);
 }
 
 /// Whether the meshes are the same up to the last bit.

@@ -12,6 +12,7 @@
 #include <NCollection_Array1.hxx>
 #include <Precision.hxx>
 #include <Standard_Failure.hxx>
+#include <Standard_NoSuchObject.hxx>
 #include <Standard_OutOfMemory.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
@@ -110,22 +111,6 @@ bool isInTheWay(const std::vector<Vec2>& points, const Segment& s, const Segment
     return std::max(atC, atD) >= 0 && std::min(atC, atD) <= length2;
 }
 
-/// The segments with others in the way.
-std::vector<int> findCrossings(const std::vector<Vec2>& points,
-                               const std::vector<Segment>& segments)
-{
-    std::vector<int> all(segments.size()), found;
-    for (std::size_t k = 0; k < all.size(); ++k) all[k] = int(k);
-    const auto stripOf = [&](int k) { return Strip{points[segments[k].a], points[segments[k].b]}; };
-    const StripTree tree(all, stripOf);
-    for (const int k : all)
-        if (tree.anyNear(stripOf(k), [&](int i) {
-                return all[i] != k && isInTheWay(points, segments[k], segments[all[i]]);
-            }))
-            found.push_back(k);
-    return found;
-}
-
 /// Tells in terms of the CAD model what is wrong with a face.
 Error explain(const Error& e, int face, bool areSeveral)
 {
@@ -219,10 +204,14 @@ private:
                const CadEdge& curve) const;
     int pointAt(Face& face, int place, Vec2 x) const;
     void closeGaps(Face& face) const;
-    void addVertices(Face& face, const TopoDS_Face& shape) const;
+    void addVertices(Face& face, const TopoDS_Face& shape, Vec2 low) const;
     Cuts start(const Sizes& sizes) const;
     Vec2 uvAt(const Use& use, const CadEdge& edge, double along) const;
     Polygon polygonOf(const Face& face, const Cuts& cuts) const;
+    std::function<Vec2(double)> curveOf(const Face& face, const Cuts& cuts, const Polygon& polygon,
+                                        int k) const;
+    bool isCutOff(const Face& face, const Cuts& cuts, const Polygon& polygon, int k, int i) const;
+    std::vector<int> coarseOnes(const Face& face, const Cuts& cuts, const Polygon& polygon) const;
     bool mark(Cuts& cuts, int edge, int node) const;
     void halve(Cuts& cuts, int edge) const;
     void separate(Cuts& cuts, std::vector<bool>& isOpen, std::vector<bool>& isNew) const;
@@ -484,7 +473,7 @@ void Shell::addFace(const MaterialFace& f, const Cuts& cuts)
                        [](const Use& use) { return use.isAtPole && use.start == use.end; }),
         face.uses.end());
     closeGaps(face);
-    addVertices(face, shape);
+    addVertices(face, shape, low);
 
     const BRepAdaptor_Surface surface(shape, false);
     switch (surface.GetType()) {
@@ -551,14 +540,31 @@ void Shell::closeGaps(Face& face) const
         }
 }
 
-/// The mesh gets a point at each vertex in the middle of a face.
-void Shell::addVertices(Face& face, const TopoDS_Face& shape) const
+/// The mesh gets a point at each vertex in the middle of a face. `low` is the lower corner of the
+/// box around the face.
+void Shell::addVertices(Face& face, const TopoDS_Face& shape, Vec2 low) const
 {
     for (TopExp_Explorer it(shape, TopAbs_VERTEX, TopAbs_EDGE); it.More(); it.Next()) {
         if (it.Current().Orientation() == TopAbs_EXTERNAL) continue;
         const TopoDS_Vertex vertex = TopoDS::Vertex(it.Current());
-        pointAt(face, first_[vertices_.FindIndex(vertex) - 1],
-                toVec2(BRep_Tool::Parameters(vertex, shape)));
+        const int place = first_[vertices_.FindIndex(vertex) - 1];
+        try {
+            pointAt(face, place, toVec2(BRep_Tool::Parameters(vertex, shape)));
+        } catch (const Standard_NoSuchObject&) {
+            // Nobody has noted where on the surface it is, for example where another solid touches
+            // the face there.
+            constexpr int LOOKS = 32;
+            const auto away = [&](Vec2 x) { return norm(face.surface(x).p - points_[place]); };
+            Vec2 x = low;
+            for (int i = 0; i < LOOKS; ++i)
+                for (int j = 0; j < LOOKS; ++j) {
+                    const Vec2 next =
+                        low + 1.0 / LOOKS * Vec2{(i + 0.5) * face.size.x, (j + 0.5) * face.size.y};
+                    if (away(next) < away(x)) x = next;
+                }
+            x = closestTo(face.surface, points_[place], x).value_or(x);
+            if (away(x) <= 2 * BRep_Tool::Tolerance(vertex)) pointAt(face, place, x);
+        }
     }
 }
 
@@ -642,6 +648,70 @@ Shell::Polygon Shell::polygonOf(const Face& face, const Cuts& cuts) const
     return polygon;
 }
 
+/// The curve of piece k from its first end on.
+std::function<Vec2(double)> Shell::curveOf(const Face& face, const Cuts& cuts,
+                                           const Polygon& polygon, int k) const
+{
+    const auto [number, node] = polygon.pieces[k];
+    const Use& use = face.uses[number];
+    const double from = cuts.nodes[use.edge][node].along, to = cuts.nodes[use.edge][node + 1].along;
+    const Vec2 start = polygon.part.points[polygon.part.segments[k].a];
+    return [&, from, to, start](double part) {
+        return uvAt(use, *cuts.edges[use.edge], from + part * (to - from)) - start;
+    };
+}
+
+/// Whether an end of segment i is between segment k and its curve. It is enough if the segment
+/// takes nine tenths of the space between the two.
+bool Shell::isCutOff(const Face& face, const Cuts& cuts, const Polygon& polygon, int k, int i) const
+{
+    if (face.uses[polygon.pieces[k].first].isStraight) return false;
+    const Segment &s = polygon.part.segments[k], &other = polygon.part.segments[i];
+    const std::vector<Vec2>& points = polygon.part.points;
+    const Vec2 d = points[s.b] - points[s.a];
+    for (const int end : {other.a, other.b}) {
+        const Vec2 x = points[end] - points[s.a];
+        const double place = dot(x, d);
+        if (end == s.a || end == s.b || !(place > 0 && place < dot(d, d))) continue;
+        const auto curve = curveOf(face, cuts, polygon, k);
+        double from = 0, to = 1;
+        for (int step = 0; step < 24; ++step) {
+            const double middle = 0.5 * (from + to);
+            (dot(curve(middle), d) < place ? from : to) = middle;
+        }
+        const double height = cross(d, x) / cross(d, curve(from));
+        if (height > -0.1 && height <= 1) return true;
+    }
+    return false;
+}
+
+/// The segments that need another point, because something is between them and their curves.
+std::vector<int> Shell::coarseOnes(const Face& face, const Cuts& cuts, const Polygon& polygon) const
+{
+    const std::vector<Vec2>& points = polygon.part.points;
+    const std::vector<Segment>& segments = polygon.part.segments;
+    std::vector<int> all(segments.size()), coarse;
+    for (std::size_t k = 0; k < all.size(); ++k) all[k] = int(k);
+    const auto stripOf = [&](int k) { return Strip{points[segments[k].a], points[segments[k].b]}; };
+    const StripTree tree(all, stripOf);
+    for (const int k : all) {
+        if (face.uses[polygon.pieces[k].first].isStraight) continue;
+        Strip strip = stripOf(k);
+        const Vec2 half = 0.5 * (strip.b - strip.a);
+        strip.reach = 1.2 * norm(curveOf(face, cuts, polygon, k)(0.5) - half);
+        // If two circles touch from inside, only the outer one needs more points. If the pieces of
+        // both always were as long as before in relation to the others, nothing would change.
+        if (tree.anyNear(strip, [&](int j) {
+                const int i = all[j];
+                return i != k && (isCutOff(face, cuts, polygon, k, i) ||
+                                  (isInTheWay(points, segments[k], segments[i]) &&
+                                   !isCutOff(face, cuts, polygon, i, k)));
+            }))
+            coarse.push_back(k);
+    }
+    return coarse;
+}
+
 /// Marks a piece that needs another point. Returns whether it can get one.
 bool Shell::mark(Cuts& cuts, int edge, int node) const
 {
@@ -651,6 +721,8 @@ bool Shell::mark(Cuts& cuts, int edge, int node) const
     if (start.halvings >= maxHalvings_ || middle == from || middle == to ||
         cuts.places.size() > cuts.most)
         return false;
+    // Closer places are the same one for Open CASCADE.
+    if (to - from <= 2 * Precision::Confusion()) return false;
     return start.isCoarse = true;
 }
 
@@ -685,10 +757,9 @@ void Shell::separate(Cuts& cuts, std::vector<bool>& isOpen, std::vector<bool>& i
             if (std::all_of(uses.begin(), uses.end(), [](const Use& u) { return u.isStraight; }))
                 continue;
             const Polygon polygon = polygonOf(faces_[f], cuts);
-            for (const int k : findCrossings(polygon.part.points, polygon.part.segments)) {
+            for (const int k : coarseOnes(faces_[f], cuts, polygon)) {
                 const auto [use, node] = polygon.pieces[k];
-                if (!uses[use].isStraight && mark(cuts, uses[use].edge, node))
-                    changed.insert(uses[use].edge);
+                if (mark(cuts, uses[use].edge, node)) changed.insert(uses[use].edge);
             }
         }
         for (const int edge : changed) {
