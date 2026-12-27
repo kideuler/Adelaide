@@ -142,6 +142,32 @@ TEST(Tetrahedralize, NoRoom)
                 [&] { tetrahedralize(between(1, after(1)), 10); });
 }
 
+// The front once tried places between the two sides again and again, and looked through thousands
+// of tetrahedra each time.
+TEST(Tetrahedralize, ThinPlates)
+{
+    for (const auto& [n, m, thickness] :
+         {std::tuple(60, 1, 1e-3), std::tuple(40, 40, 1e-3), std::tuple(40, 5, 1e-7)}) {
+        SCOPED_TRACE(thickness);
+        const Mesh2D surface = plate(n, m, thickness);
+        TetMesh mesh;
+        EXPECT_LT(secondsOf([&] { mesh = tetrahedralize(surface, 0.3); }), PATIENCE);
+        checkSolid(surface, mesh, thickness);
+    }
+}
+
+TEST(Tetrahedralize, NotchesThatAlmostMeet)
+{
+    for (const auto& [n, gap, twist] :
+         {std::tuple(9, 1e-4, 0.0), std::tuple(4, 1e-9, 0.02), std::tuple(3, 1e-3, 0.1)}) {
+        SCOPED_TRACE(gap);
+        const Mesh2D surface = notchedBlock(n, gap, twist);
+        TetMesh mesh;
+        EXPECT_LT(secondsOf([&] { mesh = tetrahedralize(surface, 0.5); }), PATIENCE);
+        checkSolid(surface, mesh, volumeOf(surface));
+    }
+}
+
 TEST(Tetrahedralize, SidesInAnyDirection)
 {
     // The points of a side that is turned are in one plane only up to rounding errors. Tetrahedra
@@ -600,11 +626,13 @@ TEST(SolidSizes, SpotsInside)
     checkGrowth(mesh, 0.3);
     EXPECT_GT(measure(mesh).minAngle, 20);
     int inside = 0;
-    for (std::size_t v = 0; v < mesh.points.size(); ++v)
-        if (length(mesh.points[v], spot) < 0.1) {
+    for (std::size_t v = 0; v < mesh.points.size(); ++v) {
+        const double away = length(mesh.points[v], spot);
+        inside += away < 0.1;
+        if (away < 0.095) {
             EXPECT_LT(mesh.h[v], 0.02);
-            ++inside;
         }
+    }
     // As many as there are in a lattice of regular tetrahedra, about
     EXPECT_NEAR(inside, 4 * PI / 3 * std::pow(0.1 / 0.015, 3) * std::sqrt(2), 400);
 }

@@ -228,6 +228,17 @@ TEST(RandomTetrahedra, ThinLayers)
     });
 }
 
+TEST(RandomTetrahedra, Sheets)
+{
+    runCases(100, [](Random& random) {
+        const Mesh2D surface = anySheet(random, 15);
+        const TetMesh mesh = tetrahedralize(surface, random.size(0.05, 1));
+        checkSource(surface, mesh);
+        checkSolid(mesh, volumeOf(mesh));
+        EXPECT_NEAR(volumeOf(mesh), volumeOf(surface), 1e-12);
+    });
+}
+
 /// Functions of all kinds. The solid has about the size 1 and is around the origin.
 std::function<double(Point3)> anySize(Random& random, bool& isNoise)
 {

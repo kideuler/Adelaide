@@ -4,10 +4,44 @@
 
 #include "point3.hpp"
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
 namespace adelaide::detail {
+
+/// The digits of a number to the base 2^32, the smallest first. Up to 14 of them need no memory
+/// from the heap.
+class Digits {
+public:
+    std::size_t size() const { return size_; }
+    std::uint32_t* data() { return many_.empty() ? few_.data() : many_.data(); }
+    const std::uint32_t* data() const { return many_.empty() ? few_.data() : many_.data(); }
+    /// This many digits. All of them are 0.
+    void reset(std::size_t size)
+    {
+        size_ = size;
+        if (size > few_.size())
+            many_.assign(size, 0);
+        else {
+            many_.clear();
+            few_.fill(0);
+        }
+    }
+    /// Removes digits at both ends.
+    void cut(std::size_t first, std::size_t last)
+    {
+        std::copy(data() + first, data() + size_ - last, data());
+        size_ -= first + last;
+    }
+
+private:
+    std::size_t size_ = 0;
+    std::array<std::uint32_t, 14> few_{};
+    std::vector<std::uint32_t> many_; // all of them if there are more than that
+};
 
 /// A whole number times a power of 2^32. It can have any number of digits.
 class Big {
@@ -24,6 +58,8 @@ public:
     /// The double that is closest to a / b, or one of the two around it. It is the quotient itself
     /// if a double can hold that.
     friend double quotient(const Big& a, const Big& b);
+    /// a / b with a relative error of less than 1e-15
+    friend double ratio(const Big& a, const Big& b);
 
 private:
     static Big sum(const Big& a, const Big& b, int signOfB);
@@ -31,12 +67,16 @@ private:
     int end() const { return exponent_ + int(digits_.size()); }
     std::uint32_t digit(int place) const // counts 2^(32 place)
     {
-        return place < exponent_ || place >= end() ? 0 : digits_[std::size_t(place - exponent_)];
+        return place < exponent_ || place >= end() ? 0 : digits_.data()[place - exponent_];
+    }
+    bool isOne() const
+    {
+        return digits_.size() == 1 && digits_.data()[0] == 1 && exponent_ == 0 && sign_ > 0;
     }
     void trim();
 
-    std::vector<std::uint32_t> digits_; // the smallest first. Neither the first nor the last is 0
-    int exponent_ = 0;                  // the place of the first digit
+    Digits digits_;    // neither the first nor the last is 0
+    int exponent_ = 0; // the place of the first digit
     int sign_ = 0;
 };
 

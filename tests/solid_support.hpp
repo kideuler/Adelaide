@@ -173,6 +173,130 @@ inline Mesh2D torus(int n, int m, double R = 1, double r = 0.35)
     return surface;
 }
 
+/// A plate of 1 x 1 with n x n squares below and m x m above, each of them cut in two.
+inline Mesh2D plate(int n, int m, double thickness)
+{
+    Mesh2D surface;
+    const auto below = [n](int i, int j) { return i * (n + 1) + j; };
+    const auto above = [n, m](int i, int j) { return (n + 1) * (n + 1) + i * (m + 1) + j; };
+    for (const auto& [k, z] : {std::pair(n, 0.0), std::pair(m, thickness)})
+        for (int i = 0; i <= k; ++i)
+            for (int j = 0; j <= k; ++j)
+                surface.points.push_back({double(i) / k, double(j) / k, z});
+    const auto squares = [&](int k, const auto& at, bool isUp) {
+        for (int i = 0; i < k; ++i)
+            for (int j = 0; j < k; ++j) {
+                std::array<int, 4> v{at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)};
+                if (!isUp) std::swap(v[1], v[3]);
+                const int first = (i + j) % 2;
+                surface.facets.push_back({v[first], v[first + 1], v[first + 2], isUp});
+                surface.facets.push_back({v[first], v[first + 2], v[(first + 3) % 4], isUp});
+            }
+    };
+    squares(n, below, false);
+    squares(m, above, true);
+    // Counter-clockwise around it, the two rows of points at a side in step with each other
+    const auto side = [&](const auto& low, const auto& high) {
+        for (int i = 0, j = 0; i < n || j < m;)
+            if (j == m || (i < n && (2 * i + 1) * m <= (2 * j + 1) * n)) {
+                surface.facets.push_back({low(i), low(i + 1), high(j), 2});
+                ++i;
+            } else {
+                surface.facets.push_back({low(i), high(j + 1), high(j), 2});
+                ++j;
+            }
+    };
+    side([&](int k) { return below(k, 0); }, [&](int k) { return above(k, 0); });
+    side([&](int k) { return below(n, k); }, [&](int k) { return above(m, k); });
+    side([&](int k) { return below(n - k, n); }, [&](int k) { return above(m - k, m); });
+    side([&](int k) { return below(0, n - k); }, [&](int k) { return above(0, m - k); });
+    return surface;
+}
+
+/// A thin plate with up to k x k squares on each side, more or less bent, and turned.
+inline Mesh2D anySheet(Random& random, int k)
+{
+    const auto number = [&] { return 1 + random.below(random.oneIn(2) ? k : 4); };
+    const int n = number(), m = number(), least = std::min(n, m);
+    const double thickness = random.size(1e-9, 0.1);
+    Mesh2D surface = plate(n, m, thickness);
+    if (random.oneIn(2))
+        for (Point3& p : surface.points)
+            for (double* const x : {&p.x, &p.y})
+                if (std::min({p.x, p.y, 1 - p.x, 1 - p.y}) > 0)
+                    *x += random.number(-0.2, 0.2) / (p.z == 0 ? n : m);
+    // The large squares of one side must not get through the other one.
+    const double bend = random.oneIn(3) ? 0 : std::min(0.5, thickness * least * least),
+                 a = random.number(-bend, bend), b = random.number(-bend, bend),
+                 c = random.number(-bend, bend);
+    const double turn = random.oneIn(2) ? 0 : random.number(0, 2 * PI);
+    return mapped(std::move(surface), [&](Point3 p) {
+        p.z += 0.5 * (a * p.x * p.x + b * p.x * p.y + c * p.y * p.y);
+        p = {std::cos(turn) * p.x - std::sin(turn) * p.y,
+             std::sin(turn) * p.x + std::cos(turn) * p.y, p.z};
+        return Point3{p.x, std::cos(turn) * p.y - std::sin(turn) * p.z,
+                      std::sin(turn) * p.y + std::cos(turn) * p.z};
+    });
+}
+
+/// A block with n notches from above, and n from below at a right angle to them, whose tips miss
+/// each other by `gap`. With a twist these tips are lines on two saddles, else in two planes.
+inline Mesh2D notchedBlock(int n, double gap, double twist = 0)
+{
+    const double side = n + 1, top = 1 + std::abs(twist) * side * side / 4, w = 0.1;
+    Mesh2D surface;
+    std::map<std::array<double, 3>, int> index;
+    for (const bool isAbove : {true, false}) {
+        // The lower half is the upper one turned around, with the twist in the other direction.
+        const auto add =
+            [&](std::initializer_list<Point3> polygon) { // a fan around its first corner
+                std::vector<int> v;
+                for (Point3 p : polygon) {
+                    if (!isAbove) p = {p.y, p.x, -p.z};
+                    const auto [it, isNew] =
+                        index.emplace(std::array{p.x, p.y, p.z}, int(index.size()));
+                    if (isNew) surface.points.push_back(p);
+                    v.push_back(it->second);
+                }
+                for (std::size_t k = 2; k < v.size(); ++k)
+                    surface.facets.push_back({v[0], v[k - 1], v[k]});
+            };
+        const auto tip = [&](int k, double y) {
+            const double t = isAbove ? twist : -twist;
+            return Point3{double(k), y, t * (k - side / 2) * (y - side / 2) + gap / 2};
+        };
+        const auto left = [&](int k) { return k == 0 ? 0 : k + w; };         // the ends of the
+        const auto right = [&](int k) { return k == n ? side : k + 1 - w; }; // k-th strip above
+        for (int k = 0; k <= n; ++k) {
+            add({{left(k), 0, top},
+                 {right(k), 0, top},
+                 {right(k), side, top},
+                 {left(k), side, top}});
+            if (k < n) {
+                const Point3 a = tip(k + 1, 0), b = tip(k + 1, side);
+                add({a, b, {right(k), side, top}, {right(k), 0, top}});
+                add({b, a, {left(k + 1), 0, top}, {left(k + 1), side, top}});
+            }
+        }
+        for (const double y : {0.0, side}) {
+            const auto wall = [&](Point3 a, Point3 b, Point3 c) {
+                if (y == 0)
+                    add({a, b, c});
+                else
+                    add({a, c, b});
+            };
+            const Point3 a{0, y, -top}, b{side, y, -top};
+            for (int k = 0; k <= n; ++k) {
+                const Point3 from = k == 0 ? a : tip(k, y), to = k == n ? b : tip(k + 1, y);
+                wall(from, to, {right(k), y, top});
+                wall(from, {right(k), y, top}, {left(k), y, top});
+                if (k > 0) wall(a, to, from);
+            }
+        }
+    }
+    return surface;
+}
+
 /// Some solids that share walls: groups of tetrahedra of a random mesh, stretched and sheared. The
 /// materials are 1, 2, ... and all facets name them.
 inline Mesh2D cells(Random& random, int points, int materials)

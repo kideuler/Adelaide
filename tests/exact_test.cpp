@@ -18,13 +18,18 @@ namespace {
 int signOf(double x) { return (x > 0) - (x < 0); }
 
 /// The predicates, straight from their definition.
-int orientReference(Point3 a, Point3 b, Point3 c, Point3 d)
+Big volumeReference(Point3 a, Point3 b, Point3 c, Point3 d)
 {
     const auto minus = [](double p, double q) { return Big(p) - Big(q); };
     const Big ux = minus(b.x, a.x), uy = minus(b.y, a.y), uz = minus(b.z, a.z);
     const Big vx = minus(c.x, a.x), vy = minus(c.y, a.y), vz = minus(c.z, a.z);
     const Big wx = minus(d.x, a.x), wy = minus(d.y, a.y), wz = minus(d.z, a.z);
-    return (ux * (vy * wz - vz * wy) + uy * (vz * wx - vx * wz) + uz * (vx * wy - vy * wx)).sign();
+    return ux * (vy * wz - vz * wy) + uy * (vz * wx - vx * wz) + uz * (vx * wy - vy * wx);
+}
+
+int orientReference(Point3 a, Point3 b, Point3 c, Point3 d)
+{
+    return volumeReference(a, b, c, d).sign();
 }
 
 int insphereReference(Point3 a, Point3 b, Point3 c, Point3 d, Point3 e)
@@ -97,6 +102,32 @@ TEST(Exact, SumsKeepWhatIsFarBelowTheRest)
     EXPECT_EQ((Big() * huge).sign(), 0);
     EXPECT_EQ(Big(5e-324).sign(), 1);
     EXPECT_EQ(quotient(Big(5e-324) * huge, huge), 5e-324);
+}
+
+// Up to a certain number of digits there is no memory from the heap.
+TEST(Exact, NumbersOfAnyLength)
+{
+    Random random(7);
+    for (int i = 0; i < 20000; ++i) {
+        const auto any = [&] {
+            Big x = random.number(-1, 1);
+            for (int k = random.below(12); k > 0; --k)
+                x = random.oneIn(2) ? x * Big(random.number(-1, 1))
+                                    : x + Big(random.number(-1, 1) * random.size(1e-20, 1e20));
+            return x;
+        };
+        const Big a = any(), b = any(), c = any();
+        ASSERT_EQ(((a + b) * (a - b) - (a * a - b * b)).sign(), 0);
+        ASSERT_EQ((a * (b + c) - c * a - b * a).sign(), 0);
+        ASSERT_EQ((a + b - a).sign(), b.sign());
+        Big copy = a;
+        copy = copy * b;
+        ASSERT_EQ((copy - b * a).sign(), 0);
+        if (b.sign() != 0) {
+            ASSERT_NEAR(quotient(a * b, b * b) / quotient(a, b), 1, 1e-15);
+            ASSERT_NEAR(ratio(a, b) / quotient(a, b), 1, 1e-15);
+        }
+    }
 }
 
 TEST(Exact, QuotientIsOneOfTheTwoDoublesAroundIt)
@@ -183,6 +214,79 @@ TEST(Predicates3, InsphereMatchesTheDefinition)
     }
     EXPECT_GT(all, 50000);
     EXPECT_GT(zeros, 5000);
+}
+
+// Some corners are so far away that all other distances are nothing against that. On the grid many
+// points are just on the border of the half space.
+TEST(Predicates3, SpheresThroughCornersFarAway)
+{
+    Random random(8);
+    int zeros = 0;
+    for (int i = 0; i < 50000; ++i) {
+        const double unit = i % 3 == 0 ? 1 : random.size(1e-30, 1e30);
+        const int range = 1 + random.below(6);
+        const auto any = [&] {
+            const auto x = [&] { return unit * (random.below(2 * range + 1) - range); };
+            return Point3{x(), x(), x()};
+        };
+        std::array<Point3, 4> p{any(), any(), any(), any()};
+        const Point3 e = any();
+        const int side = orientReference(p[0], p[1], p[2], p[3]);
+        if (side == 0) continue;
+        if (side < 0) std::swap(p[0], p[1]);
+        std::array<bool, 4> isFar{};
+        while (!isFar[0] && !isFar[1] && !isFar[2] && !isFar[3])
+            for (bool& x : isFar) x = random.oneIn(2);
+        if (isFar[0] && isFar[1] && isFar[2] && isFar[3]) continue;
+
+        // The linear function that is 1 at the corners far away and 0 at the others
+        Big value;
+        for (int k = 0; k < 4; ++k) {
+            if (!isFar[k]) continue;
+            std::array<Point3, 4> q = p;
+            q[k] = e;
+            value = value + volumeReference(q[0], q[1], q[2], q[3]);
+        }
+        const int expected = value.sign();
+        zeros += expected == 0;
+        ASSERT_EQ(signOf(inHalfSpace(p[0], p[1], p[2], p[3], e, isFar)), expected);
+        ASSERT_EQ(signOf(inHalfSpace(p[1], p[2], p[0], p[3], e,
+                                     {isFar[1], isFar[2], isFar[0], isFar[3]})),
+                  expected);
+    }
+    EXPECT_GT(zeros, 1000);
+}
+
+TEST(Predicates3, EstimatesAreNotFartherOffThanTheySay)
+{
+    Random random(9);
+    int decided = 0;
+    for (int i = 0; i < 50000; ++i) {
+        // Exact points, of which only the rounded positions are known. They can be far away, and
+        // almost in one plane.
+        const double away = random.oneIn(2) ? 0 : random.size(1, 1e12);
+        const double height = random.size(1e-18, 1);
+        std::array<ExactPoint, 4> p;
+        for (ExactPoint& q : p) {
+            const auto x = [&](double size) {
+                return Big(away) + Big(random.number(-size, size)) +
+                       Big(random.number(-size, size) * 1e-20);
+            };
+            q = {x(1), x(1), x(height), Big(1)};
+        }
+        const auto minus = [&](int k) {
+            return std::array{p[k].x - p[0].x, p[k].y - p[0].y, p[k].z - p[0].z};
+        };
+        const auto u = minus(1), v = minus(2), w = minus(3);
+        const Big volume = u[0] * (v[1] * w[2] - v[2] * w[1]) + u[1] * (v[2] * w[0] - v[0] * w[2]) +
+                           u[2] * (v[0] * w[1] - v[1] * w[0]);
+        const Estimate e = estimate(rounded(p[0]), rounded(p[1]), rounded(p[2]), rounded(p[3]));
+        const Big off = volume - Big(e.volume);
+        ASSERT_LE((off - Big(e.error)).sign(), 0);
+        ASSERT_GE((off + Big(e.error)).sign(), 0);
+        decided += std::abs(e.volume) > e.error;
+    }
+    EXPECT_GT(decided, 25000); // they would be of no use if they said too little
 }
 
 TEST(Predicates3, SignsAreAsDocumented)

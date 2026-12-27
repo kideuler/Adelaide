@@ -3,6 +3,8 @@
 
 #include "point3.hpp"
 
+#include <array>
+
 namespace adelaide::detail {
 
 // The slow paths, taken when rounding could have changed the sign.
@@ -53,5 +55,20 @@ inline double insphere(Point3 a, Point3 b, Point3 c, Point3 d, Point3 e)
         c2 * (sdz * sab + saz * sbd + sbz * sda) + d2 * (saz * sbc + sbz * sac + scz * sab);
     return std::abs(det) > 1.8e-15 * size + 1e-220 ? det : insphereAdapt(a, b, c, d, e);
 }
+
+/// The same as `insphere`, but the marked corners, one to three of them, count as infinitely far
+/// away. Then the inside of the sphere is a half space. The border of that is parallel to the lines
+/// between them, and goes through the other corners.
+double inHalfSpace(Point3 a, Point3 b, Point3 c, Point3 d, Point3 e,
+                   const std::array<bool, 4>& isFar);
+
+/// Twice the area of triangle abc as a vector, on the side from which it looks counter-clockwise,
+/// and its product with ad. That is the value of `orient`.
+struct Estimate {
+    Point3 normal;
+    double volume;
+    double error; ///< The volume is not farther off, even if all coordinates have been rounded.
+};
+Estimate estimate(Point3 a, Point3 b, Point3 c, Point3 d);
 
 } // namespace adelaide::detail

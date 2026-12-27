@@ -93,16 +93,8 @@ double Tets::orientExactly(int a, int b, int c, int d) const
     const Vertex &A = V[a], &B = V[b], &C = V[c], &D = V[d];
     if (!A.isExact && !B.isExact && !C.isExact && !D.isExact)
         return detail::orient(A.p, B.p, C.p, D.p);
-    // The rounded positions are often good enough. Each coordinate can be wrong in its last digit.
-    const Point3 u = B.p - A.p, v = C.p - A.p, w = D.p - A.p;
-    const double det = dot(u, cross(v, w));
-    double largest = 0, apart = 0;
-    for (const Point3& p : {A.p, B.p, C.p, D.p})
-        largest = std::max({largest, std::abs(p.x), std::abs(p.y), std::abs(p.z)});
-    for (const Point3& p : {u, v, w})
-        apart = std::max({apart, std::abs(p.x), std::abs(p.y), std::abs(p.z)});
-    const double error = 6 * 8e-16 * apart * apart * apart + 2e-14 * largest * apart * apart;
-    if (std::abs(det) > error + 1e-250) return det;
+    const auto [normal, volume, error] = estimate(A.p, B.p, C.p, D.p);
+    if (std::abs(volume) > error) return volume;
     return orientExact(exact(a), exact(b), exact(c), exact(d));
 }
 
@@ -112,6 +104,16 @@ bool Tets::isInSphere(int t, int p) const
     if (!exact_.empty() &&
         (V[p].isExact || V[c[0]].isExact || V[c[1]].isExact || V[c[2]].isExact || V[c[3]].isExact))
         return false;
+    // The corners of the box count as infinitely far away. Otherwise some flat triangles of the
+    // convex hull would not be in the mesh.
+    std::array<bool, 4> isFar;
+    for (std::size_t i = 0; i < 4; ++i) isFar[i] = V[c[i]].kind == Kind::Box;
+    if (const int number = isFar[0] + isFar[1] + isFar[2] + isFar[3]; number == 4)
+        return true;
+    else if (number > 0)
+        if (const double s = inHalfSpace(at(c[0]), at(c[1]), at(c[2]), at(c[3]), at(p), isFar);
+            s != 0)
+            return s > 0;
     const double s = insphere(at(c[0]), at(c[1]), at(c[2]), at(c[3]), at(p));
     if (s != 0) return s > 0;
     // Now it is as if every point were lifted a tiny bit out of space, those with high numbers far
@@ -174,24 +176,40 @@ const std::vector<int>& Tets::star(int v)
     return star_;
 }
 
+/// Goes on from a tetrahedron at a to the next one there, towards b. Returns false if this is the
+/// one into which the line goes.
+bool Tets::turnToward(Walk& walk, int a, int b)
+{
+    auto& [t, arrived] = walk;
+    if (t == NONE || T[t].has(b)) return false;
+    const int own = T[t].indexOf(a);
+    const int start = dice.below(3); // random choices keep it from going in circles
+    for (int k = 0; k < 3; ++k) {
+        const int i = (own + 1 + (start + k) % 3) & 3;
+        if (i == arrived || orient(T[t].face(i), b) >= 0) continue;
+        const Link link = T[t].n[i];
+        walk = link.isEnd() ? Walk{NONE} : Walk{link.tet(), link.face()};
+        return true;
+    }
+    return false;
+}
+
 int Tets::toward(int a, int b)
 {
-    // This walks around a. Random choices keep it from going in circles.
-    int t = V[a].tet, arrived = NONE;
-    while (t != NONE && !T[t].has(b)) {
-        const int own = T[t].indexOf(a), start = dice.below(3);
-        int way = NONE;
-        for (int k = 0; k < 3 && way == NONE; ++k) {
-            const int i = (own + 1 + (start + k) % 3) & 3;
-            if (i != arrived && orient(T[t].face(i), b) < 0) way = i;
-        }
-        if (way == NONE) return t;
-        const Link link = T[t].n[way];
-        if (link.isEnd()) return NONE;
-        t = link.tet();
-        arrived = link.face();
+    Walk walk{V[a].tet};
+    while (turnToward(walk, a, b)) {
     }
-    return t;
+    return walk.t;
+}
+
+int Tets::between(int a, int b)
+{
+    // At the same time, because one of them can have thousands of tetrahedra.
+    Walk fromA{V[a].tet}, fromB{V[b].tet};
+    for (;;) {
+        if (!turnToward(fromA, a, b)) return fromA.t;
+        if (!turnToward(fromB, b, a)) return fromB.t;
+    }
 }
 
 int Tets::findFace(int a, int b, int c)
@@ -370,8 +388,14 @@ bool Tets::replace(const std::vector<int>& old, const std::vector<Corners>& fres
     return true;
 }
 
-bool Tets::dig(int p, int t, const std::vector<int>& force, std::size_t most)
+bool Tets::dig(int p, int t, const std::vector<int>& force, std::size_t most, const Face* floor)
 {
+    const bool isAbove = floor && orient(*floor, p) > 0;
+    const auto isBelow = [&](int u) {
+        for (const int v : T[u].v)
+            if (const double x = orient(*floor, v); isAbove ? x < 0 : x > 0) return true;
+        return false;
+    };
     const int in = newStamp(), out = in + 1;
     vanishing_.clear();
     cavity_.assign(1, t);
@@ -387,7 +411,7 @@ bool Tets::dig(int p, int t, const std::vector<int>& force, std::size_t most)
             if (link.isLocked()) continue; // also at the end of the mesh
             const int u = link.tet();
             if (T[u].mark >= in) continue;
-            const bool isIn = isInSphere(u, p);
+            const bool isIn = isInSphere(u, p) && !(floor && isBelow(u));
             T[u].mark = isIn ? in : out;
             if (!isIn) continue;
             if (cavity_.size() >= most) return false;

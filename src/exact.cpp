@@ -2,7 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
+#include <cstring>
 #include <utility>
 
 namespace adelaide::detail {
@@ -12,26 +12,35 @@ namespace adelaide::detail {
 Big::Big(double x) : sign_((x > 0) - (x < 0))
 {
     if (sign_ == 0) return;
-    int exponent;
-    const double part = std::frexp(std::abs(x), &exponent); // |x| = part * 2^exponent
-    auto whole = std::uint64_t(std::ldexp(part, 53));
-    exponent -= 53;
+    // |x| = whole * 2^exponent
+    std::uint64_t bits;
+    std::memcpy(&bits, &x, sizeof bits);
+    const int field = int(bits >> 52 & 0x7ff);
+    const std::uint64_t rest = bits & 0xfffffffffffff;
+    const std::uint64_t whole = field == 0 ? rest : rest | 0x10000000000000;
+    const int exponent = std::max(field, 1) - 1075;
     exponent_ = exponent >= 0 ? exponent / 32 : -((31 - exponent) / 32);
     const int shift = exponent - 32 * exponent_;
     const std::uint64_t low = whole << shift, high = shift > 0 ? whole >> (64 - shift) : 0;
-    digits_ = {std::uint32_t(low), std::uint32_t(low >> 32), std::uint32_t(high)};
+    digits_.reset(3);
+    std::uint32_t* const d = digits_.data();
+    d[0] = std::uint32_t(low);
+    d[1] = std::uint32_t(low >> 32);
+    d[2] = std::uint32_t(high);
     trim();
 }
 
 /// Removes zeros at both ends.
 void Big::trim()
 {
-    while (!digits_.empty() && digits_.back() == 0) digits_.pop_back();
-    std::size_t zeros = 0;
-    while (zeros < digits_.size() && digits_[zeros] == 0) ++zeros;
-    if (zeros > 0) digits_.erase(digits_.begin(), digits_.begin() + std::ptrdiff_t(zeros));
-    exponent_ += int(zeros);
-    if (digits_.empty()) exponent_ = sign_ = 0;
+    const std::uint32_t* const d = digits_.data();
+    const std::size_t n = digits_.size();
+    std::size_t first = 0, last = 0;
+    while (last < n && d[n - 1 - last] == 0) ++last;
+    while (first + last < n && d[first] == 0) ++first;
+    if (first + last > 0) digits_.cut(first, last);
+    exponent_ += int(first);
+    if (digits_.size() == 0) exponent_ = sign_ = 0;
 }
 
 Big Big::operator-() const
@@ -63,14 +72,20 @@ Big Big::sum(const Big& a, const Big& b, int signOfB)
     const Big &large = isSmaller ? b : a, &small = isSmaller ? a : b;
     result.sign_ = isSmaller ? signOfB : a.sign_;
     result.exponent_ = std::min(a.exponent_, b.exponent_);
-    const int n = large.end() - result.exponent_;
-    result.digits_.resize(std::size_t(n) + 1);
+    const std::size_t n = std::size_t(large.end() - result.exponent_);
+    result.digits_.reset(n + 1);
+    std::uint32_t* const d = result.digits_.data();
+    std::copy_n(large.digits_.data(), large.digits_.size(),
+                d + (large.exponent_ - result.exponent_));
+    // From here on d has the digits of `small` or is beyond them.
+    const std::uint32_t* const s = small.digits_.data();
+    const std::size_t from = std::size_t(small.exponent_ - result.exponent_),
+                      size = small.digits_.size();
     std::uint64_t carry = 0;
-    for (int k = 0; k <= n; ++k) {
-        const std::uint64_t x = large.digit(result.exponent_ + k),
-                            y = small.digit(result.exponent_ + k);
+    for (std::size_t k = 0; k < size || carry != 0; ++k) {
+        const std::uint64_t x = d[from + k], y = k < size ? s[k] : 0;
         const std::uint64_t digit = a.sign_ == signOfB ? x + y + carry : x - y - carry;
-        result.digits_[std::size_t(k)] = std::uint32_t(digit);
+        d[from + k] = std::uint32_t(digit);
         carry = digit >> 32 & 1; // after a subtraction all higher bits are 1 if it went below 0
     }
     result.trim();
@@ -81,23 +96,28 @@ Big operator*(const Big& a, const Big& b)
 {
     Big result;
     if (a.sign_ == 0 || b.sign_ == 0) return result;
+    if (a.isOne()) return b;
+    if (b.isOne()) return a;
     result.sign_ = a.sign_ * b.sign_;
     result.exponent_ = a.exponent_ + b.exponent_;
-    result.digits_.resize(a.digits_.size() + b.digits_.size());
-    for (std::size_t i = 0; i < a.digits_.size(); ++i) {
+    const std::size_t n = a.digits_.size(), m = b.digits_.size();
+    result.digits_.reset(n + m);
+    const std::uint32_t *const x = a.digits_.data(), *const y = b.digits_.data();
+    std::uint32_t* const d = result.digits_.data();
+    for (std::size_t i = 0; i < n; ++i) {
         std::uint64_t carry = 0;
-        for (std::size_t j = 0; j < b.digits_.size(); ++j) {
-            carry += std::uint64_t(a.digits_[i]) * b.digits_[j] + result.digits_[i + j];
-            result.digits_[i + j] = std::uint32_t(carry);
+        for (std::size_t j = 0; j < m; ++j) {
+            carry += std::uint64_t(x[i]) * y[j] + d[i + j];
+            d[i + j] = std::uint32_t(carry);
             carry >>= 32;
         }
-        result.digits_[i + b.digits_.size()] = std::uint32_t(carry);
+        d[i + m] = std::uint32_t(carry);
     }
     result.trim();
     return result;
 }
 
-double quotient(const Big& a, const Big& b)
+double ratio(const Big& a, const Big& b)
 {
     if (a.sign_ == 0) return 0;
     // The first digits, as a number between 1 and 2^32, and the place of the first one
@@ -109,20 +129,14 @@ double quotient(const Big& a, const Big& b)
     };
     const auto [x, placeA] = start(a);
     const auto [y, placeB] = start(b);
-    const double q = a.sign_ * b.sign_ * std::ldexp(x / y, 32 * (placeA - placeB));
-    if (!std::isfinite(q)) return q;
-    const auto error = [&](double value) { return a - Big(value) * b; };
-    const int left = error(q).sign() * b.sign_;
-    if (left == 0) return q;
-    // The next ones may be closer: only the first digits have been used.
-    const double infinity = std::numeric_limits<double>::infinity();
-    for (double from = q;;) {
-        const double to = std::nextafter(from, left > 0 ? infinity : -infinity);
-        const int rest = error(to).sign() * b.sign_;
-        if (rest == 0) return to;
-        if (rest != left) return Big::compareSizes(error(to), error(from)) < 0 ? to : from;
-        from = to;
-    }
+    return a.sign_ * b.sign_ * std::ldexp(x / y, 32 * (placeA - placeB));
+}
+
+double quotient(const Big& a, const Big& b)
+{
+    // Only the first digits have been used for q. What is left tells how far off it is.
+    const double q = ratio(a, b);
+    return std::isfinite(q) ? q + ratio(a - Big(q) * b, b) : q;
 }
 
 // ---- Points ----
@@ -134,6 +148,7 @@ Point3 rounded(const ExactPoint& p)
 
 ExactPoint shortened(const ExactPoint& p, double error)
 {
+    if (!(error > 0)) return p;
     const auto shorter = [&](const Big& x) {
         Big result, rest = x;
         for (;;) {
@@ -160,8 +175,8 @@ ExactPoint operator+(const ExactPoint& p, Point3 d)
 Point3 difference(const ExactPoint& a, const ExactPoint& b)
 {
     const Big w = a.w * b.w;
-    return {quotient(b.x * a.w - a.x * b.w, w), quotient(b.y * a.w - a.y * b.w, w),
-            quotient(b.z * a.w - a.z * b.w, w)};
+    return {ratio(b.x * a.w - a.x * b.w, w), ratio(b.y * a.w - a.y * b.w, w),
+            ratio(b.z * a.w - a.z * b.w, w)};
 }
 
 namespace {
@@ -206,13 +221,12 @@ Height heightAbove(const ExactPoint& a, const ExactPoint& b, const ExactPoint& c
     const Vector n{u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x};
     // Divided by the largest number, so that nothing overflows
     const Big* largest = &n.x;
-    double most = 0;
     for (const Big* x : {&n.y, &n.z})
-        if (largest->sign() == 0 || std::abs(quotient(*x, *largest)) > 1) largest = x;
+        if (largest->sign() == 0 || std::abs(ratio(*x, *largest)) > 1) largest = x;
     const Big size = largest->sign() < 0 ? -*largest : *largest;
-    const Point3 normal{quotient(n.x, size), quotient(n.y, size), quotient(n.z, size)};
-    most = norm(normal);
-    const double height = quotient(n.x * d.x + n.y * d.y + n.z * d.z, size * a.w * p.w);
+    const Point3 normal{ratio(n.x, size), ratio(n.y, size), ratio(n.z, size)};
+    const double most = norm(normal);
+    const double height = ratio(n.x * d.x + n.y * d.y + n.z * d.z, size * a.w * p.w);
     return {1 / most * normal, height / most};
 }
 

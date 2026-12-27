@@ -69,6 +69,31 @@ private:
         std::size_t count() const { return faces.size() + edges.size(); }
     };
 
+    /// What a point leaves in the plane of a facet when it vanishes.
+    struct Polygon {
+        std::vector<int> v;     ///< its corners. Seen from `up` they run counter-clockwise
+        std::vector<int> sides; ///< bit i tells whether the corner is on side i of the facet
+        int up = NONE;
+    };
+
+    /// What is around a point on the surface.
+    struct Around {
+        struct Part {
+            std::vector<Tets::Face> outer;
+            std::map<int, int> walls; ///< facets, and on which side of them it is
+        };
+        std::vector<int> tets;
+        std::vector<Part> parts;       ///< the facets divide it into these
+        std::vector<Tets::Face> faces; ///< all locked faces at the point
+        std::map<int, Polygon> holes;  ///< in each facet
+    };
+    /// What can take its place.
+    struct Filling {
+        std::map<int, std::vector<Tets::Face>> triangles; ///< for each hole
+        std::vector<std::vector<Tets::Face>> faces;       ///< all around each part
+        std::vector<int> corners; ///< the one that sees all of a part, or NONE
+    };
+
     int side(int a, int b, int c, int d) const
     {
         const double x = mesh_.orient(a, b, c, d);
@@ -86,10 +111,11 @@ private:
     bool swapFaceOff(int a, int b, int t, int i, int slack);
     bool loosen(int a, int b, int x, int y);
     bool edgeBySwaps(int e, int budget);
+    bool flipInPlane(int a, const Crossed::Bar& bar);
     bool edgeByHelpers(int e);
-    std::vector<Crossed::Bar> piercing(const Tets::Face& f);
+    std::vector<Crossed::Bar> piercing(int g);
     bool hasFacet(const Tets::Face& f) { return mesh_.findFace(f[0], f[1], f[2]) != NONE; }
-    bool facetBySwaps(int g, int budget);
+    bool facetBySwaps(int g);
     bool facetByHelpers(int g);
     bool putHelper(Point3 p, int near, const std::vector<int>& force = {});
     bool nudge(int v);
@@ -108,14 +134,17 @@ private:
     std::vector<int> facetExactly(int g);
     void finish(int g);
     void addWing(int e, int q);
+    Around lookAround(int q);
+    Filling fillingOf(const Around& around, bool isOnEdge) const;
     void removeTemp(int q, int e);
-    std::vector<Tets::Face> fan(const std::vector<int>& polygon, int hub, int up) const;
-    std::vector<Tets::Face> ears(std::vector<int> polygon, int up) const;
+    int turn(const Polygon& p, int i, int j, int k) const;
+    std::vector<Tets::Face> fan(const Polygon& p, int hub) const;
+    std::vector<Tets::Face> ears(const Polygon& p) const;
     ExactPoint wayInto(const std::map<int, int>& walls, int e) const;
-    int newApex(const std::vector<Tets::Face>& faces, int q, const ExactPoint& direction,
-                double reach);
+    int newApex(const std::vector<Tets::Face>& faces, int q, const ExactPoint& direction);
 
     // snap.cpp
+    Height heightOver(const Tets::Face& f, int v) const;
     bool place(const std::vector<Tets::Face>& faces, int v);
     bool refill(int v, double least);
     void sweep();

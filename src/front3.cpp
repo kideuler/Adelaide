@@ -100,22 +100,22 @@ bool Front3::insert(int v, int home, double h)
 {
     const Point3 p = mesh_.at(v);
     const double least = APART * APART * h * h;
-    const auto isApart = [&](int w) {
-        const Point3 d = mesh_.at(w) - p;
-        return dot(d, d) >= least;
-    };
-    for (const int w : mesh_.T[home].v)
-        if (!isApart(w)) return false;
-    if (!mesh_.dig(v, home)) return false;
-    for (const auto& [t, i] : mesh_.rim()) {
-        const Tet& tet = mesh_.T[t];
-        const Tets::Face f = tet.face(i);
-        for (const int w : f)
-            if (!isApart(w)) return false;
-        if (!tet.n[i].isLocked()) continue;
+    const auto isApart = [&](int t, int i) { // from face i of tetrahedron t
+        const Tets::Face f = mesh_.T[t].face(i);
+        for (const int w : f) {
+            const Point3 d = mesh_.at(w) - p;
+            if (!(dot(d, d) >= least)) return false;
+        }
+        if (!mesh_.T[t].n[i].isLocked()) return true;
         const Point3 a = mesh_.at(f[0]), n = cross(mesh_.at(f[1]) - a, mesh_.at(f[2]) - a);
-        if (dot(n, p - a) < ABOVE_WALL * h * norm(n)) return false;
-    }
+        return dot(n, p - a) >= ABOVE_WALL * h * norm(n);
+    };
+    // This already rules out most places that are bad.
+    for (int i = 0; i < 4; ++i)
+        if (!isApart(home, i)) return false;
+    if (!mesh_.dig(v, home)) return false;
+    for (const auto& [t, i] : mesh_.rim())
+        if (!isApart(t, i)) return false;
     mesh_.fill(v);
     h_.resize(mesh_.V.size());
     h_[v] = h;

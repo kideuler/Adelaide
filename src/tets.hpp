@@ -152,11 +152,13 @@ public:
     /// The tetrahedron at vertex a into which the straight line to b goes. If the line goes along a
     /// face or an edge, one of those that have it. If a and b are joined, it has both.
     int toward(int a, int b);
+    /// The same for one of the two ends, whichever takes less time.
+    int between(int a, int b);
     /// A tetrahedron with both, or NONE.
     int findEdge(int a, int b)
     {
-        const int t = toward(a, b);
-        return t != NONE && T[t].has(b) ? t : NONE;
+        const int t = between(a, b);
+        return t != NONE && T[t].has(a) && T[t].has(b) ? t : NONE;
     }
     /// A tetrahedron that has the edge ab, which must be there, and the corner c too, or NONE.
     int findFace(int a, int b, int c);
@@ -176,9 +178,12 @@ public:
     /// Looks for the tetrahedra that make way for vertex p. That is in t, inside or on a face. They
     /// are those with p in their sphere, as far as p can see them, and it must be possible to join
     /// p to all corners around them. Returns false if there are none, for example because p is on a
-    /// locked face, or if there are more than `most`. `force` are some that must be among them.
+    /// locked face, or if there are more than `most`. `force` are some that must be among them. If
+    /// there is a floor, which is given by three vertices in its plane, all have to be on the same
+    /// side of it as p.
     bool dig(int p, int t, const std::vector<int>& force = {},
-             std::size_t most = std::numeric_limits<std::size_t>::max());
+             std::size_t most = std::numeric_limits<std::size_t>::max(),
+             const Face* floor = nullptr);
     /// Another way to make room for a vertex, wherever that is: some tetrahedra go, and with them
     /// what is behind those faces to which it cannot be joined. To join it, it must see the face
     /// from inside. Only vertices that can move may vanish. Returns false if a locked face or the
@@ -214,6 +219,10 @@ public:
     Dice dice;
 
 private:
+    struct Walk {
+        int t, arrived = NONE; // the last face
+    };
+    bool turnToward(Walk& walk, int a, int b);
     void touch(int v) { touched[v] = clock; }
     double orientExactly(int a, int b, int c, int d) const;
     int take();

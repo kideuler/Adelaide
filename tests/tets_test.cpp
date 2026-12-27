@@ -32,8 +32,14 @@ std::vector<Point3> points(int n, const std::function<Point3(int)>& at)
     return distinct(all);
 }
 
+bool isInBox(const Tets& m, int t) // whether it has a corner of the box
+{
+    const auto& v = m.T[t].v;
+    return std::any_of(v.begin(), v.end(), [&](int k) { return m.V[k].kind == Kind::Box; });
+}
+
 /// No vertex is in the sphere of a tetrahedron beside it. If a vertex is on the sphere, the numbers
-/// of the vertices decide. Only among the corners of the box this can be wrong.
+/// of the vertices decide.
 void expectDelaunay(const Tets& m, bool withTies = true)
 {
     for (int t = 0; t < int(m.T.size()); ++t) {
@@ -42,12 +48,31 @@ void expectDelaunay(const Tets& m, bool withTies = true)
         for (const Link link : m.T[t].n) {
             if (link.isEnd()) continue;
             const int p = m.T[link.tet()].v[link.face()];
-            ASSERT_LE(insphere(m.at(a), m.at(b), m.at(c), m.at(d), m.at(p)), 0);
-            int ofBox = m.V[p].kind == Kind::Box;
-            for (const int v : m.T[t].v) ofBox += m.V[v].kind == Kind::Box;
-            ASSERT_TRUE(!withTies || ofBox >= 4 || !m.isInSphere(t, p));
+            if (m.V[p].kind == Kind::Box) continue; // it counts as infinitely far away
+            if (withTies) {
+                ASSERT_FALSE(m.isInSphere(t, p));
+            }
+            if (!isInBox(m, t)) {
+                ASSERT_LE(insphere(m.at(a), m.at(b), m.at(c), m.at(d), m.at(p)), 0);
+            }
         }
     }
+}
+
+/// The tetrahedra without corners of the box fill the convex hull of the points: where they end, no
+/// point is beyond.
+void expectHull(const Tets& m, std::size_t points)
+{
+    int faces = 0;
+    for (int t = 0; t < int(m.T.size()); ++t) {
+        if (!m.isUsed(t) || isInBox(m, t)) continue;
+        for (int i = 0; i < 4; ++i) {
+            if (!isInBox(m, m.T[t].n[i].tet())) continue;
+            ++faces;
+            for (int p = 0; p < int(points); ++p) ASSERT_GE(m.orient(m.T[t].face(i), p), 0);
+        }
+    }
+    EXPECT_GE(faces, 4);
 }
 
 TEST(Tets, DelaunayMeshesOfAllKindsOfPoints)
@@ -79,12 +104,39 @@ TEST(Tets, DelaunayMeshesOfAllKindsOfPoints)
             const Tets m = delaunay(set, seed);
             ASSERT_EQ(defects(m), "");
             expectDelaunay(m);
+            if (HasFailure()) return;
             for (std::size_t v = 0; v < set.size(); ++v) {
                 ASSERT_NE(m.V[v].tet, NONE);
                 ASSERT_EQ(m.V[v].kind, Kind::Given);
                 ASSERT_EQ(norm(m.at(int(v)) - set[v]), 0);
             }
         }
+}
+
+// The corners of the box were in the huge spheres of flat triangles once. So most of the triangles
+// at the sides of a thin plate were missing.
+TEST(Tets, ConvexHullIsInTheMesh)
+{
+    Random random(4);
+    const auto x = [&] { return random.number(0, 1); };
+    for (const double height : {1.0, 1e-3, 1e-6, 1e-12}) {
+        const auto flat = [&](Point3 p) { return Point3{p.x, p.y, height * p.z}; };
+        const std::vector<std::pair<std::string, std::vector<Point3>>> sets{
+            {"anywhere", points(300, [&](int) { return flat({x(), x(), x()}); })},
+            {"prism", mapped(prism(100, 0), flat).points},
+            {"many points below, four above", mapped(plate(16, 1, 1), flat).points},
+            {"bent", mapped(plate(12, 12, height), [](Point3 p) {
+                         return Point3{std::sin(p.x) * (2 - p.z), p.y, std::cos(p.x) * (2 - p.z)};
+                     }).points}};
+        for (const auto& [name, set] : sets) {
+            SCOPED_TRACE(name + ", " + std::to_string(height));
+            const Tets m = delaunay(set);
+            ASSERT_EQ(defects(m), "");
+            expectDelaunay(m);
+            expectHull(m, set.size());
+            if (HasFailure()) return;
+        }
+    }
 }
 
 TEST(Tets, TidyKeepsTheMesh)

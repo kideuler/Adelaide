@@ -2,6 +2,7 @@
 #include "exact.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cfloat>
 #include <cstdint>
 #include <cstring>
@@ -105,6 +106,18 @@ double unitOf(std::initializer_list<Vector> vectors)
     return unit;
 }
 
+/// The number of which `orient` returns the sign.
+Big volumeOf(const std::array<Point3, 4>& p)
+{
+    const Big x(p[0].x), y(p[0].y), z(p[0].z);
+    const auto from = [&](Point3 q) {
+        return std::array<Big, 3>{Big(q.x) - x, Big(q.y) - y, Big(q.z) - z};
+    };
+    const auto u = from(p[1]), v = from(p[2]), w = from(p[3]);
+    return u[0] * (v[1] * w[2] - v[2] * w[1]) + u[1] * (v[2] * w[0] - v[0] * w[2]) +
+           u[2] * (v[0] * w[1] - v[1] * w[0]);
+}
+
 } // namespace
 
 double orientAdapt(Point3 a, Point3 b, Point3 c, Point3 d)
@@ -123,7 +136,7 @@ double orientAdapt(Point3 a, Point3 b, Point3 c, Point3 d)
         if (const double unit = unitOf({u, v, w}); size < 0x1p53 * unit * unit * unit)
             return det.high;
     }
-    return orientExact(a, b, c, d);
+    return volumeOf({a, b, c, d}).sign();
 }
 
 double insphereAdapt(Point3 a, Point3 b, Point3 c, Point3 d, Point3 e)
@@ -174,6 +187,48 @@ double insphereAdapt(Point3 a, Point3 b, Point3 c, Point3 d, Point3 e)
     const Big det = xy(p, q) * zs(r, s) - xy(p, r) * zs(q, s) + xy(p, s) * zs(q, r) +
                     xy(q, r) * zs(p, s) - xy(q, s) * zs(p, r) + xy(r, s) * zs(p, q);
     return -det.sign();
+}
+
+double inHalfSpace(Point3 a, Point3 b, Point3 c, Point3 d, Point3 e,
+                   const std::array<bool, 4>& isFar)
+{
+    // The determinant of `insphere` is a sum of four volumes times the squares of the distances
+    // to e. If the square is the same huge number for some corners, only their volumes matter.
+    const std::array<std::array<Point3, 4>, 4> volumes{
+        {{e, b, c, d}, {a, e, c, d}, {a, b, e, d}, {a, b, c, e}}};
+    if (isFar[0] + isFar[1] + isFar[2] + isFar[3] == 1)
+        for (std::size_t i = 0; i < 4; ++i)
+            if (isFar[i]) return orient(volumes[i][0], volumes[i][1], volumes[i][2], volumes[i][3]);
+    double sum = 0, error = 0;
+    for (std::size_t i = 0; i < 4; ++i) {
+        if (!isFar[i]) continue;
+        const auto [normal, volume, bound] =
+            estimate(volumes[i][0], volumes[i][1], volumes[i][2], volumes[i][3]);
+        sum += volume;
+        error += bound + 1e-15 * std::abs(volume);
+    }
+    if (std::abs(sum) > error) return sum;
+    Big exact;
+    for (std::size_t i = 0; i < 4; ++i)
+        if (isFar[i]) exact = exact + volumeOf(volumes[i]);
+    return exact.sign();
+}
+
+Estimate estimate(Point3 a, Point3 b, Point3 c, Point3 d)
+{
+    const auto absolute = [](Point3 p) {
+        return Point3{std::abs(p.x), std::abs(p.y), std::abs(p.z)};
+    };
+    // How far off the differences can be: each coordinate is one of the two doubles around the true
+    // one, and then comes the rounding of the difference.
+    const auto error = [](double p, double q, double r, double s) {
+        return 0x1p-50 * std::max({std::abs(p), std::abs(q), std::abs(r), std::abs(s)});
+    };
+    const Point3 e{error(a.x, b.x, c.x, d.x), error(a.y, b.y, c.y, d.y), error(a.z, b.z, c.z, d.z)};
+    const Point3 u = b - a, v = c - a, w = d - a, n = cross(u, v);
+    const Point3 s = absolute(u) + absolute(v) + e, t = absolute(w) + e, m = absolute(n);
+    const Point3 ofNormal{e.y * s.z + e.z * s.y, e.z * s.x + e.x * s.z, e.x * s.y + e.y * s.x};
+    return {n, dot(n, w), 2 * (dot(ofNormal, t) + dot(m, e)) + 1e-250};
 }
 
 } // namespace adelaide::detail

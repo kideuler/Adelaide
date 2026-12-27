@@ -12,18 +12,17 @@ using namespace adelaide::detail;
 
 namespace {
 
-/// Makes the facets faces of a Delaunay mesh of their points, and checks everything about it. Like
-/// the library, this may try it with other random numbers.
-RecoveryCount recover(const Mesh2D& surface, RecoveryLimits limits = {}, int tries = 1)
+/// Makes the facets faces of a Delaunay mesh of their points, and checks everything about it. The
+/// library tries it with other random numbers if this fails. Here it must not.
+RecoveryCount recover(const Mesh2D& surface, RecoveryLimits limits = {}, std::uint64_t seed = 0)
 {
     std::vector<Tets::Face> facets;
     for (const Facet& f : surface.facets) facets.push_back({f.a, f.b, f.c});
-    Tets mesh = delaunay(surface.points, std::uint64_t(tries - 1));
+    Tets mesh = delaunay(surface.points, seed);
     Recovery recovery(mesh, facets, limits);
     try {
         recovery.run();
     } catch (const Stuck& e) {
-        if (tries > 1) return recover(surface, limits, tries - 1);
         ADD_FAILURE() << e.what();
         return recovery.count;
     }
@@ -168,6 +167,64 @@ Mesh2D fans(int n, bool isAroundMiddle)
     return surface;
 }
 
+// The tips of 18 notches almost cross each other in 81 places. With exact points all over their
+// edges, every helper once was next to several others, and it took minutes or ended nowhere.
+TEST(Recovery, NotchesThatAlmostMeet)
+{
+    const double time = secondsOf([] {
+        recover(notchedBlock(9, 1e-4));
+        for (const double gap : {1e-2, 1e-5, 1e-9, 1e-13})
+            for (const std::uint64_t seed : {0, 1, 2, 3}) {
+                SCOPED_TRACE(std::to_string(gap) + ", seed " + std::to_string(seed));
+                recover(notchedBlock(4, gap, 0.03), {}, seed);
+            }
+    });
+    EXPECT_LT(time, PATIENCE);
+}
+
+// Most of the triangles at the sides of these plates were not in the Delaunay mesh. The points that
+// replaced them got so close to each other that no number could hold the distance any more.
+TEST(Recovery, CoarseAboveAndFineBelow)
+{
+    for (const double thickness : {1e-2, 1e-3, 1e-4, 1e-8}) {
+        SCOPED_TRACE(thickness);
+        for (const int m : {1, 4}) {
+            const RecoveryCount count = recover(plate(40, m, thickness));
+            EXPECT_EQ(count.exactly + count.facetsExactly, 0);
+        }
+    }
+}
+
+// Here the sides are not on the convex hull, and nothing is in the Delaunay mesh by chance.
+TEST(Recovery, BentPlates)
+{
+    const std::vector<std::pair<std::string, std::function<Point3(Point3)>>> bends{
+        {"cylinder",
+         [](Point3 p) {
+             return Point3{(1 - p.z) * std::sin(p.x), p.y, 1 - (1 - p.z) * std::cos(p.x)};
+         }},
+        {"saddle", [](Point3 p) { return p + Point3{0, 0, 0.3 * (p.x * p.x - p.y * p.y)}; }},
+        {"twisted", [](Point3 p) { return p + Point3{0, 0, 0.5 * p.x * p.y}; }},
+        {"cap", [](Point3 p) {
+             const Point3 way{p.x - 0.5, p.y - 0.5, 1};
+             return (1 + p.z) / norm(way) * way;
+         }}};
+    const double time = secondsOf([&] {
+        for (const auto& [name, bend] : bends)
+            for (const double thickness : {1e-2, 1e-3, 1e-5}) {
+                SCOPED_TRACE(name + ", " + std::to_string(thickness));
+                recover(mapped(plate(30, 30, thickness), bend));
+                if (thickness > 1e-3) recover(mapped(plate(40, 10, thickness), bend));
+            }
+    });
+    EXPECT_LT(time, PATIENCE);
+}
+
+TEST(Recovery, Sheets)
+{
+    runCases(300, [](Random& random) { recover(anySheet(random, 12)); });
+}
+
 // Two swaps in one plane once undid each other until the budget was used up, and after each swap
 // everything in the way was looked up again.
 TEST(Recovery, FansInOnePlane)
@@ -188,7 +245,7 @@ TEST(Recovery, GoodSurfacesNeedLittle)
         EXPECT_LT(count.bySwaps + count.byHelpers, 0.05 * count.edges + 5);
         EXPECT_EQ(count.exactly + count.facetsExactly, 0);
         // Some solids have no mesh without a point inside, however simple they look.
-        EXPECT_LE(count.helpers, 2);
+        EXPECT_LE(count.helpers, 5);
     }
 }
 

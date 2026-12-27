@@ -188,10 +188,14 @@ std::vector<int> Recovery::facetExactly(int g)
 void Recovery::finish(int g)
 {
     ++count.facetsExactly;
-    const std::vector<int> added = facetExactly(g);
-    for (std::size_t k = added.size(); k-- > 0;) {
-        removeTemp(added[k], NONE);
-        makeRoom();
+    if (facetBySwaps(g))
+        facetDone(g);
+    else {
+        const std::vector<int> added = facetExactly(g);
+        for (std::size_t k = added.size(); k-- > 0;) {
+            removeTemp(added[k], NONE);
+            makeRoom();
+        }
     }
     for (const int e : edgesOf_[g]) {
         bool isDone = true;
@@ -287,67 +291,92 @@ void Recovery::addWing(int e, int q)
     }
 }
 
+/// Which way the corners i, j and k of a polygon turn: 1 if to the left.
+int Recovery::turn(const Polygon& p, int i, int j, int k) const
+{
+    // If they are on the same side of the facet, they are in line. Numbers take long to tell that.
+    if ((p.sides[i] & p.sides[j] & p.sides[k]) != 0) return 0;
+    return side(p.v[i], p.v[j], p.v[k], p.up);
+}
+
 /// Triangles between one corner of a polygon and all the others. None if one would turn the wrong
-/// way, seen from `up`.
-std::vector<Tets::Face> Recovery::fan(const std::vector<int>& polygon, int hub, int up) const
+/// way.
+std::vector<Tets::Face> Recovery::fan(const Polygon& p, int hub) const
 {
     std::vector<Tets::Face> triangles;
-    const std::size_t n = polygon.size();
-    const std::size_t first =
-        std::size_t(std::find(polygon.begin(), polygon.end(), hub) - polygon.begin());
-    for (std::size_t k = 1; k + 1 < n; ++k) {
-        triangles.push_back({hub, polygon[(first + k) % n], polygon[(first + k + 1) % n]});
-        const auto& [a, b, c] = triangles.back();
-        if (side(a, b, c, up) <= 0) return {};
+    const int n = int(p.v.size()),
+              first = int(std::find(p.v.begin(), p.v.end(), hub) - p.v.begin());
+    for (int k = 1; k + 1 < n; ++k) {
+        const int i = (first + k) % n, j = (first + k + 1) % n;
+        if (turn(p, first, i, j) <= 0) return {};
+        triangles.push_back({hub, p.v[i], p.v[j]});
     }
     return triangles;
 }
 
 /// Divides a polygon into triangles by cutting off the best corner each time. None if that fails.
-std::vector<Tets::Face> Recovery::ears(std::vector<int> polygon, int up) const
+std::vector<Tets::Face> Recovery::ears(const Polygon& p) const
 {
-    std::vector<Tets::Face> triangles;
-    const auto corner = [&](std::size_t k) {
-        const std::size_t n = polygon.size();
-        return Tets::Face{polygon[(k + n - 1) % n], polygon[k], polygon[(k + 1) % n]};
+    struct Ear {
+        int previous, next;
+        bool isConvex, isFree;
+        int inside;   // a corner in the triangle that would cut this one off, if one is known
+        double shape; // of that triangle
     };
-    const auto isConvex = [&](std::size_t k) {
-        const auto [x, y, z] = corner(k);
-        return side(x, y, z, up) > 0;
+    const int n = int(p.v.size());
+    std::vector<Ear> at(p.v.size());
+    const auto update = [&](int k) {
+        Ear& ear = at[k];
+        ear.isConvex = turn(p, ear.previous, k, ear.next) > 0;
+        ear.isFree = false;
+        ear.inside = NONE;
+        const Point3 x = mesh_.at(p.v[ear.previous]), y = mesh_.at(p.v[k]),
+                     z = mesh_.at(p.v[ear.next]), a = y - x, b = z - y, c = x - z;
+        ear.shape = norm(cross(a, b)) / std::max(dot(a, a) + dot(b, b) + dot(c, c), 1e-300);
     };
-    std::vector<bool> convex;
-    for (std::size_t k = 0; k < polygon.size(); ++k) convex.push_back(isConvex(k));
-    while (polygon.size() > 3) {
-        double best = -1;
-        std::size_t choice = 0;
-        for (std::size_t k = 0; k < polygon.size(); ++k) {
-            if (!convex[k]) continue;
-            const auto [x, y, z] = corner(k);
-            const Point3 a = mesh_.at(y) - mesh_.at(x), b = mesh_.at(z) - mesh_.at(y),
-                         c = mesh_.at(x) - mesh_.at(z);
-            const double shape =
-                norm(cross(a, b)) / std::max(dot(a, a) + dot(b, b) + dot(c, c), 1e-300);
-            if (shape <= best) continue;
-            // If something is in the triangle, then a corner that is not convex is too.
-            bool isFree = true;
-            for (std::size_t j = 0; j < polygon.size() && isFree; ++j) {
-                const int w = polygon[j];
-                isFree = convex[j] || w == x || w == y || w == z || side(x, y, w, up) < 0 ||
-                         side(y, z, w, up) < 0 || side(z, x, w, up) < 0;
-            }
-            if (!isFree) continue;
-            best = shape;
-            choice = k;
-        }
-        if (best < 0) return {};
-        triangles.push_back(corner(choice));
-        polygon.erase(polygon.begin() + std::ptrdiff_t(choice));
-        convex.erase(convex.begin() + std::ptrdiff_t(choice));
-        for (const std::size_t k : {choice + polygon.size() - 1, choice})
-            convex[k % polygon.size()] = isConvex(k % polygon.size());
+    for (int k = 0; k < n; ++k) {
+        at[k].previous = (k + n - 1) % n;
+        at[k].next = (k + 1) % n;
+        update(k);
     }
-    if (!isConvex(1)) return {};
-    triangles.push_back(corner(1));
+    // If something is in the triangle, then a corner that is not convex is too.
+    const auto findInside = [&](int y) {
+        const int x = at[y].previous, z = at[y].next;
+        for (int w = at[z].next; w != x; w = at[w].next)
+            if (!at[w].isConvex && turn(p, x, y, w) >= 0 && turn(p, y, z, w) >= 0 &&
+                turn(p, z, x, w) >= 0)
+                return w;
+        return NONE;
+    };
+    std::vector<Tets::Face> triangles;
+    int start = 0;
+    for (int left = n; left > 3; --left) {
+        int best;
+        do {
+            best = NONE;
+            int k = start;
+            do {
+                const Ear& ear = at[k];
+                const bool isBlocked = ear.inside != NONE && !at[ear.inside].isConvex;
+                if (ear.isConvex && !isBlocked && (best == NONE || ear.shape > at[best].shape))
+                    best = k;
+                k = ear.next;
+            } while (k != start);
+            if (best == NONE) return {};
+            if (!at[best].isFree) at[best].inside = findInside(best);
+            at[best].isFree = at[best].inside == NONE;
+        } while (!at[best].isFree);
+        const int x = at[best].previous, z = at[best].next;
+        triangles.push_back({p.v[x], p.v[best], p.v[z]});
+        at[x].next = z;
+        at[z].previous = x;
+        update(x);
+        update(z);
+        start = x;
+    }
+    const int x = at[start].previous, z = at[start].next;
+    if (turn(p, x, start, z) <= 0) return {};
+    triangles.push_back({p.v[x], p.v[start], p.v[z]});
     return triangles;
 }
 
@@ -386,23 +415,17 @@ ExactPoint Recovery::wayInto(const std::map<int, int>& walls, int e) const
     return isInside ? between : sum({}, -1, between);
 }
 
-/// Takes point q off the surface. e is the edge on which it is, or NONE if it is inside a facet.
-void Recovery::removeTemp(int q, int e)
+/// What is around point q on the surface: the parts between its facets, and what is left of these
+/// facets without it.
+Recovery::Around Recovery::lookAround(int q)
 {
-    if (e != NONE && numberOfFacets(e) == 1) addWing(e, q);
-    // The facets at q divide what is around it into parts.
-    struct Part {
-        std::vector<Tets::Face> outer;
-        std::map<int, int> walls; // facets, and on which side of them it is
-    };
-    const std::vector<int> old = mesh_.star(q);
-    std::vector<Part> parts;
+    Around around;
+    around.tets = mesh_.star(q);
     std::map<int, std::map<int, int>> after; // facet -> corner beside q -> the next one
-    std::vector<Tets::Face> gone;
     std::set<int> seen;
-    for (const int first : old) {
+    for (const int first : around.tets) {
         if (!seen.insert(first).second) continue;
-        Part& part = parts.emplace_back();
+        Around::Part& part = around.parts.emplace_back();
         std::vector<int> todo{first};
         while (!todo.empty()) {
             const int t = todo.back();
@@ -427,92 +450,96 @@ void Recovery::removeTemp(int q, int e)
                 int x = f[(k + 1) % 3], y = f[(k + 2) % 3];
                 if (side(q, x, y, above(g)) < 0) std::swap(x, y);
                 after[g][x] = y;
-                gone.push_back(sorted(f));
+                around.faces.push_back(sorted(f));
             }
         }
     }
-
-    // Without q every facet has a polygon left in its plane.
-    std::map<int, std::vector<int>> holes;
     for (const auto& [g, next] : after) {
         std::set<int> starts;
         for (const auto& [x, y] : next) starts.insert(x);
         for (const auto& [x, y] : next) starts.erase(y);
-        std::vector<int>& polygon = holes[g];
-        polygon.push_back(starts.empty() ? next.begin()->first : *starts.begin());
-        for (auto it = next.find(polygon[0]); it != next.end() && it->second != polygon[0];
+        Polygon& p = around.holes[g];
+        p.up = above(g);
+        p.v.push_back(starts.empty() ? next.begin()->first : *starts.begin());
+        for (auto it = next.find(p.v[0]); it != next.end() && it->second != p.v[0];
              it = next.find(it->second))
-            polygon.push_back(it->second);
+            p.v.push_back(it->second);
+        p.sides.assign(p.v.size(), 0);
+        for (int i = 0; i < 3 && g < int(facets_.size()); ++i)
+            for (const int v : chainOf(edgesOf_[g][i]))
+                if (const auto it = std::find(p.v.begin(), p.v.end(), v); it != p.v.end())
+                    p.sides[std::size_t(it - p.v.begin())] |= 1 << i;
     }
+    return around;
+}
 
-    // Divide these polygons into triangles, and find a corner for each part that sees all of it.
-    struct Filled {
-        std::vector<Tets::Face> faces;
-        Corner corner;
-    };
-    std::map<int, std::vector<Tets::Face>> flat;
-    std::vector<Filled> filled;
-    std::pair<int, double> best{-1, 0};
-    std::vector<int> hubs = holes.begin()->second;
-    if (e != NONE) hubs = {hubs.front(), hubs.back()};
+/// Divides the holes that q leaves in its facets into triangles, and looks for a corner in each
+/// part that sees all of it. Of all ways to do that this takes the best one.
+Recovery::Filling Recovery::fillingOf(const Around& around, bool isOnEdge) const
+{
+    Filling best;
+    std::pair<int, double> bestRank{-1, 0}; // the number of corners, and the worst tetrahedron
+    std::vector<int> hubs = around.holes.begin()->second.v;
+    if (isOnEdge) hubs = {hubs.front(), hubs.back()};
     hubs.push_back(NONE);
     for (const int hub : hubs) {
-        if (hub == NONE && best.first == int(parts.size())) break; // good enough
-        std::map<int, std::vector<Tets::Face>> triangles;
+        if (hub == NONE && bestRank.first == int(around.parts.size())) break; // good enough
+        Filling next;
         bool isValid = true;
-        for (const auto& [g, polygon] : holes) {
-            triangles[g] = hub == NONE ? ears(polygon, above(g)) : fan(polygon, hub, above(g));
-            isValid = isValid && !triangles[g].empty();
+        for (const auto& [g, polygon] : around.holes) {
+            next.triangles[g] = hub == NONE ? ears(polygon) : fan(polygon, hub);
+            isValid = isValid && !next.triangles[g].empty();
         }
         if (!isValid) continue;
-        std::vector<Filled> attempt;
         std::pair<int, double> rank{0, 1};
-        for (const Part& part : parts) {
-            Filled& f = attempt.emplace_back();
-            f.faces = part.outer;
+        for (const Around::Part& part : around.parts) {
+            std::vector<Tets::Face>& faces = next.faces.emplace_back(part.outer);
             for (const auto& [g, s] : part.walls)
-                for (const Tets::Face& t : triangles[g])
-                    f.faces.push_back(s > 0 ? t : Tets::Face{t[0], t[2], t[1]});
-            f.corner = bestCorner(mesh_, f.faces, fullness);
-            if (f.corner.worst < 1e-9) continue;
+                for (const Tets::Face& t : next.triangles[g])
+                    faces.push_back(s > 0 ? t : Tets::Face{t[0], t[2], t[1]});
+            const Corner corner = bestCorner(mesh_, faces, fullness, 1e-9);
+            next.corners.push_back(corner.v);
+            if (corner.v == NONE) continue;
             ++rank.first;
-            rank.second = std::min(rank.second, f.corner.worst);
+            rank.second = std::min(rank.second, corner.worst);
         }
-        if (rank <= best) continue;
-        best = rank;
-        flat = std::move(triangles);
-        filled = std::move(attempt);
+        if (rank <= bestRank) continue;
+        bestRank = rank;
+        best = std::move(next);
     }
-    if (best.first < 0) throw Stuck("a hole in the surface cannot be closed");
+    if (bestRank.first < 0) throw Stuck("a hole in the surface cannot be closed");
+    return best;
+}
 
-    double reach = std::numeric_limits<double>::infinity();
-    for (const int t : old)
-        for (const int v : mesh_.T[t].v)
-            if (v != q) reach = std::min(reach, mesh_.distance(q, v));
+/// Takes point q off the surface. e is the edge on which it is, or NONE if it is inside a facet.
+void Recovery::removeTemp(int q, int e)
+{
+    if (e != NONE && numberOfFacets(e) == 1) addWing(e, q);
+    const Around around = lookAround(q);
+    Filling filling = fillingOf(around, e != NONE);
     std::vector<Tets::Corners> fresh;
-    for (std::size_t k = 0; k < parts.size(); ++k) {
-        int v = filled[k].corner.v;
-        if (filled[k].corner.worst < 1e-9) {
-            // A new point: every short step from q in this direction gets to a place that sees all.
-            v = newApex(filled[k].faces, q, wayInto(parts[k].walls, e), reach);
-        }
-        joinTo(v, filled[k].faces, fresh_);
+    for (std::size_t k = 0; k < around.parts.size(); ++k) {
+        int v = filling.corners[k];
+        // A new point: every short step from q in this direction gets to a place that sees all.
+        if (v == NONE) v = newApex(filling.faces[k], q, wayInto(around.parts[k].walls, e));
+        joinTo(v, filling.faces[k], fresh_);
         fresh.insert(fresh.end(), fresh_.begin(), fresh_.end());
     }
-    if (!mesh_.replace(old, fresh, true)) throw Stuck("a point cannot be taken off the surface");
+    if (!mesh_.replace(around.tets, fresh, true))
+        throw Stuck("a point cannot be taken off the surface");
 
     // The new triangles take over the locks, apart from those of the wing.
-    for (const Tets::Face& f : gone) facetAt_.remove(f);
-    flat.erase(int(facets_.size()));
-    Table<3> fresh3;
-    for (const auto& [g, triangles] : flat)
+    for (const Tets::Face& f : around.faces) facetAt_.remove(f);
+    filling.triangles.erase(int(facets_.size()));
+    Table<3> locks;
+    for (const auto& [g, triangles] : filling.triangles)
         for (const Tets::Face& t : triangles) {
-            fresh3.add(sorted(t), g);
+            locks.add(sorted(t), g);
             facetAt_.add(sorted(t), g) = g;
         }
     for (const int t : std::vector<int>(mesh_.created()))
         for (int i = 0; i < 4; ++i)
-            if (fresh3[sorted(mesh_.T[t].face(i))] != NONE) mesh_.setLock(t, i, true);
+            if (locks[sorted(mesh_.T[t].face(i))] != NONE) mesh_.setLock(t, i, true);
     if (e == NONE) return;
     std::vector<int>& chain = chains_[e];
     const auto it = std::find(chain.begin(), chain.end(), q);
@@ -525,13 +552,15 @@ void Recovery::removeTemp(int q, int e)
 
 /// A new vertex that sees all faces of a shell. Vertex q is on its border, and the direction goes
 /// inside.
-int Recovery::newApex(const std::vector<Tets::Face>& faces, int q, const ExactPoint& direction,
-                      double reach)
+int Recovery::newApex(const std::vector<Tets::Face>& faces, int q, const ExactPoint& direction)
 {
     const ExactPoint start = mesh_.exact(q);
     const int v = mesh_.addVertex(start, Kind::Helper);
     place(faces, v);
     if (!seesAll(mesh_, faces, v)) {
+        double reach = std::numeric_limits<double>::infinity();
+        for (const int w : cornersOf(faces))
+            if (w != q) reach = std::min(reach, mesh_.distance(q, w));
         const auto findPlace = [&] {
             for (int digits = 60; digits < 6000; digits = digits * 5 / 4)
                 for (int k = 1; k < digits; k += std::max(1, digits / 24)) {

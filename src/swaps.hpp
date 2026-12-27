@@ -119,6 +119,8 @@ struct Shell {
 };
 void shellOf(Tets& mesh, int v, Shell& shell);
 
+std::vector<int> cornersOf(const std::vector<Tets::Face>& faces);
+
 /// Whether vertex v, or if that is one of their corners, all faces but those there, can be seen
 /// from inside.
 bool seesAll(const Tets& mesh, const std::vector<Tets::Face>& faces, int v);

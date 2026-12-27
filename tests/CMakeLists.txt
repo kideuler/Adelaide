@@ -24,6 +24,7 @@ add_executable(adelaide_tests
     materials_test.cpp
     memory.cpp
     predicates_test.cpp
+    program_test.cpp
     random_test.cpp
     recover_test.cpp
     robustness_test.cpp

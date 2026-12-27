@@ -82,6 +82,15 @@ void shellOf(Tets& mesh, int v, Shell& shell)
     for (const int t : shell.tets) shell.faces.push_back(mesh.T[t].face(mesh.T[t].indexOf(v)));
 }
 
+std::vector<int> cornersOf(const std::vector<Tets::Face>& faces)
+{
+    std::vector<int> corners;
+    for (const Tets::Face& f : faces) corners.insert(corners.end(), f.begin(), f.end());
+    std::sort(corners.begin(), corners.end());
+    corners.erase(std::unique(corners.begin(), corners.end()), corners.end());
+    return corners;
+}
+
 bool seesAll(const Tets& mesh, const std::vector<Tets::Face>& faces, int v)
 {
     for (const Tets::Face& f : faces)
