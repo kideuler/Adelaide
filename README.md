@@ -4,13 +4,14 @@
 
 [![Tests](https://github.com/kideuler/Adelaide/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/kideuler/Adelaide/actions/workflows/tests.yml)
 
-C++17 library with a [Python module](#python) that fills planar domains and curved surfaces with nearly equilateral triangles whose edges are about `h` long. `h` is a number, or a function of the position for [adaptive refinement](#adaptive-refinement). The [method](docs/algorithm.md) is an advancing front on a constrained Delaunay triangulation. The domain is
+C++17 library with a [Python module](#python) that fills planar domains and curved surfaces with nearly equilateral triangles, and solids with tetrahedra. All edges are about `h` long. `h` is a number, or a function of the position for [adaptive refinement](#adaptive-refinement). The [method](docs/algorithm.md) is an advancing front on a constrained Delaunay triangulation. The domain is
 
 - a [1D mesh](#1d-mesh): points in a plane, joined by segments,
-- one or more [`TopoDS_Face`s](#topods_face) of Open CASCADE, plane or curved, up to a whole CAD model, or
-- [any other surface](#any-surface): a function that turns two parameters into a point in space.
+- one or more [`TopoDS_Face`s](#topods_face) of Open CASCADE, plane or curved, up to a whole CAD model,
+- [any other surface](#any-surface): a function that turns two parameters into a point in space, or
+- a [solid](#solid), given as a surface mesh: the triangles around it.
 
-The triangles use the segments of a 1D mesh as they are. Holes, slits, and lines or points inside the domain are allowed. For [several materials](#materials), every triangle holds a material id, and the mesh conforms to the interfaces between them. The result is always a valid mesh; if the input makes that impossible, an exception says why.
+The segments of a 1D mesh and the triangles of a surface mesh are used as they are. Holes, slits, and lines or points inside the domain are allowed. For [several materials](#materials), every triangle or tetrahedron holds a material id, and the mesh conforms to the interfaces between them. The result is always a valid mesh; if the input makes that impossible, an exception says why.
 
 ## Use
 
@@ -77,6 +78,37 @@ The function can be a formula, a spline, or a call to your own CAD kernel. Edges
 
 [tank.cpp](examples/tank.cpp) makes the first picture out of three functions.
 
+### Solid
+
+```cpp
+adelaide::Mesh2D surface;
+surface.points = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+surface.facets = {{0, 2, 1}, {0, 1, 3}, {1, 2, 3}, {2, 0, 3}}; // counter-clockwise from outside
+surface = adelaide::splitLongEdges(surface, h);                // not needed if they are fine enough
+
+const adelaide::TetMesh solid = adelaide::tetrahedralize(surface, h);
+for (const auto& [a, b, c, d] : solid.tets) {
+    // corners: solid.points[a], solid.points[b], solid.points[c], solid.points[d]
+}
+```
+
+![A bracket as a surface mesh, and its tetrahedra](docs/images/tetrahedra.svg)
+
+The surface can also be a mesh from `triangulate`, of a CAD solid or of several patches:
+
+```cpp
+const adelaide::TetMesh solid = adelaide::tetrahedralize(adelaide::triangulate(shape, h), h);
+```
+
+- **The surface is kept.** No point of it moves, and no point is added to it. So its triangles should have good shapes and edges of about `h`. `splitLongEdges` makes a coarse surface finer. The new points are on the old triangles.
+- **Beside the surface**, edges are as long as those on it. From there on they get longer or shorter, until they are as long as `h`.
+- **Cavities** are closed surfaces, too. All triangles face away from the solid. If yours have no such direction, set `Options::interior` to `Interior::EvenOdd`.
+- **Walls inside** divide a solid into [materials](#materials), or the tetrahedra just follow them (`w = 0`). They may end anywhere. Points without triangles are allowed, too.
+
+![A block with coated balls, and one that is fine around a small ball](docs/images/composite.svg)
+
+[composite.cpp](examples/composite.cpp) makes a block like the first one.
+
 ### Size that depends on the position
 
 ![A mesh that is fine at a corner, one that is fine at the interfaces, and one that is fine where the error is large](docs/images/sizes.svg)
@@ -88,6 +120,7 @@ const auto h = [](adelaide::Point3 p) { return 0.01 + 0.2 * std::hypot(p.x - 1, 
 
 const auto a = adelaide::triangulate(face, h);
 const auto b = adelaide::triangulate(adelaide::splitLongSegments(boundary, h), h);
+const auto c = adelaide::tetrahedralize(adelaide::splitLongEdges(surface, h), h);
 ```
 
 An edge at the place `p` becomes about `h(p)` long, also on the boundary and on interfaces. The function must be positive in the domain. It may be infinite where any length will do.
@@ -118,6 +151,8 @@ for (int step = 0; step < 10; ++step) {
 
 [adaptive.cpp](examples/adaptive.cpp) also makes triangles larger where the error is small. `interpolate` takes any values at the points of a mesh, so it can carry your results over to the next mesh as well.
 
+For a solid, use `mesh.tets` instead of `mesh.triangles`. The next mesh is `tetrahedralize(splitLongEdges(surface, h), h)` with the new `h`.
+
 In the same way, a mesh becomes fine at the interfaces between materials only:
 
 ```cpp
@@ -146,6 +181,19 @@ boundary.segments.push_back({5, 4, 0, 1, COPPER});
 
 It is enough if one segment of a region names its material.
 
+In the surface of a **solid**, triangles do the same:
+
+```cpp
+//                        a  b  c  face  w  matBehind  matFront
+surface.facets.push_back({4, 5, 6, 0,    0, STEEL,     COPPER});
+
+// Or every part has its whole surface, and both use the triangles between them.
+surface.facets.push_back({4, 5, 6, 0, 1, STEEL});
+surface.facets.push_back({6, 5, 4, 0, 1, COPPER});
+```
+
+The normal of a triangle points to its front, from where `a`, `b` and `c` are counter-clockwise. In a surface from `triangulate(shape, h)`, `face` is the number of the CAD face. So the triangles of a face between two solids are easy to find, and get `w = 0` and both materials.
+
 For **CAD**, give each face its material:
 
 ```cpp
@@ -167,40 +215,50 @@ For **other surfaces**, `Patch{surface, boundary, STEEL}` is the material where 
 | `source` | For each point its index in the 1D mesh, or -1 for a new one. For several patches the points of all boundaries are counted, one patch after the other |
 | `h` | For each point the edge length that was wanted there |
 
+| `TetMesh` | |
+| --- | --- |
+| `points` | The points of the surface, unchanged and in the same order, then the new ones |
+| `tets` | Four point indices each. The first three are counter-clockwise, seen from the last one |
+| `matID` | The material of each tetrahedron, 0 if you give none |
+| `facets` | The triangles of the surface with the new point indices, and the materials on both sides. `face` is your number |
+| `source`, `h` | As above |
+
 ### Options
 
 | `Options` | Default | |
 | --- | --- | --- |
-| `interior` | `Left` | `EvenOdd` ignores the direction of the segments |
+| `interior` | `Left` | `EvenOdd` ignores the direction of the segments, or of the triangles around a solid |
 | `normal` | from the input | Side of the plane that the triangles face. With `Left` it follows from the loops, and a value only checks them |
 | `smoothingSweeps` | 3 | 0 turns smoothing off |
 | `planeTolerance` | 1e-3 | Allowed distance from the plane, in units of `h`, or of the domain if that is smaller. CAD faces that are farther from one plane count as curved |
 | `maxHalvings` | 20 | How often a piece of a CAD edge may be [halved](docs/algorithm.md#32-chords-that-cross) where `h` is too coarse for it, for example along thin layers |
 | `maxTurn` | 45 | By how many degrees a curved surface may turn along one edge. Where `h` is too long for that, the edges are shorter |
 | `keepSegments` | `false` | Keeps the segments of a `Patch` as they are, instead of cutting them |
+| `improvementRounds` | 4 | How often all tetrahedra get better shapes. With 0 some of them are flat |
 
-CAD faces ignore the first two, since they have a direction, and a `Patch` ignores `normal`: its triangles face the side that `du × dv` points to if its boundary runs counter-clockwise.
+CAD faces ignore the first two, since they have a direction, and a `Patch` ignores `normal`: its triangles face the side that `du × dv` points to if its boundary runs counter-clockwise. Solids only use `interior` and `improvementRounds`.
 
 ### Errors
 
-Every error is an `adelaide::Error` with a message in `what()`, a `code()`, and in `edges()` the edges that it is about. What your own `h` throws is passed on, and too little memory is a `std::bad_alloc`.
+Every error is an `adelaide::Error` with a message in `what()`, a `code()`, and in `edges()` the edges that it is about, or in `facets()` the triangles around a solid. What your own `h` throws is passed on, and too little memory is a `std::bad_alloc`.
 
 | `ErrorCode` | |
 | --- | --- |
 | `InvalidInput` | `h` is not positive or far too small, an index or a coordinate is out of range |
-| `OpenBoundary` | The segments do not form closed loops |
+| `OpenBoundary` | The segments do not form closed loops, or the triangles no closed surface |
 | `NotPlanar` | The points of a 1D mesh are not in one plane |
-| `Crossing` | Segments cross or overlap, or faces touch without a common edge |
-| `WrongLoops` | The loops do not enclose a domain, for example if a hole runs the wrong way, or faces overlap |
-| `WrongMaterials` | No segments separate two materials, or one is given for the outside |
+| `Crossing` | Segments or the triangles around a solid cross or overlap, or faces touch without a common edge |
+| `WrongLoops` | They do not enclose a domain, for example if a hole runs the wrong way, or if faces or solids overlap |
+| `WrongMaterials` | Nothing separates two materials, or one is given for the outside |
 | `SamplingFailed` | A surface jumps, folds back on itself or has far too many bends, or a CAD edge is broken |
 | `TooCoarse` | The triangles are too large for a sharp bend of the surface, and smaller ones do not help or are not allowed |
+| `NoRoom` | Walls of a solid are so close to each other that no numbers are left between them |
 
-The functions have no global state, so faces can be meshed in several threads at once. 128 KB of stack are enough, however large the mesh is.
+The functions have no global state, so faces and solids can be meshed in several threads at once. 128 KB of stack are enough, however large the mesh is.
 
 ### Robustness
 
-Whatever the input is, you should get a valid mesh or an error that says why, never a broken mesh, a crash or a program that does not end. All decisions about the triangles are exact, and the time hardly depends on the shape. There is a test for every problem that was found on the way, and more tests with random input. These can run for as long as you like:
+Whatever the input is, you should get a valid mesh or an error that says why, never a broken mesh, a crash or a program that does not end. All decisions about the triangles and tetrahedra are exact, and the time hardly depends on the shape. There is a test for every problem that was found on the way, and more tests with random input. These can run for as long as you like:
 
 ```sh
 ADELAIDE_TEST_SECONDS=600 build/tests/adelaide_tests --gtest_filter='Random*'
@@ -210,8 +268,9 @@ Some limits remain:
 
 - Points that are closer than 1e-12 of the largest coordinate count as one, and so do vertices of CAD faces that are closer than 1e-7. What is thinner than that is lost.
 - `h` cannot be smaller than that either: 1e-12 of the largest coordinate. Coordinates and `h` may be as large as 1e30, `h` and the domain as small as 1e-30.
-- More than a billion triangles are an error.
+- More than a billion triangles or 250 million tetrahedra are an error.
 - `h` is only looked at in places up to `h` apart. A spot that is smaller can be missed, unless `h` grows with the distance from it.
+- Tetrahedra are only as good as the surface lets them be. Beside narrow triangles, at sharp edges and in thin places some of them stay flat.
 - Bends of a surface with a radius of less than `h`/10 are taken for sharp edges: the triangles cut them off. Two walls that are closer to each other than `h`/10 can cross in the mesh, since only its points are on the surface.
 
 ## Python
@@ -244,7 +303,7 @@ Names and meanings are those of C++, so all of the above applies. What is differ
 - `h` is a number, what `interpolate` returns, or a function. The function takes `x` and `y`, or `x`, `y` and `z`, or a point `p` with `p.x`, `p.y` and `p.z`.
 - The members of a mesh are read-only. `np.array` copies them, and `np.asarray` does not. Without NumPy they work like lists: `mesh.triangles[0]` is a tuple. What you give can be a list or an array.
 - Options are named arguments: `triangulate(boundary, h, interior="EvenOdd", maxGrowth=1.1)`.
-- `adelaide.Error` has a `code`, such as `"Crossing"`, and `edges`.
+- `adelaide.Error` has a `code`, such as `"Crossing"`, `edges` and `facets`.
 - The function of a `Patch` returns `(x, y, z)`, or `((x, y, z), (xu, yu, zu), (xv, yv, zv))` with the derivatives.
 - CAD faces come from a BREP file of Open CASCADE. For faces in one plane, `sampleFaces` gives only the 1D mesh.
 
@@ -256,6 +315,12 @@ mesh = adelaide.triangulate(pipe, 0.1)
 # CAD faces
 plate, inclusion = adelaide.readFaces("part.brep")
 mesh = adelaide.triangulate([(plate, STEEL), (inclusion, COPPER)], 0.1)
+
+# A solid. The surface can also be the mesh of CAD faces
+surface = adelaide.Mesh2D([(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)],
+                          [(0, 2, 1), (0, 1, 3), (1, 2, 3), (2, 0, 3)])
+solid = adelaide.tetrahedralize(adelaide.splitLongEdges(surface, 0.1), 0.1)
+tets = np.array(solid.tets)
 
 # Adaptive refinement: half the size where the error of a triangle is too large
 sizes = np.array(mesh.h)
@@ -308,8 +373,9 @@ The [examples](examples) are in `build/examples`. All take `h` as their first ar
 | `solder` | Overlapping CAD faces, which it cuts and fuses first | VTK file with `matID` |
 | `adaptive` | A square of two materials and a function that rises steeply in it | VTK file for each step |
 | `tank` | Three surfaces given as functions: a wall with a window, and two domes | VTK file with `matID` |
+| `composite` | A solid: the triangles of a block, coated balls and a void | VTK file with `matID` |
 
-The last five also check, from the triangles alone, that the mesh conforms to every interface and to the boundary.
+All but the first two also check, from the mesh alone, that it conforms to every interface and to the boundary.
 
 ## Performance
 
@@ -320,5 +386,7 @@ One core needs this long for a million triangles:
 | Plane, constant `h` | 1.4 | 0.999 ± 0.015 `h` | 99.4 % |
 | Plane, `h` varies steeply everywhere | 5 | 0.95 ± 0.10 `h` | |
 | Curved surface, constant `h` | 4 to 5 | 0.99 ± 0.05 `h` | 93 to 95 % |
+
+A million tetrahedra take 10 seconds and 200 MB of memory. Their edges have the length 1.05 ± 0.15 `h`, and the angles between their faces are 34° to 127° if the triangles of the surface are good. With `improvementRounds = 1` it is 7 seconds.
 
 A Python function as `h` takes about 15 % longer than the same one in C++.

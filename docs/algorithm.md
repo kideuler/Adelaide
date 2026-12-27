@@ -1,9 +1,9 @@
 # Advancing-Front Delaunay Triangulator
 
-- **Input:** a target edge length `h`, constant or a function of the position, and a 1D mesh (points and segments), `TopoDS_Face`s, or surfaces that are given as functions. Every region can have a material id.
-- **Output:** vertices and triangles, counter-clockwise about the normal of the domain. Every triangle has the material id of its region.
+- **Input:** a target edge length `h`, constant or a function of the position, and a 1D mesh (points and segments), `TopoDS_Face`s, or surfaces that are given as functions. For a solid it is the mesh of its surface. Every region can have a material id.
+- **Output:** vertices and triangles, counter-clockwise about the normal of the domain, or for a solid vertices and tetrahedra. Each of them has the material id of its region.
 
-Sections 3 to 9 are about domains in a plane. Section 11 is about curved surfaces, which use the same parts.
+Sections 3 to 9 are about domains in a plane. Section 11 is about curved surfaces, which use the same parts. Section 12 is about solids, where the ideas are the same and the parts are new.
 
 ## 1. Approach
 
@@ -77,6 +77,7 @@ New triangles reuse the slots of deleted ones, so the triangle array has no gaps
 | `Options::maxHalvings` | 20 | how often a piece of an OCC edge may be halved (§3.2) |
 | `Options::planeTolerance` | 1e-3 | allowed out-of-plane distance, in units of `h`, or of the domain if that is smaller |
 | `Options::maxTurn` | 45° | by how much a curved surface may turn along one edge (§11.3) |
+| `Options::improvementRounds` | 4 | rounds in which tetrahedra get better shapes (§12.7) |
 | `SizeField::maxGrowth` | 1.3 | how much longer than its neighbours an edge may be, about (§3.3) |
 | `touching` | 1e-7, at most 1e-6 of the smallest `h` at a vertex, at least `err` | vertices and edges that are closer touch each other in a CAD model (§3.1). 1e-7 is `Precision::Confusion()` |
 | `err` | 2e-15 · largest number in the formulas of the curves, at most 1e-7 | how wrong the points of CAD edges may be |
@@ -591,6 +592,7 @@ lift(O, U, V):
 - Edges are about as long as `h` says, and `h` does not grow too fast from one end of an edge to the other.
 - Before §8: no OPEN triangle is left, and every edge with an interior vertex is at least `R_LIM·h` long.
 - On a curved surface: every point is on it, every triangle faces the right side, and every edge has one triangle on each side, except on the boundary. So the mesh of a closed surface has no hole. `V − E + T` is that of the surface, and the area, and the volume inside, come close to the exact ones.
+- In a solid: every tetrahedron has `orient > 0`, and every face has one tetrahedron on each side, except on the surface. Every triangle of the surface is a face and tells the right materials, its points have not moved, and there is one wherever the material changes. The volume of each material is that inside its surface.
 
 **Shapes**
 
@@ -628,10 +630,17 @@ lift(O, U, V):
 | Springs, threads and rings that are much narrower than `h` | points opposite to each other (§11.4) |
 | Surfaces that jump, fold back, are pinched, or have noise or wrong derivatives | errors (§11.1, §11.6) |
 | Solids after Boolean operations, fillets, lofts and pipes, sewn faces, shapes from a file | CAD faces (§11.7) |
+| Flat triangles, copies of points and triangles, fans of 20,000 needles | the surface of a solid (§12.1) |
+| Points on a grid, on a sphere, in one plane | ties (§12.2) |
+| Twisted prisms, groups of random tetrahedra, flat solids, walls that end inside | edges and triangles that are missing (§12.3) |
+| The same without swaps, without helpers, and if points find no place | exact points (§12.3) |
+| Cavities, solids in each other and beside each other, walls outside, contradictions | regions and materials (§12.4) |
+| Coarse surfaces with a small `h` inside, spots with a small `h` | sizes in a solid (§12.5) |
+| Layers of 1/1000 of the width | shapes that cannot get better (§12.7) |
 
-**Limits.** `robustness_test.cpp`, `occt_robustness_test.cpp` and `surface_robustness_test.cpp` have a test for each problem that was found by going to the limits: the largest and smallest numbers, an `h` that is far too small, other rounding modes, floating-point traps, little memory, several threads, curves that Open CASCADE cannot evaluate, and shapes that took quadratic time. `fast_math` builds the library within a project that is compiled with `-ffast-math`.
+**Limits.** `robustness_test.cpp`, `occt_robustness_test.cpp`, `surface_robustness_test.cpp` and `tetrahedralize_test.cpp` have a test for each problem that was found by going to the limits: the largest and smallest numbers, an `h` that is far too small, curves that Open CASCADE cannot evaluate, and shapes that took quadratic time. `environment_test.cpp` has the same few meshes made with other rounding modes, floating-point traps, little memory, a small stack and several threads. `fast_math` builds the library within a project that is compiled with `-ffast-math`.
 
-**Random input.** `random_test.cpp` and `occt_random_test.cpp` make up plane domains: loops on a grid, segments anywhere, regions of any shape, thin layers, plates with holes, overlapping faces cut by `BRepAlgoAPI_BuilderAlgo`, and shapes of any size, at any distance from the origin, with any `h`. `surface_random_test.cpp` does the same with surfaces: known ones with any parameterization, quilts of patches, holes and lines on them, and functions that nobody has seen before. `occt_random_test.cpp` also cuts and joins solids. Each result must be valid in the sense of the list above, or there must be a good reason for the error. The tests try the same few thousand cases every time. The environment variable `ADELAIDE_TEST_SECONDS` makes each of them go on for that long, and `ADELAIDE_TEST_CASE` is the number of the case to start with.
+**Random input.** `random_test.cpp` and `occt_random_test.cpp` make up plane domains: loops on a grid, segments anywhere, regions of any shape, thin layers, plates with holes, overlapping faces cut by `BRepAlgoAPI_BuilderAlgo`, and shapes of any size, at any distance from the origin, with any `h`. `surface_random_test.cpp` does the same with surfaces: known ones with any parameterization, quilts of patches, holes and lines on them, and functions that nobody has seen before. `occt_random_test.cpp` also cuts and joins solids. `tetrahedralize_random_test.cpp` fills solids: groups of random tetrahedra that share walls, thin layers, and bodies with good surfaces, of any size and anywhere, with any `h`, and with errors in their surfaces. Each result must be valid in the sense of the list above, or there must be a good reason for the error. The tests try the same few thousand cases every time. The environment variable `ADELAIDE_TEST_SECONDS` makes each of them go on for that long, and `ADELAIDE_TEST_CASE` is the number of the case to start with.
 
 **Reference numbers** for a plate with two holes, `h` = 1/880 of its length (one core, Release build)
 
@@ -666,6 +675,23 @@ The same for a million triangles on curved surfaces (§11) with a constant `h`. 
 | Interior vertices with 6 neighbours | 95 % | 93 % | 93 % |
 
 With 1,400 triangles, so that `h` is 0.15 times the radius of the sphere, the standard deviation is 0.09 `h`, and the smallest angle is still 36°.
+
+The same for a cube (§12) with `h` = 1/50 of its side, which has 35,172 triangles on the surface
+
+| Quantity | Value |
+| --- | --- |
+| Time for 1.08 M tetrahedra | surface 0.2 s, first mesh with all its triangles 0.1 s, front 1.7 s, better shapes 7.4 s, the rest 0.6 s |
+| Memory | 190 bytes per tetrahedron |
+| Edge length | mean 1.05 `h`, standard deviation 0.15 `h` |
+| Angles between two faces | 34° to 127° |
+
+More rounds of §12.7 cost time and make most shapes a little better, but not the worst one. For `h` = 0.03 of the side, with 1 being the fullness (volume divided by the cube of the root mean square of the edges) of a regular tetrahedron:
+
+| `improvementRounds` | 0 | 1 | 2 | 4 | 8 |
+| --- | --- | --- | --- | --- | --- |
+| Time | 0.7 s | 1.9 s | 2.1 s | 2.8 s | 4.2 s |
+| Smallest angle | 0° | 32° | 32° | 32° | 32° |
+| Mean fullness | 0.797 | 0.819 | 0.836 | 0.851 | 0.855 |
 
 ## 11. Curved surfaces
 
@@ -816,6 +842,203 @@ Each face is a part, and its edges are the lines (`src/shell.cpp`). An edge is c
 - Coordinates can be up to 1e12 times as large as `h`, as in §4.
 - A surface with thousands of waves that are much smaller than `h` ends in an error or in very many triangles, and it can take half a minute to tell.
 
+## 12. Solids
+
+The input is a surface mesh: triangles that enclose a solid, and maybe others inside that divide it into materials. The output is tetrahedra. Every triangle of the surface is a face of them, just as it was given. No point of the surface moves, and no point is added to it. So two solids that have the same triangles on a common side fit together.
+
+The idea is that of §1 \[8, 9\]. A valid mesh covers the solid at every step, and the front only decides where the next point goes.
+
+![The front in a solid](images/layers.svg)
+
+- **What makes the mesh valid is exact.** The mesh fills a large box around the solid without gaps, and every tetrahedron has `orient > 0`, always. No decision about that has a tolerance.
+- **What makes it good is computed** with plain `double` numbers: where a point goes, and which connections are the better ones. An error there costs some quality, but the mesh stays valid.
+- **The surface is all there is.** Whether it comes from CAD faces, from patches or from a file makes no difference, and none of this is OCC code.
+
+```
+tetrahedralize(S, h):                               // src/tetrahedralize.cpp
+    tidy(S);  check(S)                              // §12.1, src/skin.cpp, src/crossings.cpp
+    for seed in 0, 1, …, 19:                        // other random numbers each time
+        M = delaunay(points of S)                   // §12.2, src/tets.cpp
+        recover(S)                                  // §12.3, src/recover.cpp
+        findRegions()                               // §12.4, src/regions.cpp
+        size = limitSizes(h, M)                     // §12.5, src/sizes.cpp
+        repeat:
+            advance();  fillLarge()                 // §12.6, src/front3.cpp
+            if h was nowhere smaller than it had seemed: leave this loop
+            lower size;  M = the mesh as it was before the front
+        improve()                                   // §12.7, src/improve.cpp
+        if audit(): return the tetrahedra inside    // §12.8
+                                                    // if any step fails, the next seed is tried
+    throw NoRoom
+```
+
+### 12.1 The surface
+
+`tidy` never changes the shape.
+
+- **Points in the same place** become one. The tolerance only has to cover rounding errors. It is 1e-12 times the largest coordinate, but at most a thousandth of the longest edge of any triangle.
+- **Flat triangles**, those with all corners exactly in one line, are left out. The triangle beside the longest side is cut in two where the third corner is, so the surface stays closed.
+- **Copies.** Triangles with the same corners become one, and their `w` are added. So solids can be given with their whole surfaces, one beside the other. The sides that they share turn into walls with `w = 0`.
+
+`check` throws an error if this is not the surface of a solid.
+
+- **Closed.** At every edge, the triangles that run along it in one direction must have the same sum of `w` as those in the other direction. Otherwise it is `OpenBoundary`. Triangles with `w = 0` do not count, so a wall can end anywhere inside.
+- **No crossings.** Triangles may meet at the corners and edges that they share, and nowhere else. A tree of boxes finds those that are close to each other, and then the signs of `orient` decide.
+- **Speed.** The box around a long thin triangle can be almost empty and still touch many others. So such triangles are cut into as many as 32 parts for this. If more than 50 triangles share a corner, all of their boxes touch there. So these are compared by their directions, as seen from the corner.
+
+### 12.2 The mesh
+
+```
+vertex v         V[v] position;  what it is for: the surface, the box or the volume
+tetrahedron t    v[0..3] corners, with orient(v[0], v[1], v[2], v[3]) > 0
+                 n[0..3] what is behind the face opposite v[i]: a tetrahedron, which of its faces
+                         that is, and whether the face is locked
+                 region  the number of its region (§12.4)
+
+orient(a,b,c,d)  > 0 if a, b, c are counter-clockwise, seen from d
+insphere(t,x)    > 0 if x is strictly inside the sphere through the corners of t
+```
+
+- **Locked faces** are the triangles of the surface. No change removes one, and no cavity goes through one.
+- **Two ways to change it.** `replace` exchanges some tetrahedra for others. Before that it checks that the new ones are positive, that they have the same faces on the outside, and that no locked face gets lost. If anything is wrong, it does nothing. `fill` joins a point to the faces around a cavity, after `orient` has told for each of them that the point sees it from inside. All other code can only choose between valid changes. So a mistake there cannot break the mesh.
+- **Signs** are exact, as in §2. Some points are fractions with any number of digits (§12.3), and the signs are exact for these too. The numbers for that are in `src/exact.cpp`, so no other library is needed.
+- **Ties.** If five points are on one sphere, the answer is as if each of them were lifted a tiny bit out of space, those with high numbers far more than the others \[10, 11\]. So there is always an answer, and answers never contradict each other. Regular grids need nothing special.
+
+`delaunay` starts with five tetrahedra in a box that is four times as large as the solid. It adds the points as in §5.1: a walk leads to the tetrahedron with the point \[12\], the cavity is what has the point in its sphere, and the point is joined to the faces around it. The order is random, but in rounds that are each about eight times as large as all before, and along a Hilbert curve in each round \[5\]. So the walks are short.
+
+### 12.3 The surface becomes a part of the mesh
+
+The Delaunay mesh has most triangles of a good surface as faces already. Others are missing, and sometimes they cannot be there at all: some solids cannot be divided into tetrahedra without another point. The smallest one is a twisted prism with six corners \[13\]. So points can be necessary, but only inside. They are called helpers.
+
+`recover` brings in the edges first, short ones before long ones, and then the triangles. Each step only gets what the one before has left. The table shows how many edges that is:
+
+| | 68 surfaces of CAD solids | 104 blocks of solids that share walls, with triangles of any shape |
+| --- | --- | --- |
+| In the mesh from the start | 231,839 | 17,079 |
+| Swaps | 181 | 7,848 |
+| Helpers | | 303 |
+| Exact points | | 22 |
+
+- **Swaps.** The straight line between the two ends goes through some faces and edges of the mesh. Each of them can be removed: an edge by filling the ring of tetrahedra around it in another way \[14\], a face by making three tetrahedra out of the two beside it. A change is taken if the line crosses less after it. Twice it may cross as much as before. If a ring cannot be filled, swaps at its spokes make it smaller first. Triangles come after that in the same way: the edges that go through them are removed.
+- **Helpers.** If swaps are stuck, a point goes beside what is in the way: beside an edge, halfway to one of its ends and a little out of the plane that it has in common with the line, or into a face. Then swaps go on. This is tried up to eight times.
+- **Exact points.** What is still left is done in a way that always leads to the goal \[15, 16\] (`src/exactpoints.cpp`). First the edge comes in pieces: wherever it goes through a face or an edge, that is divided by a new point, which is exactly on the edge. If all edges of a triangle are there, it is covered in the same way, with new points where edges of the mesh go through its plane. A point like that is a fraction, because hardly any `double` is exactly on a line. Then all these points have to leave the surface again, one after the other:
+
+```
+removeTemp(q):
+    the triangles of the surface at q divide what is around q into parts
+    in the plane of each of these triangles there is a polygon around q: divide it without q
+    for each part:
+        x = the corner of it that sees all of its faces from inside and makes the best shapes,
+            or if there is none, a new helper: a short step from q into this part
+        join x to the faces
+```
+
+- **Why that works.** `q` sees all of the part, except that the polygons are in its own plane. So if the step is short enough, a place beside `q` sees all of it, including the polygons. With fractions no step is too short.
+- **Walls that end inside.** A triangle that is alone at its edge does not divide what is around a point on that edge. So for a moment a second triangle is added there, on the other side.
+- **Places for the helpers** (`src/snap.cpp`). At the end every point needs a position with `double` numbers. So each helper moves as far away from the faces around it as it can get, right after the step that has made it. Otherwise the next ones would be even closer to the surface. If there is no room for that, the mesh around it changes: swaps remove flat tetrahedra, or all edges of the helper until it can vanish, or another helper takes its place farther away from the surface. After each step, helpers that are not needed any more vanish at once, namely when a neighbour sees all that is around them.
+- **Very flat solids.** Two walls can meet at an angle of 1e-10 and less. Then nearly every direction from their edge leads out of the solid, and the sum of their normal vectors is nothing but rounding errors. So the step from `q` into a part is a mixture of directions within both walls, computed with fractions. The distance to a face counts compared to the width of the surroundings in the same direction, and random steps go towards a place in one of the tetrahedra around a point. So it hardly matters how flat a solid is.
+
+### 12.4 Regions and materials
+
+This works as in §6. A region is what can be reached without going through a locked face. The first one is around everything and has the winding number 0. Behind each triangle the number is larger by `w` than in front of it. It must be 0 or 1, otherwise it is `WrongLoops`.
+
+A region has the material that the triangles around it name on this side, or 0 if none does. If two of them differ, or if one names a material outside, it is `WrongMaterials`. Walls outside are dropped.
+
+What is outside stays in the mesh until the end. It gets no more points.
+
+### 12.5 Sizes
+
+On the surface the size is given: at each point it is the mean length of the edges there. Going inside, it becomes `h`:
+
+```
+size(x):
+    s = min(h(x),  for all sources p:         size(p) + g·|x − p|)          // §3.3
+    s = max(s,     for all surface points p:  size(p) − max(g, 2)·|x − p|)
+    s = min(s,     for all surface points p:  size(p) + g·|x − p|)
+```
+
+- **Where `h` is smaller** than the triangles of the surface, the sizes fall quickly, but not at once. Small tetrahedra do not fit to a large triangle. With a slope of less than 2, a coarse surface would keep `h` from being small far into the solid. With more there are flat tetrahedra beside it.
+- **Where `h` is larger**, the sizes grow with the slope `g`, as everywhere.
+- **Sources** are places from which `h` grows too fast (§3.3). A first look divides the tetrahedra of the empty mesh across their longest edges, until these are not much longer than `h`. It takes about a thousand of the parts, chosen as in §3.3, and tells how many tetrahedra there will be. If there would be more than 250 million, the error is `InvalidInput`.
+- **The front looks at all of `h`** on its way. So after each round, all edges of the mesh are checked, and the middle of each tetrahedron. If a size is more than 1.2 times as large as the one beside it allows, that is a source, and the front starts again from the empty mesh. It does so three times at most, if the number of tetrahedra stays as expected.
+- **Another mesh** as `h` (`interpolate`) tells all of its sources at once, so mostly one round is enough.
+
+### 12.6 The front
+
+```
+advance():
+    a tetrahedron is finished if the radius of the sphere through its corners is ≤ 0.8·h
+    repeat, layer by layer, until no tetrahedron is unfinished:
+        for each unfinished t that this layer has not made:
+            for each face (a, b, c) of t that is locked or has a finished one behind it:
+                buildOn(a, b, c)
+            if t is still there: it counts as finished from now on
+
+buildOn(a, b, c):
+    q = the centre of the circle through a, b and c, or if that is outside the triangle, a place
+        between it and the middle of the triangle that is not farther away than a side
+    x = the point above q with the distance h to a, b and c, corrected twice with the size at x
+    t = the tetrahedron with x in it; the walk to it does not go through locked faces
+    C = the cavity of x
+    if a corner of C is closer to x than 0.7·h, or a locked face closer than 0.35·h: return
+    fill(x)
+
+fillLarge():
+    for each tetrahedron inside with an edge longer than 1.5·h, also the new ones:
+        try the same with the centre of its sphere, or with the middle of the edge
+```
+
+- **The front is implicit**, as in §1. It is made of the faces between finished and unfinished tetrahedra, and there is nothing to be closed when fronts meet.
+- **Above a triangle that is too large**, the point goes higher than `h`: its distance to the corners is at least 1.15 times that of `q`.
+- **The end.** Every layer makes points, which keep their distance from all others, or finishes tetrahedra. So this comes to an end. It also stops if there are far more tetrahedra than expected. Then `h` is smaller somewhere than it had seemed.
+
+### 12.7 Better shapes
+
+In a plane, good places for the points give good triangles. In space four points can have good distances and still be almost in one plane, and a Delaunay mesh does not avoid that. After the front, about one tetrahedron in 200 has an angle of less than 10° between two faces. So this step matters more than in §8, and it takes most of the time. It is a simple form of what \[17\] does.
+
+The quality of a tetrahedron is the smallest squared sine of the six angles between its faces. For blunt angles only half of it counts, so a flat one is worse than a needle. A regular one has 0.89.
+
+```
+improve():
+    options.improvementRounds times:                // 4
+        for each point inside: move it to the best of 10 places        // lowest Σ 1/quality²
+        for each tetrahedron with an angle below 44°: swap
+        in the first 3 rounds: remove points that are closer than 0.6·h to another one
+        for each tetrahedron with an angle below 35°, the worst first: repair it
+    up to 8 times: the same, but only around the tetrahedra that are still below 35°
+
+repair(t):                                          // until one of these helps
+    move its corners, so that the worst tetrahedron around them gets better    // 60 places each
+    swap                                            // edges and faces, as in §12.3
+    remove one of its corners
+    put a point into it or beside it                // not in the first round
+```
+
+- **Places.** The first four are the mean of the centres of the spheres around the point, weighted by volume, the mean of the middles of the faces around it, and halfway to both. The others are random steps, which get shorter if they do not help. Four tetrahedra are measured at the same time, if the processor can do that.
+- **Nothing gets worse.** A point only moves, and connections only change, if the worst tetrahedron that takes part is no worse than before, or if it is above 35° anyway. Only where two points are too close to each other, the shapes may get a little worse so that one of them can go.
+- **What stays.** A tetrahedron between two triangles of the surface has their angle, whatever is done. If a solid is thin compared to its triangles, or if these are thin, many of them stay below 35°. If that is more than 1 in 20 and more than 1000, only those below 10° get new points, because more points would not help the others. And if a round then leaves nearly as many as the one before, it was the last.
+
+### 12.8 The end
+
+`audit` checks the mesh once more, with nothing but the points and the corners of the tetrahedra: no point of the surface has moved, every tetrahedron is positive, every face has two sides or belongs to the surface, and every triangle of the surface has the right materials beside it. If something is wrong, the next seed is tried, as if a step had failed.
+
+This is rare: none of 80,000 random solids needed another seed, among them some that are 10¹⁴ times as wide as high. If 20 of them fail, the error is `NoRoom`. That happens if a point is needed where there is no `double` number between two walls. A twisted prism between 1 and the next number is such a solid. If a single number is between its ends, that is enough.
+
+The points of the surface come first in the result, in their old order. The new points and the tetrahedra follow each other along a Hilbert curve.
+
+### 12.9 Finer surfaces
+
+`splitLongEdges` prepares a surface that is coarse, such as a cube with 12 triangles (`src/refine.cpp`). All edges are cut as in §3.1, and then the front of §7 fills each triangle with others of the right size. If a triangle is so narrow that this does not fit to its sides, the points of its longest side are joined to those of the other two.
+
+The new points are on the old triangles, so the shape does not change. Triangles with the same corners get the same points, also in another surface. So the sides that solids share still fit together.
+
+### 12.10 Limits
+
+- The tetrahedra can only be as good as the surface lets them. Its narrow triangles, sharp edges and thin places stay.
+- Where a point is needed between two walls, there has to be a `double` number for it. So they must not be closer to each other than about 1e-15 of their coordinates.
+- A spot in which `h` is small can be missed if it is smaller than half of an edge around it. Then no place in it is ever looked at. If `h` is another mesh, this cannot happen.
+- 250 million tetrahedra are the most. They would need about 50 GB of memory.
+
 ## References
 
 1. S. Rebay, "Efficient unstructured mesh generation by means of Delaunay triangulation and Bowyer–Watson algorithm", *J. Comput. Phys.* 106(1), 125–138, 1993. doi:10.1006/jcph.1993.1097
@@ -825,3 +1048,13 @@ Each face is a part, and its edges are the lines (`src/shell.cpp`). An edge is c
 5. N. Amenta, S. Choi, G. Rote, "Incremental constructions con BRIO", *Proc. 19th Annual Symposium on Computational Geometry*, 211–219, 2003. doi:10.1145/777792.777824
 6. D. E. Knuth, "Estimating the efficiency of backtrack programs", *Math. Comp.* 29(129), 122–136, 1975. doi:10.1090/S0025-5718-1975-0373371-6
 7. P. C. Chen, "Heuristic sampling: a method for predicting the performance of tree searching programs", *SIAM J. Comput.* 21(2), 295–315, 1992. doi:10.1137/0221022
+8. P. J. Frey, H. Borouchaki, P.-L. George, "3D Delaunay mesh generation coupled with an advancing-front approach", *Comput. Methods Appl. Mech. Engrg.* 157(1–2), 115–131, 1998. doi:10.1016/S0045-7825(97)00222-3
+9. P.-L. George, H. Borouchaki, P. Laug, "An efficient algorithm for 3D adaptive meshing", *Advances in Engineering Software* 33(7–10), 377–387, 2002. doi:10.1016/S0965-9978(02)00065-0
+10. H. Edelsbrunner, E. P. Mücke, "Simulation of simplicity: a technique to cope with degenerate cases in geometric algorithms", *ACM Trans. Graph.* 9(1), 66–104, 1990. doi:10.1145/77635.77639
+11. O. Devillers, M. Teillaud, "Perturbations for Delaunay and weighted Delaunay 3D triangulations", *Comput. Geom.* 44(3), 160–168, 2011. doi:10.1016/j.comgeo.2010.09.010
+12. O. Devillers, S. Pion, M. Teillaud, "Walking in a triangulation", *Int. J. Found. Comput. Sci.* 13(2), 181–199, 2002. doi:10.1142/S0129054102001047
+13. E. Schönhardt, "Über die Zerlegung von Dreieckspolyedern in Tetraeder", *Math. Ann.* 98, 309–312, 1928. doi:10.1007/BF01451597
+14. G. T. Klincsek, "Minimal triangulations of polygonal domains", *Annals of Discrete Mathematics* 9, 121–123, 1980. doi:10.1016/S0167-5060(08)70044-X
+15. P.-L. George, H. Borouchaki, E. Saltel, "'Ultimate' robustness in meshing an arbitrary polyhedron", *Int. J. Numer. Meth. Engng* 58(7), 1061–1089, 2003. doi:10.1002/nme.808
+16. Y. Wang, K. Yu, H. Ni, B. Wang, H. Si, J. Chen, "Robust constrained tetrahedralization with Steiner-point-free boundaries", *ACM Trans. Graph.* 46(1), 1–15, 2026. doi:10.1145/3829358
+17. B. M. Klingner, J. R. Shewchuk, "Aggressive tetrahedral mesh improvement", *Proc. 16th International Meshing Roundtable*, 3–23, 2007. doi:10.1007/978-3-540-75103-8_1
