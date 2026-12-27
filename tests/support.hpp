@@ -136,14 +136,15 @@ inline bool isSame(const TriMesh& a, const TriMesh& b)
 }
 
 /// Several threads that do this at the same time must all get the same mesh as one.
-inline void checkThreads(const std::function<TriMesh()>& run)
+template <class Run>
+void checkThreads(const Run& run)
 {
-    const TriMesh expected = run();
-    std::array<TriMesh, 4> meshes;
+    const auto expected = run();
+    std::array<decltype(run()), 4> meshes;
     std::vector<std::thread> threads;
-    for (TriMesh& mesh : meshes) threads.emplace_back([&run, &mesh] { mesh = run(); });
+    for (auto& mesh : meshes) threads.emplace_back([&run, &mesh] { mesh = run(); });
     for (std::thread& t : threads) t.join();
-    for (const TriMesh& mesh : meshes) EXPECT_TRUE(isSame(mesh, expected));
+    for (const auto& mesh : meshes) EXPECT_TRUE(isSame(mesh, expected));
 }
 
 /// Runs this, which must fail with this code and a message that says this, too.

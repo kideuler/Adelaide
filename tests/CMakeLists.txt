@@ -18,6 +18,7 @@ find_package(Threads REQUIRED)
 add_executable(adelaide_tests
     cdt_test.cpp
     crossings_test.cpp
+    environment_test.cpp
     exact_test.cpp
     front_test.cpp
     materials_test.cpp

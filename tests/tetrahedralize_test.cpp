@@ -618,6 +618,23 @@ TEST(SolidSizes, AreOnlyAskedInside)
         }
 }
 
+// It may be an expensive function. For a cube of 12 tetrahedra it was once called 17,000 times.
+TEST(SolidSizes, AreNotAskedTooOften)
+{
+    for (const double size : {1.0, 0.4, 0.1}) {
+        std::size_t calls = 0;
+        const SizeField h = [&](Point3 p) {
+            ++calls;
+            return size * (1 + 0.5 * p.x);
+        };
+        const Mesh2D surface = splitLongEdges(block(), h);
+        EXPECT_LT(calls, 8000 + 20 * surface.facets.size());
+        calls = 0;
+        const TetMesh mesh = tetrahedralize(surface, h);
+        EXPECT_LT(calls, 8000 + 3 * mesh.tets.size());
+    }
+}
+
 TEST(SolidSizes, GrowthLimit)
 {
     const Mesh2D surface = fineBlock(0.25);

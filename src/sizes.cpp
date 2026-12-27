@@ -210,6 +210,7 @@ struct Triangles {
     static constexpr bool HAS_SIZES = false;
     static constexpr std::array<std::array<int, 2>, 4> SIDES{{{0, 1}, {1, 2}, {2, 3}, {3, 0}}};
     static constexpr double MOST = 1e9;
+    static constexpr double FARTHEST = 0.1; ///< distance of two places, as a part of the domain
     static constexpr const char* NAME = "triangles";
 
     static double contentOf(const Element& t)
@@ -264,6 +265,7 @@ struct Tetrahedra {
     static constexpr std::array<std::array<int, 2>, 6> SIDES{
         {{0, 1}, {0, 2}, {0, 3}, {1, 2}, {1, 3}, {2, 3}}};
     static constexpr double MOST = MOST_TETS;
+    static constexpr double FARTHEST = 0.2;
     static constexpr const char* NAME = "tetrahedra";
 
     template <class Corners>
@@ -345,7 +347,7 @@ private:
     }
     void visit(const Part& part);
     std::vector<std::pair<std::size_t, double>> chooseFromDomain(std::minstd_rand& random) const;
-    double guessRest(std::minstd_rand& random, int tries = 1) const;
+    double guessRest(std::minstd_rand& random, int most = 300) const;
 
     /// About how many elements there will be, if each corner tells h for a quarter of the part.
     static double countOf(const Part& part)
@@ -373,7 +375,8 @@ Sizes::Look<Shape>::Look(const Sizes& sizes, const Domain& domain, bool isLinear
 {
     const Point3 middle = domain[0][0].p;
     for (std::size_t k = 0; k < domain.size(); ++k)
-        for (const Sample& s : domain[k]) farthest_ = std::max(farthest_, 0.1 * norm(s.p - middle));
+        for (const Sample& s : domain[k])
+            farthest_ = std::max(farthest_, Shape::FARTHEST * norm(s.p - middle));
 }
 
 template <class Shape>
@@ -433,7 +436,7 @@ template <class Shape>
 double Sizes::Look<Shape>::guess() const
 {
     std::minstd_rand random; // the same numbers each time
-    return guessRest(random, 3);
+    return guessRest(random, 1000);
 }
 
 /// Elements of the domain that are still to be visited, and how many of them each one stands for.
@@ -476,17 +479,17 @@ Sizes::Look<Shape>::chooseFromDomain(std::minstd_rand& random) const
 }
 
 /// About how many elements there will be in what is still to be visited. It is divided in the same
-/// way, but only a few hundred parts are kept each time, chosen at random. One that is kept with
-/// the chance p stands for 1/p parts. The result is the mean of so many tries. See
-/// docs/algorithm.md, section 3.3.
+/// way, but only about `most` parts are kept each time, chosen at random. One that is kept with the
+/// chance p stands for 1/p parts. See docs/algorithm.md, section 3.3.
 template <class Shape>
-double Sizes::Look<Shape>::guessRest(std::minstd_rand& random, int tries) const
+double Sizes::Look<Shape>::guessRest(std::minstd_rand& random, int most) const
 {
     struct Weighted {
         Part part;
         double weight; // the number of parts it stands for
     };
-    const auto thinOut = [&](std::vector<Weighted>& parts) {
+    std::vector<Weighted> parts;
+    const auto thinOut = [&] {
         // The more elements a part seems to have, the better must be its chance. Its content
         // counts too, because the corners do not tell everything.
         double elements = 1e-300, content = 1e-300;
@@ -498,7 +501,7 @@ double Sizes::Look<Shape>::guessRest(std::minstd_rand& random, int tries) const
         double passed = double(random()) / (double(random.max()) + 1);
         for (Weighted w : parts) {
             const double share = countOf(w.part) / elements + Shape::contentOf(w.part) / content;
-            const double chance = std::min(150 * w.weight * share, 1.0);
+            const double chance = std::min(0.5 * most * w.weight * share, 1.0);
             passed += chance;
             if (passed < 1) continue;
             passed -= 1;
@@ -508,33 +511,28 @@ double Sizes::Look<Shape>::guessRest(std::minstd_rand& random, int tries) const
         parts.resize(kept);
     };
 
-    std::vector<Weighted> start;
-    for (const Part& part : ahead_) start.push_back({part, 1});
-    std::vector<std::vector<Weighted>> all(tries, start);
+    for (const Part& part : ahead_) parts.push_back({part, 1});
     for (const auto& [k, weight] : chooseFromDomain(random)) {
-        const auto parts = startOf(domain_[k]);
-        for (std::vector<Weighted>& list : all) {
-            for (const Part& part : parts) list.push_back({part, weight});
-            if (list.size() > 10000) thinOut(list);
-        }
+        for (const Part& part : startOf(domain_[k])) parts.push_back({part, weight});
+        if (parts.size() > 10000) thinOut();
     }
     double sum = 0;
-    for (std::vector<Weighted>& parts : all)
-        while (!parts.empty()) {
-            if (parts.size() > 300) thinOut(parts);
-            std::vector<Weighted> halves;
-            for (auto& [part, weight] : parts) {
-                Part other;
-                if (halve(part, other)) {
-                    halves.push_back({part, weight});
-                    halves.push_back({other, weight});
-                } else {
-                    sum += weight * countOf(part);
-                }
+    std::vector<Weighted> halves;
+    while (!parts.empty()) {
+        if (parts.size() > std::size_t(most)) thinOut();
+        halves.clear();
+        for (auto& [part, weight] : parts) {
+            Part other;
+            if (halve(part, other)) {
+                halves.push_back({part, weight});
+                halves.push_back({other, weight});
+            } else {
+                sum += weight * countOf(part);
             }
-            parts = std::move(halves);
         }
-    return sum / tries;
+        parts.swap(halves);
+    }
+    return sum;
 }
 
 /// For smaller sizes the coordinates of these elements would not be exact enough. One that is the

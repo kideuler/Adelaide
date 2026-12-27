@@ -1,17 +1,11 @@
-// Input at the limits: extreme numbers, strange shapes, hostile environments, and shapes that could
-// take very long. Most of these went wrong once.
+// Input at the limits: extreme numbers, strange shapes, and shapes that could take very long. Most
+// of these went wrong once.
 #include "support.hpp"
 #include "surface_support.hpp"
 #include "triangulate.hpp"
 
-#include <cfenv>
 #include <limits>
-#include <new>
 #include <random>
-
-#if defined(__unix__) || defined(__APPLE__)
-#include <pthread.h>
-#endif
 
 using namespace adelaide;
 
@@ -397,133 +391,6 @@ TEST(Interpolate, TrianglesWithoutArea)
     check({0, 1, 4}, {1.5, 1}, 2.5);
     check({0, 4, 1}, {9, 0}, 3);
 }
-
-// ---- Environments ----
-
-/// What a program may do with the library.
-std::vector<std::function<TriMesh()>> uses()
-{
-    const Mesh1D shape = tilt(loops({box(0, 0, 2, 1), reversed(circle(0.6, 0.5, 0.3, 16))}, 0.1));
-    Mesh1D odd = shape; // with a point that is there twice, and a segment between the two
-    odd.points.push_back(odd.points[0]);
-    odd.segments[0].a = int(odd.points.size()) - 1;
-    odd.segments.push_back({0, odd.segments[0].a});
-    SizeField size = [](Point3 p) { return p.x < 0.1 ? 0.05 : INF; };
-    size.maxGrowth = INF;
-    return {
-        [=] { return triangulate(odd, 0.1); },
-        [=] { return triangulate(splitLongSegments(shape, size), size); },
-        [=] {
-            const TriMesh coarse = triangulate(shape, 0.1);
-            const SizeField h =
-                interpolate(coarse, std::vector<double>(coarse.points.size(), 0.06));
-            return triangulate(splitLongSegments(shape, h), h);
-        },
-        [=] {
-            const Patch ball{sphere(), wholeSphere()};
-            const TriMesh coarse = triangulate(ball, 0.8);
-            return triangulate(ball,
-                               interpolate(coarse, std::vector<double>(coarse.points.size(), 0.5)));
-        },
-        [=] { // a cup: its bottom has a pole in the middle, and its wall a line
-            const Mesh1D wall = withLine(rectangle(0, 2 * PI, 0, 1), {{1, 0, 0}, {2, 1, 0}});
-            return triangulate({{cylinder(), wall, 1}, {disk(), rectangle(0, 2 * PI, 0, 1), 2}},
-                               [](Point3 p) { return 0.3 + 0.2 * p.z; });
-        },
-    };
-}
-
-TEST(Environment, OtherRoundingModes)
-{
-    for (const auto& use : uses()) {
-        const TriMesh expected = use();
-        for (const int mode : {FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO}) {
-            std::fesetround(mode);
-            const TriMesh mesh = use();
-            EXPECT_THROW(triangulate(Mesh1D{}, 1), Error);
-            const int after = std::fegetround();
-            std::fesetround(FE_TONEAREST);
-            EXPECT_EQ(after, mode);
-            EXPECT_TRUE(isSame(mesh, expected));
-        }
-    }
-}
-
-#ifdef __GLIBC__
-TEST(Environment, FloatingPointTraps)
-{
-    // As in programs that call OSD::SetSignal of Open CASCADE.
-    constexpr int TRAPS = FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW;
-    if (feenableexcept(TRAPS) < 0) GTEST_SKIP() << "this processor cannot do that";
-    fedisableexcept(TRAPS);
-    for (const auto& use : uses()) {
-        const TriMesh expected = use();
-        std::feclearexcept(FE_ALL_EXCEPT);
-        feenableexcept(TRAPS);
-        const TriMesh mesh = use();
-        EXPECT_THROW(triangulate(square(1), NOT_A_NUMBER), Error);
-        EXPECT_THROW(triangulate(square(1), [](Point3) { return NOT_A_NUMBER; }), Error);
-        const int after = fedisableexcept(TRAPS);
-        EXPECT_EQ(after, TRAPS);
-        EXPECT_TRUE(isSame(mesh, expected));
-    }
-}
-#endif
-
-TEST(Environment, TooLittleMemory)
-{
-    // Whichever allocation fails, that is what the caller must be told, and nothing may leak.
-    for (const auto& use : uses()) {
-        const TriMesh expected = use();
-        int failures = 0;
-        for (long n = 0; n >= 0; n += 1 + n / 50) {
-            allocationsLeft = n;
-            try {
-                const TriMesh mesh = use();
-                allocationsLeft = -1;
-                EXPECT_TRUE(isSame(mesh, expected));
-                break;
-            } catch (const std::bad_alloc&) {
-                allocationsLeft = -1;
-                ++failures;
-            }
-        }
-#ifdef __GLIBC__ // elsewhere a shared library may use another operator new
-        EXPECT_GT(failures, 50);
-#endif
-    }
-}
-
-TEST(Environment, SeveralThreads)
-{
-    for (const auto& use : uses()) checkThreads(use); // they share the input
-}
-
-#if defined(__unix__) || defined(__APPLE__)
-TEST(Environment, SmallStack)
-{
-    // Threads get 512 KB on macOS and 128 KB with musl. However large the mesh is, about 50 KB are
-    // enough.
-    std::function<void()> run = [] {
-        for (const auto& use : uses()) use();
-        EXPECT_GT(triangulate(square(0.01), 0.01).triangles.size(), 20000);
-        std::vector<Point3> star = circle(0, 0, 1, 5000);
-        for (std::size_t k = 0; k < star.size(); k += 2) star[k] = {star[k].x / 9, star[k].y / 9};
-        EXPECT_EQ(triangulate(loops({star}, 10), 10).triangles.size(), star.size() - 2);
-    };
-    pthread_attr_t attributes;
-    pthread_attr_init(&attributes);
-    ASSERT_EQ(pthread_attr_setstacksize(&attributes, 128 * 1024), 0);
-    const auto start = [](void* p) -> void* {
-        (*static_cast<std::function<void()>*>(p))();
-        return nullptr;
-    };
-    pthread_t thread;
-    ASSERT_EQ(pthread_create(&thread, &attributes, start, &run), 0);
-    pthread_join(thread, nullptr);
-    pthread_attr_destroy(&attributes);
-}
-#endif
 
 // ---- Shapes that could take very long ----
 
