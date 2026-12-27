@@ -191,6 +191,11 @@ public:
     /// Locks or unlocks face i of tetrahedron t, on both sides.
     void setLock(int t, int i, bool isLocked);
 
+    /// Gives the tetrahedra other numbers, and the vertices that are not Given too, so that what is
+    /// close to each other in space mostly is so in memory. Work on large meshes gets faster by
+    /// that. Vertices that are not in use vanish. Returns the old number of each vertex.
+    std::vector<int> tidy();
+
     /// Those that the last change has made.
     const std::vector<int>& created() const { return created_; }
 
@@ -238,5 +243,7 @@ Tets delaunay(const std::vector<Point3>& points, std::uint64_t seed = 0);
 /// Numbers that follow each other along a curve through all points, so that points with similar
 /// numbers are close to each other.
 std::vector<std::uint64_t> alongCurve(const std::vector<Point3>& points);
+/// The indices of the points in the order of the curve.
+std::vector<int> sortedAlongCurve(const std::vector<Point3>& points);
 
 } // namespace adelaide::detail

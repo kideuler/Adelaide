@@ -202,7 +202,7 @@ void Recovery::unflatten()
             if (repaired == 0) return;
         }
     };
-    run([](double q, int) { return q < 0.1; }, [&](int t) { return swapBad(mesh_, t); });
+    run([](double q, int) { return q < 0.01; }, [&](int t) { return swapBad(mesh_, t); });
     run([&](double, int t) { return fullness(mesh_, mesh_.T[t].v) < 1e-3; },
         [&](int t) { return swapFlat(t); });
 }

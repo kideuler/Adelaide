@@ -571,6 +571,14 @@ Sizes::Sizes(const SizeField& h, const std::vector<std::array<Point3, 4>>& solid
     fixed_ = surface;
     fixedTree_ = BoxTree(fixed_, [&](const Sample& s) { return Box{s.p, s.p, -s.value / slope_}; });
     addSources(std::move(surface));
+    if (!h.function_) {
+        // No size is below these. So if there is room for so many tetrahedra, that is all to know.
+        double size = h.number_, volume = 0;
+        for (const Sample& s : fixed_) size = std::min(size, s.value);
+        for (const auto& [a, b, c, d] : solid) volume += std::abs(detail::volume(a, b, c, d));
+        expected_ = countTets(volume, size);
+        if (expected_ < 0.1 * MOST_TETS) return;
+    }
     lookEverywhere<Tetrahedra>(solid, true);
 }
 

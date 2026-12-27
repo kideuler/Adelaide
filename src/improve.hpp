@@ -5,9 +5,42 @@
 #include "swaps.hpp"
 #include "tets.hpp"
 
+#include <utility>
 #include <vector>
 
 namespace adelaide::detail {
+
+/// The faces around a point, stored so that many places for the point can be compared quickly. All
+/// positions are relative to one of them, in units of about the length of the edges.
+class Umbrella {
+public:
+    enum class Goal {
+        Mean, ///< all count, and bad ones most
+        Worst,
+    };
+
+    void clear() { blocks_.clear(), count_ = 0; }
+    void add(Point3 a, Point3 b, Point3 c);
+    /// How bad the tetrahedra are between the faces and p. Infinite if this is not below `limit`,
+    /// or if the quality of one is below `least`.
+    double cost(Point3 p, Goal goal, double least, double limit) const;
+    /// The same for tetrahedra with these qualities.
+    static double cost(const std::vector<double>& qualities, Goal goal);
+
+private:
+    static constexpr int LANES = 4; // so many at the same time, if the processor can do that
+    struct Block {
+        double ax[LANES], ay[LANES], az[LANES], bx[LANES], by[LANES], bz[LANES], cx[LANES],
+            cy[LANES], cz[LANES];
+        double nx[LANES], ny[LANES], nz[LANES]; // normal vector
+        // The squared lengths of the edges compared to the squared length of the normal vector
+        double ab[LANES], bc[LANES], ca[LANES];
+    };
+    static void measure(const Block& f, Point3 p, double* qualities);
+
+    std::vector<Block> blocks_;
+    int count_ = 0;
+};
 
 /// Moves the points inside, swaps connections, and deletes or adds points, so that the worst
 /// tetrahedra get better. The surface stays as it is.
@@ -20,22 +53,34 @@ public:
 
 private:
     bool isInside(int t) const { return regions_[mesh_.T[t].region].isInside; }
-    double qualityOf(int t) const { return quality(mesh_, mesh_.T[t].v); }
+    void noteCreated();
+    bool isUnchanged(int t, int clock) const;
     std::vector<int> worstFirst(double limit) const;
+    std::vector<int> verticesAround(const std::vector<int>& tets) const;
 
-    enum class Goal {
-        Mean, ///< a mean in which bad ones count most, but the worst may not get worse
-        Worst,
-    };
+    using Goal = Umbrella::Goal;
     bool smooth(int v, int tries, Goal goal);
+    bool swap(int t);
     bool deleteVertex(int v, double slack);
     bool addVertex(int t);
     double nearest(int v);
+    void swapAll();
+    void repair(int t, bool canAdd);
 
     Tets& mesh_;
     const std::vector<Region>& regions_;
     std::vector<double>& h_;
+    std::vector<double> quality_; // of each tetrahedron inside
+    std::vector<int> tried_;      // when it could not be swapped
+    struct Failures {
+        int count = 0, clock = NONE;
+    };
+    std::vector<Failures> failures_; // how often nothing at all has helped, and when the last time
     Shell shell_;
+    Umbrella umbrella_;
+    std::vector<std::pair<double, int>> order_;
+    std::vector<double> values_;
+    Tets::Ring ring_;
     std::vector<Tets::Corners> fresh_;
 };
 

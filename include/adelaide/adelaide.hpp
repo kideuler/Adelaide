@@ -274,9 +274,10 @@ struct Options {
     /// For patches of surfaces: keeps the segments as they are, instead of cutting them. Then they
     /// must be short enough for the bends of the surface.
     bool keepSegments = false;
-    /// For tetrahedra: how often all of them are looked at again to give them better shapes. It
-    /// ends earlier when all angles are good. 0 turns this off.
-    int improvementRounds = 8;
+    /// For tetrahedra: how often all of them get better shapes, as far as that is possible. After
+    /// that only places with bad ones get some more work. More rounds take longer and make the
+    /// mean better, but hardly the worst. 0 turns all of this off.
+    int improvementRounds = 4;
 };
 
 enum class ErrorCode {

@@ -10,8 +10,8 @@
 
 namespace adelaide::detail {
 
-/// The smallest sine of the six angles between two faces. Blunt angles count only 0.7 of it. A
-/// regular tetrahedron has 0.943. 0 or less if the corners are not in a positive order.
+/// The smallest squared sine of the six angles between two faces. For blunt angles only half of it
+/// counts. A regular tetrahedron has 0.889. 0 if the corners are not in a positive order.
 double quality(Point3 a, Point3 b, Point3 c, Point3 d);
 /// The volume compared to the length of the edges: 1 if it is regular, 0 if it is flat. This too
 /// has the sign of the order.
@@ -29,22 +29,17 @@ inline double fullness(const Tets& mesh, const Tets::Corners& c)
 /// A larger ring is not cut any more. That would take too long and hardly ever helps.
 constexpr int LARGEST_RING = 14;
 
-/// Swaps the edge ab away, which is an edge of tetrahedron t. The corners around it get joined by
-/// triangles, and each triangle becomes two tetrahedra: one with a and one with b. Of all ways to
-/// do that this takes the one with the lowest cost.
+/// Swaps the edge ab away, which must not be locked. `ring` is what is around it, as Tets::ring
+/// tells. The corners there get joined by triangles, and each triangle becomes two tetrahedra: one
+/// with a and one with b. Of all ways to do that this takes the one with the lowest cost.
 ///
 /// triangle(p, q, s) is the cost of the tetrahedra p, q, s, b and p, s, q, a, infinite if one is
 /// not positive. diagonal(p, q) is the cost of a new edge. join(x, y) tells what two costs are
-/// together. If the cost is not below `limit`, or if something locked is in the way, this changes
-/// nothing and returns false.
+/// together. If the cost is not below `limit`, this changes nothing and returns false.
 template <class Triangle, class Diagonal, class Join>
-bool removeEdge(Tets& mesh, int a, int b, int t, double limit, const Triangle& triangle,
-                const Diagonal& diagonal, const Join& join)
+bool fillRing(Tets& mesh, const Tets::Ring& ring, int a, int b, double limit,
+              const Triangle& triangle, const Diagonal& diagonal, const Join& join)
 {
-    static thread_local Tets::Ring ring;
-    if (mesh.lockedEdges[sorted(a, b)] != NONE) return false;
-    mesh.ring(a, b, t, ring, LARGEST_RING);
-    if (!ring.isClosed || ring.isLocked) return false;
     const int n = int(ring.v.size());
     const std::vector<int>& r = ring.v;
     // The lowest cost to cut off the corners between i and j, and the third corner that has it
@@ -83,6 +78,18 @@ bool removeEdge(Tets& mesh, int a, int b, int t, double limit, const Triangle& t
         fresh.push_back({r[i], r[j], r[k], a});
     }
     return mesh.replace(ring.tets, fresh);
+}
+
+/// The same for an edge of tetrahedron t. Also returns false if something locked is in the way.
+template <class Triangle, class Diagonal, class Join>
+bool removeEdge(Tets& mesh, int a, int b, int t, double limit, const Triangle& triangle,
+                const Diagonal& diagonal, const Join& join)
+{
+    static thread_local Tets::Ring ring;
+    if (mesh.lockedEdges[sorted(a, b)] != NONE) return false;
+    mesh.ring(a, b, t, ring, LARGEST_RING);
+    return ring.isClosed && !ring.isLocked &&
+           fillRing(mesh, ring, a, b, limit, triangle, diagonal, join);
 }
 
 /// The two tetrahedra at face i of tetrahedron t, and the three that can take their place, around a

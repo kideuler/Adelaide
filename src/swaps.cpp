@@ -12,18 +12,18 @@ double quality(Point3 a, Point3 b, Point3 c, Point3 d)
     const Point3 atB = cross(v, w), atC = cross(w, u), atD = cross(u, v),
                  atA = -1.0 * (atB + atC + atD);
     const double volume = dot(u, atB);
-    if (!(volume > 0)) return std::min(volume, 0.0);
+    if (!(volume > 0)) return 0;
     const double a2 = 1 / dot(atA, atA), b2 = 1 / dot(atB, atB), c2 = 1 / dot(atC, atC),
                  d2 = 1 / dot(atD, atD);
     // The faces opposite two corners meet in the edge between the other two.
     const auto sine = [](double x, double y, Point3 n, Point3 m, Point3 edge) {
         const double s = x * y * dot(edge, edge);
-        return dot(n, m) > 0 ? 0.49 * s : s;
+        return dot(n, m) > 0 ? 0.5 * s : s;
     };
     const double least = std::min({sine(a2, b2, atA, atB, w - v), sine(a2, c2, atA, atC, w - u),
                                    sine(a2, d2, atA, atD, v - u), sine(b2, c2, atB, atC, w),
                                    sine(b2, d2, atB, atD, v), sine(c2, d2, atC, atD, u)});
-    const double q = volume * std::sqrt(least);
+    const double q = volume * least * volume;
     return q <= 1 ? q : 0; // else a face is so thin that the numbers are not finite
 }
 

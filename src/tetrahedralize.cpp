@@ -316,13 +316,6 @@ TetMesh output(const Skin& skin, const Tets& mesh, const std::vector<Region>& re
 
     // The others and the tetrahedra follow each other along a curve through the solid. So what is
     // close to each other in space is mostly close in memory too.
-    const auto sortAlongCurve = [](std::vector<int>& things, const std::vector<Point3>& places) {
-        const std::vector<std::uint64_t> keys = alongCurve(places);
-        std::vector<std::pair<std::uint64_t, int>> order(things.size());
-        for (std::size_t k = 0; k < things.size(); ++k) order[k] = {keys[k], things[k]};
-        std::sort(order.begin(), order.end());
-        for (std::size_t k = 0; k < things.size(); ++k) things[k] = order[k].second;
-    };
     std::vector<int> inside;
     std::vector<Point3> places;
     for (int v = old; v < int(mesh.V.size()); ++v)
@@ -330,18 +323,17 @@ TetMesh output(const Skin& skin, const Tets& mesh, const std::vector<Region>& re
             inside.push_back(v);
             places.push_back(mesh.at(v));
         }
-    sortAlongCurve(inside, places);
-    for (const int v : inside) add(v, -1);
+    for (const int k : sortedAlongCurve(places)) add(inside[k], -1);
     places.clear();
     for (const int t : tets) {
         const auto& [a, b, c, d] = mesh.T[t].v;
         places.push_back(0.25 * mesh.at(a) + 0.25 * mesh.at(b) + 0.25 * mesh.at(c) +
                          0.25 * mesh.at(d));
     }
-    sortAlongCurve(tets, places);
     out.tets.reserve(tets.size());
     out.matID.reserve(tets.size());
-    for (const int t : tets) {
+    for (const int k : sortedAlongCurve(places)) {
+        const int t = tets[k];
         const auto& [a, b, c, d] = mesh.T[t].v;
         out.tets.push_back({index[a], index[b], index[c], index[d]});
         out.matID.push_back(regions[mesh.T[t].region].matID);
@@ -375,6 +367,10 @@ TetMesh tetrahedralize(const Mesh2D& surface, const SizeField& h, const Options&
             Tets mesh = enclose(skin, seed);
             Skin result = skin;
             const std::vector<Region> regions = findRegions(mesh, result.facets, options.interior);
+            for (Vertex& v : mesh.V) // nothing outside needs a better place
+                if (v.kind == Kind::Helper && v.tet != NONE &&
+                    !regions[mesh.T[v.tet].region].isInside)
+                    v.kind = Kind::Box;
 
             std::vector<std::array<Point3, 4>> solid;
             const auto look = [&] {

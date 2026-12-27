@@ -550,6 +550,60 @@ void Tets::fill(int p)
     touch(p);
 }
 
+std::vector<int> Tets::tidy()
+{
+    std::vector<int> used, vertexNumber(V.size(), NONE), order;
+    std::vector<Point3> places;
+    for (int v = 0; v < int(V.size()); ++v)
+        if (V[v].kind == Kind::Given) {
+            vertexNumber[v] = int(order.size());
+            order.push_back(v);
+        } else if (V[v].tet != NONE) {
+            used.push_back(v);
+            places.push_back(V[v].p);
+        }
+    for (const int k : sortedAlongCurve(places)) {
+        vertexNumber[used[k]] = int(order.size());
+        order.push_back(used[k]);
+    }
+    used.clear();
+    places.clear();
+    for (int t = 0; t < int(T.size()); ++t) {
+        if (!isUsed(t)) continue;
+        const auto& [a, b, c, d] = T[t].v;
+        used.push_back(t);
+        places.push_back(0.25 * V[a].p + 0.25 * V[b].p + 0.25 * V[c].p + 0.25 * V[d].p);
+    }
+    std::vector<int> tetNumber(T.size(), NONE);
+    std::vector<Tet> tets;
+    tets.reserve(T.capacity());
+    for (const int k : sortedAlongCurve(places)) {
+        tetNumber[used[k]] = int(tets.size());
+        tets.push_back(T[used[k]]);
+    }
+    for (Tet& tet : tets) {
+        for (int& v : tet.v) v = vertexNumber[v];
+        for (Link& link : tet.n)
+            if (!link.isEnd()) link = {tetNumber[link.tet()], link.face(), link.isLocked()};
+    }
+    T.swap(tets);
+    free_.clear();
+    std::vector<Vertex> vertices;
+    std::vector<int> changes;
+    std::unordered_map<int, ExactPoint> positions;
+    for (const int v : order) {
+        if (V[v].isExact) positions.emplace(int(vertices.size()), exact_.at(v));
+        changes.push_back(touched[v]);
+        vertices.push_back(V[v]);
+        if (V[v].tet != NONE) vertices.back().tet = tetNumber[V[v].tet];
+    }
+    V.swap(vertices);
+    touched.swap(changes);
+    exact_.swap(positions);
+    vertexMark_.assign(V.size(), 0);
+    return order;
+}
+
 // ---- Delaunay ----
 
 std::vector<std::uint64_t> alongCurve(const std::vector<Point3>& points)
@@ -588,6 +642,17 @@ std::vector<std::uint64_t> alongCurve(const std::vector<Point3>& points)
         numbers.push_back(number);
     }
     return numbers;
+}
+
+std::vector<int> sortedAlongCurve(const std::vector<Point3>& points)
+{
+    const std::vector<std::uint64_t> numbers = alongCurve(points);
+    std::vector<std::pair<std::uint64_t, int>> sorted(points.size());
+    for (std::size_t k = 0; k < sorted.size(); ++k) sorted[k] = {numbers[k], int(k)};
+    std::sort(sorted.begin(), sorted.end());
+    std::vector<int> order(points.size());
+    for (std::size_t k = 0; k < order.size(); ++k) order[k] = sorted[k].second;
+    return order;
 }
 
 Tets delaunay(const std::vector<Point3>& points, std::uint64_t seed)

@@ -2,101 +2,260 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 namespace adelaide::detail {
 namespace {
 
-constexpr double GOOD = 0.573576436351046; // the sine of 35 degrees: this is what all are to reach
+constexpr double INFINITE = std::numeric_limits<double>::infinity();
 
-double gauss(Dice& dice)
+constexpr double squared(double x) { return x * x; }
+
+constexpr double GOOD = squared(0.573576436351046); // the quality with an angle of 35 degrees
+
+constexpr double SWAP = squared(0.7); // swaps can make those better that are below this
+
+constexpr int LOCAL_ROUNDS = 8;  // around bad ones
+constexpr int MOST_FAILURES = 3; // so often one can fail to get better before it is given up
+
+/// A random step in any direction.
+Point3 stepOf(Dice& dice, double length)
 {
-    // The sum of these has almost a normal distribution.
-    double sum = -6;
-    for (int k = 0; k < 12; ++k) sum += dice.between(0, 1);
-    return sum;
+    const auto along = [&] { return length * dice.between(-1, 1); };
+    const double x = along(), y = along(), z = along();
+    return {x, y, z};
 }
 
 } // namespace
 
+void Umbrella::add(Point3 a, Point3 b, Point3 c)
+{
+    const int k = count_++ % LANES;
+    if (k == 0) blocks_.emplace_back();
+    Block& f = blocks_.back();
+    // The other places in the block must have a face too. It does not matter which one.
+    for (int i = k; i < LANES; ++i) {
+        f.ax[i] = a.x, f.ay[i] = a.y, f.az[i] = a.z;
+        f.bx[i] = b.x, f.by[i] = b.y, f.bz[i] = b.z;
+        f.cx[i] = c.x, f.cy[i] = c.y, f.cz[i] = c.z;
+        const Point3 n = cross(b - a, c - a);
+        f.nx[i] = n.x, f.ny[i] = n.y, f.nz[i] = n.z;
+        const double square = 1 / dot(n, n);
+        f.ab[i] = square * dot(b - a, b - a);
+        f.bc[i] = square * dot(c - b, c - b);
+        f.ca[i] = square * dot(a - c, a - c);
+    }
+}
+
+/// The same as `quality` in swaps.hpp, but in a way that lets compilers use vector instructions.
+void Umbrella::measure(const Block& f, Point3 p, double* qualities)
+{
+    const double px = p.x, py = p.y, pz = p.z;
+    double result[LANES];
+    for (int k = 0; k < LANES; ++k) {
+        const double ux = f.ax[k] - px, uy = f.ay[k] - py, uz = f.az[k] - pz;
+        const double vx = f.bx[k] - px, vy = f.by[k] - py, vz = f.bz[k] - pz;
+        const double wx = f.cx[k] - px, wy = f.cy[k] - py, wz = f.cz[k] - pz;
+        const double nx = f.nx[k], ny = f.ny[k], nz = f.nz[k];
+        // The normals of the faces opposite a, b and c
+        const double ax = wy * vz - wz * vy, ay = wz * vx - wx * vz, az = wx * vy - wy * vx;
+        const double bx = uy * wz - uz * wy, by = uz * wx - ux * wz, bz = ux * wy - uy * wx;
+        const double cx = vy * uz - vz * uy, cy = vz * ux - vx * uz, cz = vx * uy - vy * ux;
+        const double aa = ax * ax + ay * ay + az * az, bb = bx * bx + by * by + bz * bz,
+                     cc = cx * cx + cy * cy + cz * cz;
+        const double toA = ux * ux + uy * uy + uz * uz, toB = vx * vx + vy * vy + vz * vz,
+                     toC = wx * wx + wy * wy + wz * wz;
+        const double ab = ax * bx + ay * by + az * bz, ac = ax * cx + ay * cy + az * cz,
+                     bc = bx * cx + by * cy + bz * cz, an = ax * nx + ay * ny + az * nz,
+                     bn = bx * nx + by * ny + bz * nz, cn = cx * nx + cy * ny + cz * nz;
+        // Half of it counts if the angle is blunt.
+        const double s1 = toC * cc * (0.75 - std::copysign(0.25, ab)),
+                     s2 = toB * bb * (0.75 - std::copysign(0.25, ac)),
+                     s3 = toA * aa * (0.75 - std::copysign(0.25, bc)),
+                     s4 = f.bc[k] * (bb * cc) * (0.75 - std::copysign(0.25, an)),
+                     s5 = f.ca[k] * (aa * cc) * (0.75 - std::copysign(0.25, bn)),
+                     s6 = f.ab[k] * (aa * bb) * (0.75 - std::copysign(0.25, cn));
+        double least = s1 < s2 ? s1 : s2;
+        least = least < s3 ? least : s3;
+        least = least < s4 ? least : s4;
+        least = least < s5 ? least : s5;
+        least = least < s6 ? least : s6;
+        const double volume = -(ux * nx + uy * ny + uz * nz);
+        result[k] = (0.5 + std::copysign(0.5, volume)) * (volume * volume * least / (aa * bb * cc));
+    }
+    for (int k = 0; k < LANES; ++k) qualities[k] = result[k];
+}
+
+double Umbrella::cost(Point3 p, Goal goal, double least, double limit) const
+{
+    double sum = 0, worst = 0;
+    for (std::size_t i = 0; i < blocks_.size(); ++i) {
+        double q[LANES];
+        measure(blocks_[i], p, q);
+        const int count = std::min(LANES, count_ - int(i) * LANES);
+        for (int k = 0; k < count; ++k) {
+            if (!(q[k] >= least)) return INFINITE; // or it is not a number
+            sum += 1 / (q[k] * q[k]);
+            worst = std::max(worst, 1 / q[k]);
+        }
+        if (!((goal == Goal::Mean ? sum : worst) < limit)) return INFINITE;
+    }
+    return goal == Goal::Mean ? sum : worst;
+}
+
+double Umbrella::cost(const std::vector<double>& qualities, Goal goal)
+{
+    double sum = 0, worst = 0;
+    for (const double q : qualities) {
+        sum += 1 / (q * q);
+        worst = std::max(worst, 1 / q);
+    }
+    return goal == Goal::Mean ? sum : worst;
+}
+
 Improver::Improver(Tets& mesh, const std::vector<Region>& regions, std::vector<double>& h)
     : mesh_(mesh), regions_(regions), h_(h)
-{}
+{
+    std::vector<double> sizes;
+    for (const int v : mesh_.tidy()) sizes.push_back(h[v]);
+    h.swap(sizes);
+    quality_.assign(mesh_.T.size(), 1);
+    tried_.assign(mesh_.T.size(), NONE);
+    failures_.assign(mesh_.T.size(), {});
+    for (int t = 0; t < int(mesh_.T.size()); ++t)
+        if (mesh_.isUsed(t) && isInside(t)) quality_[t] = quality(mesh_, mesh_.T[t].v);
+}
+
+void Improver::noteCreated()
+{
+    quality_.resize(mesh_.T.size());
+    tried_.resize(mesh_.T.size());
+    failures_.resize(mesh_.T.size());
+    for (const int t : mesh_.created()) {
+        quality_[t] = quality(mesh_, mesh_.T[t].v);
+        tried_[t] = NONE;
+        failures_[t] = {};
+    }
+}
 
 std::vector<int> Improver::worstFirst(double limit) const
 {
     std::vector<std::pair<double, int>> bad;
     for (int t = 0; t < int(mesh_.T.size()); ++t)
-        if (mesh_.isUsed(t) && isInside(t))
-            if (const double q = qualityOf(t); q < limit) bad.emplace_back(q, t);
+        if (quality_[t] < limit && mesh_.isUsed(t) && isInside(t)) bad.emplace_back(quality_[t], t);
     std::sort(bad.begin(), bad.end());
     std::vector<int> order;
     for (const auto& [q, t] : bad) order.push_back(t);
     return order;
 }
 
+/// Whether nothing around a tetrahedron has changed since then.
+bool Improver::isUnchanged(int t, int clock) const
+{
+    const auto& v = mesh_.T[t].v;
+    return std::all_of(v.begin(), v.end(), [&](int k) { return mesh_.touched[k] <= clock; });
+}
+
+/// Looks for a better place for a vertex.
 bool Improver::smooth(int v, int tries, Goal goal)
 {
     shellOf(mesh_, v, shell_);
     const std::vector<Tets::Face>& F = shell_.faces;
     const Point3 start = mesh_.at(v);
-    double floor = 1;
-    const auto value = [&](Point3 p, double least) {
-        double worst = 1, sum = 0;
-        for (const Tets::Face& f : F) {
-            const double q = quality(mesh_.at(f[0]), mesh_.at(f[1]), mesh_.at(f[2]), p);
-            worst = std::min(worst, q);
-            if (worst <= 0 || worst < least) return -1.0;
-            if (goal == Goal::Mean) sum += 1 / (q * q * q);
-        }
-        return goal == Goal::Worst ? worst : std::cbrt(double(F.size()) / sum);
-    };
+    // The worst ones come first, because most places are bad for these.
+    order_.clear();
+    for (std::size_t k = 0; k < F.size(); ++k) order_.push_back({quality_[shell_.tets[k]], int(k)});
+    std::sort(order_.begin(), order_.end());
+    double nearest = INFINITE;
     for (const Tets::Face& f : F)
-        floor = std::min(floor, quality(mesh_.at(f[0]), mesh_.at(f[1]), mesh_.at(f[2]), start));
-    floor = goal == Goal::Mean ? std::min(floor, GOOD) : -1;
-    Point3 best = start;
-    const double first = value(start, floor);
-    double high = first;
+        for (const int w : f) nearest = std::min(nearest, norm(mesh_.at(w) - start));
+    const double unit = 1 / nearest;
+    const auto local = [&](int w) { return unit * (mesh_.at(w) - start); };
+
+    umbrella_.clear();
+    values_.clear();
+    Point3 centers, middles;
+    double volume = 0;
+    for (const auto& [q, k] : order_) {
+        const Point3 a = local(F[k][0]), b = local(F[k][1]), c = local(F[k][2]);
+        umbrella_.add(a, b, c);
+        values_.push_back(q);
+        // The middle of the sphere through these and the vertex, times the volume between them
+        const Point3 bc = cross(b, c);
+        const double det = -dot(a, bc);
+        centers =
+            centers - 0.5 * (dot(a, a) * bc + dot(b, b) * cross(c, a) + dot(c, c) * cross(a, b));
+        volume += det;
+        middles = middles + a + b + c;
+    }
+    const double first = Umbrella::cost(values_, goal);
+    const double least = goal == Goal::Mean ? std::min(order_[0].first, GOOD) : 0;
+    Point3 best;
+    double low = first;
     const auto test = [&](Point3 p) {
-        const double x = value(p, floor);
-        if (!(x > high)) return false;
-        high = x;
+        const double x = umbrella_.cost(p, goal, least, low);
+        if (!(x < low)) return false;
+        low = x;
         best = p;
         return true;
     };
-    Point3 centers, middles;
-    double volume = 0;
-    for (const int t : shell_.tets) {
-        const auto& c = mesh_.T[t].v;
-        const Point3 a = mesh_.at(c[0]), x = mesh_.at(c[1]) - a, y = mesh_.at(c[2]) - a,
-                     z = mesh_.at(c[3]) - a, yz = cross(y, z);
-        const double det = dot(x, yz);
-        const Point3 sum = dot(x, x) * yz + dot(y, y) * cross(z, x) + dot(z, z) * cross(x, y);
-        centers = centers + 0.5 * sum + det * (a - start);
-        volume += det;
-    }
-    for (const Tets::Face& f : F)
-        middles =
-            middles + 1.0 / 3 * (mesh_.at(f[0]) + mesh_.at(f[1]) + mesh_.at(f[2]) - 3 * start);
-    const std::array<Point3, 2> shifts{1 / volume * centers, 1.0 / double(F.size()) * middles};
+    const std::array<Point3, 2> shifts{1 / volume * centers,
+                                       1.0 / (3 * double(F.size())) * middles};
     for (const double part : {1.0, 0.5})
-        for (const Point3& shift : shifts) test(start + part * shift);
-    double step = 1e300;
-    for (const Tets::Face& f : F)
-        for (const int w : f) step = std::min(step, norm(mesh_.at(w) - start));
-    step *= 0.25;
-    for (int k = 0; k < tries; ++k) {
-        const Point3 d{step * gauss(mesh_.dice), step * gauss(mesh_.dice),
-                       step * gauss(mesh_.dice)};
-        step *= test(best + d) ? 1.3 : 0.85;
-    }
-    if (!(high > first + 1e-6)) return false;
-    mesh_.move(v, best);
+        for (const Point3& shift : shifts) test(part * shift);
+    double step = 0.4;
+    for (int k = 0; k < tries && step > 0.005; ++k)
+        step *= test(best + stepOf(mesh_.dice, step)) ? 1.3 : 0.85;
+    if (!(low < 0.999999 * first)) return false;
+    mesh_.move(v, start + nearest * best);
     if (seesAll(mesh_, F, v)) {
         mesh_.noteMove(v, F);
+        for (const int t : shell_.tets) quality_[t] = quality(mesh_, mesh_.T[t].v);
         return true;
     }
     mesh_.move(v, start);
+    return false;
+}
+
+/// Changes connections around tetrahedron t so that the worst of those that are involved gets
+/// better. That must be t: if another one is worse, it looks after this itself.
+bool Improver::swap(int t)
+{
+    const Tet& tet = mesh_.T[t];
+    const Tets::Corners c = tet.v;
+    if (isUnchanged(t, tried_[t])) return false;
+    const double own = quality_[t], better = own + 1e-6;
+    std::array<bool, 4> isOpen; // whether what is behind face i can take part
+    for (int i = 0; i < 4; ++i) isOpen[i] = !tet.n[i].isLocked() && quality_[tet.n[i].tet()] >= own;
+    for (const auto& [i, j] : EDGE) {
+        if (!isOpen[REST[i][j][0]] || !isOpen[REST[i][j][1]]) continue;
+        const int a = c[i], b = c[j];
+        mesh_.ring(a, b, t, ring_, LARGEST_RING);
+        if (!ring_.isClosed || ring_.isLocked) continue;
+        const auto isBetter = [&](int u) { return quality_[u] >= own; };
+        if (!std::all_of(ring_.tets.begin(), ring_.tets.end(), isBetter)) continue;
+        const auto triangle = [&](int p, int q, int s) {
+            const double x = quality(mesh_, {p, q, s, b});
+            return 1 - (x > better ? std::min(x, quality(mesh_, {p, s, q, a})) : x);
+        };
+        const auto none = [](int, int) { return 0.0; };
+        const auto worse = [](double x, double y) { return std::max(x, y); };
+        if (!fillRing(mesh_, ring_, a, b, 1 - better, triangle, none, worse)) continue;
+        noteCreated();
+        return true;
+    }
+    for (int i = 0; i < 4; ++i) {
+        if (!isOpen[i]) continue;
+        const FaceSwap swap(mesh_, t, i);
+        const auto isBetter = [&](const Tets::Corners& k) { return quality(mesh_, k) > better; };
+        if (!std::all_of(swap.fresh.begin(), swap.fresh.end(), isBetter) ||
+            !mesh_.replace(swap.old, swap.fresh))
+            continue;
+        noteCreated();
+        return true;
+    }
+    tried_[t] = mesh_.clock;
     return false;
 }
 
@@ -106,10 +265,12 @@ bool Improver::deleteVertex(int v, double slack)
     const Corner corner = bestCorner(mesh_, shell_.faces, quality);
     if (corner.v == NONE) return false;
     double now = 1;
-    for (const int t : shell_.tets) now = std::min(now, qualityOf(t));
-    if (corner.worst <= now - slack) return false;
+    for (const int t : shell_.tets) now = std::min(now, quality_[t]);
+    if (std::sqrt(corner.worst) <= std::sqrt(now) - slack) return false;
     joinTo(corner.v, shell_.faces, fresh_);
-    return mesh_.replace(shell_.tets, fresh_);
+    if (!mesh_.replace(shell_.tets, fresh_)) return false;
+    noteCreated();
+    return true;
 }
 
 bool Improver::addVertex(int t)
@@ -122,7 +283,7 @@ bool Improver::addVertex(int t)
         std::vector<Tets::Face> faces;
         for (const auto& [u, i] : mesh_.rim()) faces.push_back(mesh_.T[u].face(i));
         double now = 1, step = 1e300;
-        for (const int u : mesh_.cavity()) now = std::min(now, qualityOf(u));
+        for (const int u : mesh_.cavity()) now = std::min(now, quality_[u]);
         const auto value = [&](Point3 x) {
             double worst = 1;
             for (const Tets::Face& f : faces)
@@ -133,8 +294,7 @@ bool Improver::addVertex(int t)
             for (const int w : f) step = std::min(step, 0.5 * norm(mesh_.at(w) - p));
         double best = value(p);
         for (int k = 0; k < 60; ++k) {
-            const Point3 x = p + Point3{step * gauss(mesh_.dice), step * gauss(mesh_.dice),
-                                        step * gauss(mesh_.dice)};
+            const Point3 x = p + stepOf(mesh_.dice, 1.7 * step);
             if (const double q = value(x); q > best) {
                 best = q;
                 p = x;
@@ -144,8 +304,9 @@ bool Improver::addVertex(int t)
             }
         }
         mesh_.move(v, p);
-        if (best > 1.05 * now + 1e-4 && seesAll(mesh_, faces, v)) {
+        if (best > 1.1 * now + 1e-6 && seesAll(mesh_, faces, v)) {
             mesh_.fill(v);
+            noteCreated();
             h_.resize(mesh_.V.size());
             h_[v] = h;
             return true;
@@ -164,35 +325,79 @@ double Improver::nearest(int v)
     return least;
 }
 
+/// The vertices of these tetrahedra and of their neighbors that can move.
+std::vector<int> Improver::verticesAround(const std::vector<int>& tets) const
+{
+    std::vector<int> vertices;
+    const auto add = [&](int t) {
+        for (const int v : mesh_.T[t].v)
+            if (mesh_.V[v].isMovable()) vertices.push_back(v);
+    };
+    for (const int t : tets) {
+        if (!mesh_.isUsed(t)) continue;
+        add(t);
+        for (const Link link : mesh_.T[t].n)
+            if (!link.isLocked()) add(link.tet());
+    }
+    std::sort(vertices.begin(), vertices.end());
+    vertices.erase(std::unique(vertices.begin(), vertices.end()), vertices.end());
+    return vertices;
+}
+
+/// Swaps wherever that helps.
+void Improver::swapAll()
+{
+    for (int k = 0; k < 4; ++k) {
+        int count = 0;
+        for (int t = 0; t < int(mesh_.T.size()); ++t)
+            if (quality_[t] < SWAP && mesh_.isUsed(t) && isInside(t)) count += swap(t);
+        if (count < 5) return;
+    }
+}
+
+/// Tries everything that could make a tetrahedron better.
+void Improver::repair(int t, bool canAdd)
+{
+    if (failures_[t].count >= MOST_FAILURES || isUnchanged(t, failures_[t].clock)) return;
+    std::vector<int> free;
+    for (const int v : mesh_.T[t].v)
+        if (mesh_.V[v].isMovable()) free.push_back(v);
+    for (const int v : free)
+        if (smooth(v, 60, Goal::Worst) && quality_[t] >= GOOD) return;
+    if (swap(t)) return;
+    for (const int v : free)
+        if (deleteVertex(v, 0)) return;
+    if (canAdd && addVertex(t)) return;
+    if (canAdd) failures_[t] = {failures_[t].count + 1, mesh_.clock};
+}
+
 void Improver::run(int rounds)
 {
+    std::vector<int> bad;
     for (int round = 0; round < rounds; ++round) {
         for (int v = 0; v < int(mesh_.V.size()); ++v)
             if (mesh_.V[v].isMovable()) smooth(v, 6, Goal::Mean);
-        for (int k = 0; k < 4; ++k) {
-            int swapped = 0;
-            for (const int t : worstFirst(0.7))
-                if (mesh_.isUsed(t)) swapped += swapBad(mesh_, t);
-            if (swapped < 5) break;
-        }
+        swapAll();
         if (round < 3)
             for (int v = 0; v < int(mesh_.V.size()); ++v)
                 if (mesh_.V[v].isMovable() && nearest(v) < 0.6 * h_[v]) deleteVertex(v, 0.05);
-        const std::vector<int> worst = worstFirst(GOOD);
-        if (worst.empty()) return;
-        for (const int t : worst) {
-            if (!mesh_.isUsed(t) || qualityOf(t) >= GOOD) continue;
-            std::vector<int> free;
-            for (const int v : mesh_.T[t].v)
-                if (mesh_.V[v].isMovable()) free.push_back(v);
-            const auto helps = [&](const auto& attempt) {
-                return std::any_of(free.begin(), free.end(), attempt);
-            };
-            if (helps([&](int v) { return smooth(v, 60, Goal::Worst) && qualityOf(t) >= GOOD; }))
-                continue;
-            if (swapBad(mesh_, t) || helps([&](int v) { return deleteVertex(v, 0); })) continue;
-            if (round > 0) addVertex(t);
+        bad = worstFirst(GOOD);
+        for (const int t : bad)
+            if (mesh_.isUsed(t) && quality_[t] < GOOD) repair(t, round > 0);
+    }
+    if (rounds <= 0) return;
+    // From here on only the places around bad ones matter.
+    for (int round = 0; round < LOCAL_ROUNDS && !bad.empty(); ++round) {
+        bad = worstFirst(GOOD);
+        const std::vector<int> vertices = verticesAround(bad);
+        for (const int v : vertices) smooth(v, 6, Goal::Mean);
+        for (const int v : vertices) {
+            const std::vector<int> around = mesh_.star(v);
+            for (const int t : around)
+                if (quality_[t] < SWAP && mesh_.isUsed(t)) swap(t);
         }
+        for (const int t : bad)
+            if (mesh_.isUsed(t) && quality_[t] < GOOD) repair(t, true);
     }
 }
 
