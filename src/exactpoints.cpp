@@ -11,6 +11,13 @@
 namespace adelaide::detail {
 namespace {
 
+/// p + t * d. A direction is a point, too: the one that it leads to from the origin.
+ExactPoint sum(const ExactPoint& p, double t, const ExactPoint& d)
+{
+    const Big w = Big(t) * p.w;
+    return {p.x * d.w + w * d.x, p.y * d.w + w * d.y, p.z * d.w + w * d.z, p.w * d.w};
+}
+
 ExactPoint halfway(const ExactPoint& p, const ExactPoint& q)
 {
     return {p.x * q.w + q.x * p.w, p.y * q.w + q.y * p.w, p.z * q.w + q.z * p.w,
@@ -176,11 +183,16 @@ std::vector<int> Recovery::facetExactly(int g)
 }
 
 /// Covers a facet, and takes all new points off the surface that no missing facet needs any more.
+/// The helpers that this leaves have to get away from the surface each time. Otherwise the next
+/// ones are even closer to it, and soon there are no numbers left for that.
 void Recovery::finish(int g)
 {
     ++count.facetsExactly;
     const std::vector<int> added = facetExactly(g);
-    for (std::size_t k = added.size(); k-- > 0;) removeTemp(added[k], NONE);
+    for (std::size_t k = added.size(); k-- > 0;) {
+        removeTemp(added[k], NONE);
+        makeRoom();
+    }
     for (const int e : edgesOf_[g]) {
         bool isDone = true;
         for (int k = firstAt_[e]; k < firstAt_[e + 1]; ++k)
@@ -190,7 +202,7 @@ void Recovery::finish(int g)
             const std::vector<int> chain = chainOf(e);
             if (chain.size() <= 2) break;
             removeTemp(chain[chain.size() / 2], e);
-            if (numberOfFacets(e) == 1) makeRoom(); // helpers beside the edge have many digits
+            makeRoom();
         }
         chains_.erase(e);
     }
@@ -339,6 +351,41 @@ std::vector<Tets::Face> Recovery::ears(std::vector<int> polygon, int up) const
     return triangles;
 }
 
+/// A direction from any point of an edge into a part of what is around it, which is between two
+/// facets. Or from any point of a facet to one side of it. `walls` are these facets, and on which
+/// side of each the part is.
+ExactPoint Recovery::wayInto(const std::map<int, int>& walls, int e) const
+{
+    Point3 way;
+    for (const auto& [g, s] : walls) {
+        const Tets::Face& f = facet(g);
+        const ExactPoint a = mesh_.exact(f[0]);
+        way = way + double(s) * heightAbove(a, mesh_.exact(f[1]), mesh_.exact(f[2]), a).normal;
+    }
+    if (norm(way) > 0.1) return 1 / norm(way) * way;
+    // The two normals are almost opposite, so there may be nothing left of the sum but rounding
+    // errors. The facets are close to each other then. What is halfway between two directions in
+    // them is exactly between them, and the opposite of that is in the other part.
+    const std::array<int, 2>& ends = edges_[e].ends;
+    const ExactPoint start = mesh_.exact(ends[0]), along = sum(mesh_.exact(ends[1]), -1, start);
+    const Point3 u = rounded(along);
+    const auto isBeside = [&](int v) { return v != ends[0] && v != ends[1]; };
+    ExactPoint between;
+    for (const auto& [g, s] : walls) {
+        const Tets::Face& f = facet(g);
+        const int c = *std::find_if(f.begin(), f.end(), isBeside);
+        const ExactPoint d = sum(mesh_.exact(c), -1, start);
+        const ExactPoint across = sum(d, -dot(rounded(d), u) / dot(u, u), along);
+        const Point3 v = rounded(across);
+        between = sum(between, 1 / std::max(std::hypot(v.x, v.y, v.z), 1e-300), across);
+    }
+    const auto& [g, s] = *walls.begin();
+    const auto& [x, y, z] = facet(g);
+    const bool isInside =
+        s == orientExact(mesh_.exact(x), mesh_.exact(y), mesh_.exact(z), sum(start, 1, between));
+    return isInside ? between : sum({}, -1, between);
+}
+
 /// Takes point q off the surface. e is the edge on which it is, or NONE if it is inside a facet.
 void Recovery::removeTemp(int q, int e)
 {
@@ -447,14 +494,7 @@ void Recovery::removeTemp(int q, int e)
         int v = filled[k].corner.v;
         if (filled[k].corner.worst < 1e-9) {
             // A new point: every short step from q in this direction gets to a place that sees all.
-            Point3 d;
-            for (const auto& [g, s] : parts[k].walls) {
-                const Tets::Face& f = facet(g);
-                const ExactPoint a = mesh_.exact(f[0]);
-                d = d + double(s) * heightAbove(a, mesh_.exact(f[1]), mesh_.exact(f[2]), a).normal;
-            }
-            if (!(norm(d) > 0)) throw Stuck("there is no way off the surface");
-            v = newApex(filled[k].faces, q, 1 / norm(d) * d, reach);
+            v = newApex(filled[k].faces, q, wayInto(parts[k].walls, e), reach);
         }
         joinTo(v, filled[k].faces, fresh_);
         fresh.insert(fresh.end(), fresh_.begin(), fresh_.end());
@@ -485,7 +525,8 @@ void Recovery::removeTemp(int q, int e)
 
 /// A new vertex that sees all faces of a shell. Vertex q is on its border, and the direction goes
 /// inside.
-int Recovery::newApex(const std::vector<Tets::Face>& faces, int q, Point3 direction, double reach)
+int Recovery::newApex(const std::vector<Tets::Face>& faces, int q, const ExactPoint& direction,
+                      double reach)
 {
     const ExactPoint start = mesh_.exact(q);
     const int v = mesh_.addVertex(start, Kind::Helper);
@@ -494,8 +535,8 @@ int Recovery::newApex(const std::vector<Tets::Face>& faces, int q, Point3 direct
         const auto findPlace = [&] {
             for (int digits = 60; digits < 6000; digits = digits * 5 / 4)
                 for (int k = 1; k < digits; k += std::max(1, digits / 24)) {
-                    const Point3 step = std::ldexp(reach, -k) * direction;
-                    mesh_.move(v, shortened(start + step, std::ldexp(reach, -digits)));
+                    const ExactPoint p = sum(start, std::ldexp(reach, -k), direction);
+                    mesh_.move(v, shortened(p, std::ldexp(reach, -digits)));
                     if (seesAll(mesh_, faces, v)) return true;
                 }
             return false;

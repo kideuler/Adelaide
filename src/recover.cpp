@@ -505,13 +505,10 @@ bool Recovery::nudge(int v)
     shellOf(mesh_, v, shell_);
     const ExactPoint before = mesh_.exact(v);
     const Point3 p = mesh_.at(v);
-    double room = NEVER;
-    for (const Tets::Face& f : shell_.faces)
-        for (const int w : f) room = std::min(room, mesh_.distance(v, w));
+    double part = 0.3;
     for (int k = 0; k < 40; ++k) {
-        room *= 0.8;
-        const auto shift = [&] { return 0.3 * room * mesh_.dice.between(-1, 1); };
-        mesh_.move(v, p + Point3{shift(), shift(), shift()});
+        part *= 0.8;
+        mesh_.move(v, p + part * somewhere(shell_.tets, before));
         if (seesAll(mesh_, shell_.faces, v)) return true;
     }
     mesh_.move(v, before);

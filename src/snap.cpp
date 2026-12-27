@@ -3,7 +3,9 @@
 #include "recover.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <limits>
 #include <set>
 #include <utility>
 
@@ -19,12 +21,35 @@ bool climb(const std::vector<Height>& planes, double height, Point3& step)
         for (const Height& plane : planes) {
             const double missing = height - plane.height - dot(plane.normal, step);
             if (!(missing > 0)) continue;
-            step = step + 1.5 * missing * plane.normal;
+            step = step + 1.5 * missing / dot(plane.normal, plane.normal) * plane.normal;
             hasMoved = true;
         }
         if (!hasMoved) return true;
     }
     return false;
+}
+
+std::vector<int> cornersOf(const std::vector<Tets::Face>& faces)
+{
+    std::vector<int> corners;
+    for (const Tets::Face& f : faces) corners.insert(corners.end(), f.begin(), f.end());
+    std::sort(corners.begin(), corners.end());
+    corners.erase(std::unique(corners.begin(), corners.end()), corners.end());
+    return corners;
+}
+
+/// Three of these directions, chosen so that there is as much as possible between them.
+std::array<Point3, 3> widest(const std::vector<Point3>& ways)
+{
+    std::array<Point3, 3> frame;
+    const auto choose = [&](int i, const auto& size) {
+        for (const Point3 d : ways)
+            if (size(d) > size(frame[i])) frame[i] = d;
+    };
+    choose(0, [](Point3 d) { return norm(d); });
+    choose(1, [&](Point3 d) { return norm(cross(frame[0], d)); });
+    choose(2, [&](Point3 d) { return std::abs(dot(cross(frame[0], frame[1]), d)); });
+    return frame;
 }
 
 } // namespace
@@ -37,28 +62,39 @@ bool Recovery::place(const std::vector<Tets::Face>& faces, int v)
     if (limits_.placeFails > 0 && mesh_.dice.below(100) < limits_.placeFails) return false;
     const ExactPoint start = mesh_.exact(v);
     const Point3 near = mesh_.at(v);
+    // Heights are compared to the width of the shell in the same direction, and steps are made of
+    // three ways to its corners. So it does not matter if everything is flat.
+    std::vector<Point3> ways;
+    for (const int w : cornersOf(faces)) ways.push_back(difference(start, mesh_.exact(w)));
+    const std::array<Point3, 3> frame = widest(ways);
     std::vector<Height> planes;
-    double lowest = std::numeric_limits<double>::infinity(), reach = 0;
+    double lowest = 1, narrowest = std::numeric_limits<double>::infinity();
     for (const Tets::Face& f : faces) {
+        const auto [normal, height] =
+            heightAbove(mesh_.exact(f[0]), mesh_.exact(f[1]), mesh_.exact(f[2]), start);
+        double width = 0;
+        for (const Point3 d : ways) width = std::max(width, height + dot(normal, d));
+        if (!(width > 0)) return !mesh_.V[v].isExact;
         planes.push_back(
-            heightAbove(mesh_.exact(f[0]), mesh_.exact(f[1]), mesh_.exact(f[2]), start));
-        lowest = std::min(lowest, planes.back().height);
-        for (const int w : f) reach = std::max(reach, mesh_.distance(v, w));
+            {1 / width *
+                 Point3{dot(normal, frame[0]), dot(normal, frame[1]), dot(normal, frame[2])},
+             height / width});
+        lowest = std::min(lowest, height / width);
+        narrowest = std::min(narrowest, width);
     }
     const double now = std::max(lowest, 0.0);
-    const double least = mesh_.V[v].isExact ? 1e-19 * norm(near) : 1.5 * now;
+    const double least = mesh_.V[v].isExact ? 1e-19 * norm(near) / narrowest : 1.5 * now;
     ExactPoint best = start;
     bool hasBetter = false;
-    for (double height = reach;
-         height > least || (!hasBetter && height > std::max(1.5 * now, 1e-60 * reach));
+    for (double height = 1; height > least || (!hasBetter && height > std::max(1.5 * now, 1e-60));
          height *= 0.5) {
         Point3 step;
         if (!climb(planes, height, step)) continue;
-        const ExactPoint p = start + step;
+        const ExactPoint p = start + (step.x * frame[0] + step.y * frame[1] + step.z * frame[2]);
         mesh_.move(v, rounded(p));
         if (seesAll(mesh_, faces, v)) return true;
         if (hasBetter || !(height > 1.5 * now)) continue;
-        const ExactPoint q = shortened(p, height / 16);
+        const ExactPoint q = shortened(p, height * narrowest / 16);
         mesh_.move(v, q);
         if (!seesAll(mesh_, faces, v)) continue;
         best = q;
@@ -66,6 +102,20 @@ bool Recovery::place(const std::vector<Tets::Face>& faces, int v)
     }
     mesh_.move(v, best);
     return !mesh_.V[v].isExact;
+}
+
+/// The way from a point to any place in one of the tetrahedra around it. In a flat solid hardly any
+/// other direction stays inside.
+Point3 Recovery::somewhere(const std::vector<int>& star, const ExactPoint& from)
+{
+    Point3 way;
+    double total = 0;
+    for (const int v : mesh_.T[star[std::size_t(mesh_.dice.below(int(star.size())))]].v) {
+        const double part = mesh_.dice.between(0, 1);
+        way = way + part * difference(from, mesh_.exact(v));
+        total += part;
+    }
+    return 1 / total * way;
 }
 
 /// Replaces a helper by one farther away from the surface or from other flat places. All tetrahedra
@@ -88,11 +138,11 @@ bool Recovery::replant(int v)
     const int fresh = mesh_.addVertex(start, Kind::Helper);
     const auto isSeen = [&](const Tets::Face& f) { return mesh_.orient(f, fresh) > 0; };
     const double least = 1e-17 * norm(mesh_.at(v));
-    for (int k = walls.empty() ? 1 : 0; k < 30; ++k) { // first away from these, then anywhere
-        const auto any = [&] { return mesh_.dice.between(-1, 1); };
-        const double x = any(), y = any(), z = any();
+    for (int k = walls.empty() ? 1 : 0; k < 30; ++k) {
+        // First away from these, then towards any place around
+        const Point3 way = k == 0 ? Point3{} : 1 / reach * somewhere(star, start);
         for (double height = reach; height > least; height *= 0.4) {
-            Point3 step = height * Point3{x, y, z};
+            Point3 step = height * way;
             if (k == 0 && !climb(walls, height, step)) continue;
             mesh_.move(fresh, rounded(start + step));
             if (!mesh_.clear(star, isSeen, 1000)) continue;
@@ -173,10 +223,7 @@ bool Recovery::peel(int v)
 {
     for (int round = 0; round < 60; ++round) {
         if (refill(v, 0)) return true;
-        std::vector<int> around;
-        for (const Tets::Face& f : shell_.faces) around.insert(around.end(), f.begin(), f.end());
-        std::sort(around.begin(), around.end());
-        around.erase(std::unique(around.begin(), around.end()), around.end());
+        std::vector<int> around = cornersOf(shell_.faces);
         mesh_.dice.shuffle(around);
         bool hasHelped = false;
         for (const int w : around) {

@@ -6,6 +6,7 @@
 
 #include <array>
 #include <exception>
+#include <map>
 #include <unordered_map>
 #include <vector>
 
@@ -110,7 +111,9 @@ private:
     void removeTemp(int q, int e);
     std::vector<Tets::Face> fan(const std::vector<int>& polygon, int hub, int up) const;
     std::vector<Tets::Face> ears(std::vector<int> polygon, int up) const;
-    int newApex(const std::vector<Tets::Face>& faces, int q, Point3 direction, double reach);
+    ExactPoint wayInto(const std::map<int, int>& walls, int e) const;
+    int newApex(const std::vector<Tets::Face>& faces, int q, const ExactPoint& direction,
+                double reach);
 
     // snap.cpp
     bool place(const std::vector<Tets::Face>& faces, int v);
@@ -118,6 +121,7 @@ private:
     void sweep();
     void makeRoom();
     bool peel(int v);
+    Point3 somewhere(const std::vector<int>& star, const ExactPoint& from);
     bool replant(int v);
     void unflatten(const std::vector<int>& vertices);
     std::vector<int> around(std::vector<int> vertices, int edges) const;

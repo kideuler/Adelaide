@@ -99,13 +99,41 @@ TEST(Recovery, SolidsThatShareWalls)
     runCases(150, [](Random& random) { recover(cells(random, 40, 3)); });
 }
 
+Mesh2D flattened(const Mesh2D& surface, double height)
+{
+    return mapped(surface, [&](Point3 p) { return Point3{p.x, p.y, height * p.z}; });
+}
+
 TEST(Recovery, FlatSolids)
 {
-    runCases(60, [](Random& random) {
-        const double height = random.size(1e-6, 1e-1);
-        recover(
-            mapped(cells(random, 40, 3), [&](Point3 p) { return Point3{p.x, p.y, height * p.z}; }));
+    runCases(200, [](Random& random) {
+        const double height = random.size(1e-14, 1e-1);
+        recover(flattened(cells(random, 40, 3), height));
     });
+}
+
+// The walls of these meet at angles of 1e-6 and much less. The direction between two of them was
+// nothing but rounding errors once, so that no point beside their edge was ever between them. And
+// the points went closer to the surface each time, down to 1e-319.
+TEST(Recovery, FlatSolidsWithoutHelp)
+{
+    runCases(60, [](Random& random) {
+        const double height = random.size(1e-12, 1e-6);
+        recover(flattened(cells(random, 6, 3), height), EXACT_ONLY);
+    });
+}
+
+// Many points of a grid are in one plane, up to rounding errors. A helper was caught between two
+// triangles there, with nothing but steps that led out of the solid.
+TEST(Recovery, FlatGrid)
+{
+    Random random(3877);
+    random.number(0, 1);
+    const Mesh2D surface = cells(random, 25, 3);
+    for (const double height : {1.0, 1e-3, 1e-5, 1e-6, 1e-8, 1e-11}) {
+        SCOPED_TRACE(height);
+        recover(flattened(surface, height));
+    }
 }
 
 // The last resort once failed at edges with only one facet.
