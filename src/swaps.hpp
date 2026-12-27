@@ -126,7 +126,9 @@ struct Corner {
     int v = NONE;
 };
 using Measure = double (*)(Point3, Point3, Point3, Point3);
-Corner bestCorner(const Tets& mesh, const std::vector<Tets::Face>& faces, Measure measure);
+/// It has to be better than `least`.
+Corner bestCorner(const Tets& mesh, const std::vector<Tets::Face>& faces, Measure measure,
+                  double least = -std::numeric_limits<double>::infinity());
 
 /// The tetrahedra between v and the faces that do not have it.
 void joinTo(int v, const std::vector<Tets::Face>& faces, std::vector<Tets::Corners>& fresh);

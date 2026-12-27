@@ -341,6 +341,13 @@ TriMesh triangulate(const Patch& patch, const SizeField& h, const Options& optio
 TriMesh triangulate(const std::vector<Patch>& patches, const SizeField& h,
                     const Options& options = {});
 
+/// Cuts every edge that is longer than h into pieces, and with them the triangles. The old points
+/// keep their indices, and the pieces of a triangle have its face number and its materials.
+///
+/// This does not make bad triangles better. Triangles that are flat are left out, and those beside
+/// them are cut to fit.
+Mesh2D splitLongEdges(const Mesh2D& surface, const SizeField& h);
+
 /// Fills a solid with tetrahedra whose edges are about h long.
 ///
 /// The triangles of its surface are kept as they are. Beside them the edges are as long as theirs,

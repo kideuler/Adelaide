@@ -76,6 +76,7 @@ private:
         int count = 0, clock = NONE;
     };
     std::vector<Failures> failures_; // how often nothing at all has helped, and when the last time
+    std::vector<int> smoothed_;      // for each vertex, when no place was better for the worst
     Shell shell_;
     Umbrella umbrella_;
     std::vector<std::pair<double, int>> order_;

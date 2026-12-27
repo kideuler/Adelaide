@@ -111,6 +111,18 @@ bool isFlat(Point3 a, Point3 b, Point3 c)
 
 namespace {
 
+/// The direction from a to b. The length of the result is 1.
+Point3 direction(Point3 a, Point3 b)
+{
+    const Point3 d = b - a;
+    const double most = std::max({std::abs(d.x), std::abs(d.y), std::abs(d.z)});
+    const Point3 e{d.x / most, d.y / most, d.z / most}; // else tiny numbers would become 0
+    return 1 / norm(e) * e;
+}
+
+/// If more triangles than this have a corner in common, not all pairs of them are looked at.
+constexpr int MANY = 50;
+
 Box boxAround(Point3 a, Point3 b, Point3 c)
 {
     return {{std::min({a.x, b.x, c.x}), std::min({a.y, b.y, c.y}), std::min({a.z, b.z, c.z})},
@@ -123,20 +135,72 @@ std::vector<std::array<int, 2>> findCrossings(const std::vector<Point3>& points,
                                               const std::vector<std::array<int, 3>>& triangles,
                                               std::size_t most)
 {
+    std::vector<std::array<int, 2>> found;
+    /// Looks at all pairs of these triangles whose boxes touch.
+    const auto look = [&](std::vector<int>& order, const auto& boxOf, const auto& isSkipped) {
+        const BoxTree tree(order, boxOf);
+        for (int k = 0; k < int(order.size()) && found.size() < most; ++k) {
+            const Box box = boxOf(order[k]);
+            tree.findTouching(box, [&](int l) {
+                if (l <= k || !box.touches(boxOf(order[l])) || isSkipped(order[k], order[l]))
+                    return;
+                if (doCross(points, triangles[order[k]], triangles[order[l]]))
+                    found.push_back(sorted(order[k], order[l]));
+            });
+        }
+    };
+
+    // Where many triangles have a corner in common, the boxes of all of them touch.
+    std::vector<int> number(points.size(), 0);
+    for (const auto& t : triangles)
+        for (const int v : t) ++number[v];
+    const auto isCrowded = [&](int v) { return number[v] > MANY; };
     const auto boxOf = [&](int k) {
         const auto& [a, b, c] = triangles[k];
         return boxAround(points[a], points[b], points[c]);
     };
-    std::vector<int> order(triangles.size());
-    for (std::size_t k = 0; k < order.size(); ++k) order[k] = int(k);
-    const BoxTree tree(order, boxOf);
-    std::vector<std::array<int, 2>> found;
-    for (int k = 0; k < int(order.size()) && found.size() < most; ++k) {
-        const Box box = boxOf(order[k]);
-        tree.findTouching(box, [&](int l) {
-            if (l <= k || !box.touches(boxOf(order[l]))) return;
-            if (doCross(points, triangles[order[k]], triangles[order[l]]))
-                found.push_back(sorted(order[k], order[l]));
+    std::vector<int> all(triangles.size());
+    for (std::size_t k = 0; k < all.size(); ++k) all[k] = int(k);
+    look(all, boxOf, [&](int k, int l) {
+        const auto& t = triangles[l];
+        for (const int v : triangles[k])
+            if (isCrowded(v) && (v == t[0] || v == t[1] || v == t[2])) return true;
+        return false;
+    });
+
+    // Those have a look at the directions instead: if two such triangles meet anywhere else, they
+    // are in the same direction from the common corner.
+    std::vector<std::vector<int>> crowds;
+    std::vector<int> crowdOf(points.size(), NONE);
+    for (int k = 0; k < int(triangles.size()); ++k)
+        for (const int v : triangles[k]) {
+            if (!isCrowded(v)) continue;
+            if (crowdOf[v] == NONE) {
+                crowdOf[v] = int(crowds.size());
+                crowds.emplace_back();
+            }
+            crowds[crowdOf[v]].push_back(k);
+        }
+    for (std::size_t v = 0; v < points.size(); ++v) {
+        if (crowdOf[v] == NONE) continue;
+        const auto directions = [&, v = int(v)](int k) {
+            const auto& t = triangles[k];
+            const int i = t[0] == v ? 0 : t[1] == v ? 1 : 2;
+            const Point3 a = direction(points[v], points[t[(i + 1) % 3]]),
+                         b = direction(points[v], points[t[(i + 2) % 3]]);
+            // All directions between a and b are this close to the line between them.
+            const double bulge = 1 - 0.5 * norm(a + b) + 1e-12;
+            Box box = boxAround(a, b, b);
+            const Point3 d{bulge, bulge, bulge};
+            return Box{box.low - d, box.high + d};
+        };
+        // Triangles with two such corners in common are looked at only once.
+        look(crowds[crowdOf[v]], directions, [&](int k, int l) {
+            const auto& t = triangles[l];
+            for (const int w : triangles[k])
+                if (w < int(v) && isCrowded(w) && (w == t[0] || w == t[1] || w == t[2]))
+                    return true;
+            return false;
         });
     }
     return found;

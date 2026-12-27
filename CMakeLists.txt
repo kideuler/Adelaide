@@ -35,6 +35,7 @@ add_library(adelaide
     src/regions.cpp
     src/sheet.cpp
     src/sizes.cpp
+    src/skin.cpp
     src/smooth.cpp
     src/snap.cpp
     src/surface.cpp

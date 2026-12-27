@@ -44,6 +44,20 @@ struct Bend {
     double most, away;
 };
 
+/// A mesh of tetrahedra with values at its vertices.
+struct Volume {
+    std::vector<Sample> vertices;
+    std::vector<std::array<int, 4>> tets;
+    std::size_t fixed = 0; ///< so many of the vertices are on the surface, the first ones
+
+    std::size_t size() const { return tets.size(); }
+    std::array<Sample, 4> operator[](std::size_t k) const
+    {
+        const auto& [a, b, c, d] = tets[k];
+        return {vertices[a], vertices[b], vertices[c], vertices[d]};
+    }
+};
+
 /// How far p is from a triangle.
 double distance(Point3 p, const std::array<Point3, 3>& triangle);
 
@@ -69,22 +83,28 @@ public:
     Sizes(const SizeField& h, const std::vector<std::array<Point3, 3>>& domain,
           std::vector<Bend> bends = {});
 
-    /// For the inside of a solid, given as tetrahedra that fill it, when the sizes at its surface
-    /// are fixed. Going away from there, the sizes approach h no faster than h may grow. So close
-    /// to large triangles they are larger than h. Smaller tetrahedra would not fit there.
-    Sizes(const SizeField& h, const std::vector<std::array<Point3, 4>>& solid,
-          std::vector<Sample> surface);
+    /// For the inside of a solid when the sizes at its surface are fixed. Going away from there,
+    /// the sizes approach h no faster than h may grow. So close to large triangles they are larger
+    /// than h. Smaller tetrahedra would not fit there. `solid` tells only the sizes at its surface.
+    ///
+    /// This does not look for places from which h grows too fast. The front finds them on its way.
+    Sizes(const SizeField& h, Volume solid, const std::vector<Sample>& surface);
 
     /// Lowers them more, after another look at the same domain: other triangles that fill it can
     /// show more of h. So can places from which h grows too fast, if these are known.
     void lookAgain(const std::vector<std::array<Point3, 3>>& domain,
                    std::vector<Sample> sources = {});
-    void lookAgain(const std::vector<std::array<Point3, 4>>& solid);
+    /// The same for a solid. The mesh tells the sizes that the front has used so far. Returns
+    /// whether there are places from which they grow too fast.
+    bool lookAgain(Volume mesh);
 
     double operator()(Point3 p) const;
     /// Whether they are the same everywhere.
     bool isUniform() const { return !h_->function_ && bends_.empty() && sources_.empty(); }
-    double slope() const { return slope_; } ///< no size grows faster than this
+    /// Going away from the surface of a solid, no size falls faster than this. It is more than how
+    /// fast they grow. Else a coarse surface would keep h from being small anywhere near.
+    double fall() const { return std::max(slope_, 1.0); }
+    double slope() const { return slope_; } ///< how fast they may grow
 
     /// About how many triangles or tetrahedra fill the domain, as far as is known. 0 if the sizes
     /// are uniform.
@@ -96,15 +116,14 @@ private:
     template <class Shape>
     class Look; // in sizes.cpp
 
-    template <class Shape>
-    void look(const std::vector<typename Shape::Element>& domain, bool isLinear);
-    template <class Shape, class Domain>
-    void lookEverywhere(const Domain& domain, bool needsGuess);
-    template <std::size_t N>
-    std::vector<std::array<Sample, N>>
-    samples(const std::vector<std::array<Point3, N>>& domain) const;
-    template <class Elements, class PlaceOf>
-    void raiseSmallest(const Elements& elements, const PlaceOf& placeOf);
+    void look(const std::vector<std::array<Sample, 3>>& domain, bool isLinear);
+    void lookAtMesh();
+    void findSteep(const Sample& a, const Sample& b, double tolerance,
+                   std::vector<Sample>& found) const;
+    std::vector<std::array<Sample, 3>>
+    samples(const std::vector<std::array<Point3, 3>>& domain) const;
+    template <class Elements>
+    void raiseSmallest(const Elements& elements);
     Sample ask(Point3 p) const;
     double adapt(const Sample& wanted) const;
     double raise(Point3 p, double size) const;

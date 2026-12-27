@@ -2,6 +2,7 @@
 // (docs/algorithm.md, section 12).
 #pragma once
 
+#include "skin.hpp"
 #include "tets.hpp"
 
 #include <vector>
@@ -18,6 +19,6 @@ struct Region {
 ///
 /// Gives the facets the materials that are on either side, and for Interior::EvenOdd a direction.
 /// Throws WrongLoops or WrongMaterials if what they say makes no sense.
-std::vector<Region> findRegions(Tets& mesh, std::vector<Facet>& facets, Interior rule);
+std::vector<Region> findRegions(Tets& mesh, Skin& skin, Interior rule);
 
 } // namespace adelaide::detail

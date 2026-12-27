@@ -85,6 +85,7 @@ private:
     void findCrossed(int a, int b, Crossed& found);
     bool swapEdgeOff(int a, int b, int t, int x, int y, int slack);
     bool swapFaceOff(int a, int b, int t, int i, int slack);
+    bool loosen(int a, int b, int x, int y);
     bool edgeBySwaps(int e, int budget);
     bool edgeByHelpers(int e);
     std::vector<Crossed::Bar> piercing(const Tets::Face& f);

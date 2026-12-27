@@ -58,23 +58,24 @@ bool Recovery::isReady(int g) const
     return edges_[a].isDone && edges_[b].isDone && edges_[c].isDone;
 }
 
-/// Tries to do something for each item, again and again as long as that helps for some, but no more
-/// than so many rounds. Returns those that are left.
+/// Tries to do something for each item, first in this order and then in another one, as long as
+/// that helps for some, but no more than so many rounds. Returns those that are left.
 template <class Attempt, class Success>
 std::vector<int> Recovery::work(std::vector<int> items, int rounds, const Attempt& attempt,
                                 const Success& success)
 {
     for (int round = 0; round < rounds && !items.empty(); ++round) {
-        mesh_.dice.shuffle(items);
+        if (round > 0) mesh_.dice.shuffle(items);
         std::vector<int> rest;
         for (const int x : items)
             if (attempt(x))
                 success(x);
             else
                 rest.push_back(x);
-        const bool hasHelped = rest.size() < items.size();
+        const std::size_t solved = items.size() - rest.size();
+        const bool isWorthIt = 4 * solved > items.size();
         items = std::move(rest);
-        if (!hasHelped) break;
+        if (!isWorthIt) break;
     }
     return items;
 }
@@ -92,6 +93,13 @@ void Recovery::run()
     std::vector<int> edges;
     for (int e = 0; e < int(edges_.size()); ++e)
         if (!edges_[e].isDone) edges.push_back(e);
+    // The short ones first: they cross less, and after that the long ones do too.
+    mesh_.dice.shuffle(edges);
+    const auto length = [&](int e) {
+        return norm(mesh_.at(edges_[e].ends[1]) - mesh_.at(edges_[e].ends[0]));
+    };
+    std::stable_sort(edges.begin(), edges.end(),
+                     [&](int e, int f) { return length(e) < length(f); });
     const auto edgeSwaps = [&](int rounds, int& counter) {
         edges = work(
             std::move(edges), rounds, [&](int e) { return edgeBySwaps(e, 200); },
@@ -124,6 +132,7 @@ void Recovery::run()
     std::vector<int> facets;
     for (int g = 0; g < int(facets_.size()); ++g)
         if (!isDone_[g]) facets.push_back(g);
+    mesh_.dice.shuffle(facets);
     facets = work(
         std::move(facets), 3, [&](int g) { return isReady(g) && facetBySwaps(g, 60); },
         [&](int g) {
@@ -305,10 +314,11 @@ bool Recovery::swapEdgeOff(int a, int b, int t, int x, int y, int slack)
         if (side(p, q, s, y) <= 0 || side(p, s, q, x) <= 0) return NEVER;
         return double(facesCut(a, b, p, q, s) == 1);
     };
+    // At most two vertices of the ring are in one plane with xy.
+    const int others[] = {x, y, ring_.v[0], ring_.v[1], ring_.v[2]};
     const auto diagonal = [&](int p, int q) {
-        const int ends[] = {x, y};
         return double((facesCut(a, b, p, q, x) == 1) + (facesCut(a, b, p, q, y) == 1) +
-                      cutsEdge(a, b, p, q, ends, 2));
+                      cutsEdge(a, b, p, q, others, 5));
     };
     return removeEdge(mesh_, x, y, t, now + slack, triangle, diagonal, sum);
 }
@@ -331,32 +341,66 @@ bool Recovery::swapFaceOff(int a, int b, int t, int i, int slack)
     return after < 1 + slack && mesh_.replace(swap.old, swap.fresh);
 }
 
+/// Makes the ring around an edge smaller until swapEdgeOff can remove it.
+bool Recovery::loosen(int a, int b, int x, int y)
+{
+    const int first = mesh_.findEdge(x, y);
+    if (first == NONE) return false; // it has gone in the meantime
+    mesh_.ring(x, y, first, ring_, LARGEST_RING);
+    if (!ring_.isClosed || ring_.isLocked) return false;
+    const std::vector<int> around = ring_.v;
+    for (const int v : around)
+        for (const int w : {x, y}) {
+            const int t = mesh_.findEdge(w, v);
+            if (t == NONE || !swapEdgeOff(a, b, t, w, v, 1)) continue;
+            if (swapEdgeOff(a, b, mesh_.findEdge(x, y), x, y, 0)) return true;
+        }
+    return false;
+}
+
 /// Swaps away what is in the way of an edge until it is in the mesh.
 bool Recovery::edgeBySwaps(int e, int budget)
 {
     const auto [a, b] = edges_[e].ends;
     if (!limits_.swaps) return mesh_.findEdge(a, b) != NONE;
-    int sideways = 6; // swaps that may cross as much as before
+    struct Job {
+        int t, x, y, z; // edge xy of a tetrahedron, or its face xyz
+    };
+    std::vector<Job> jobs;
+    const auto swapOff = [&, a = a, b = b](const Job& job, int slack) {
+        const auto& [t, x, y, z] = job;
+        const Tet& tet = mesh_.T[t]; // earlier swaps may have changed it
+        if (!tet.has(x) || !tet.has(y) || (z != NONE && !tet.has(z))) return false;
+        if (z == NONE) return swapEdgeOff(a, b, t, x, y, slack);
+        int i = 0;
+        while (tet.v[i] == x || tet.v[i] == y || tet.v[i] == z) ++i;
+        return swapFaceOff(a, b, t, i, slack);
+    };
+    int sideways = 2; // swaps after which it may cross as much as before
     for (int round = 0; round < budget; ++round) {
         if (mesh_.findEdge(a, b) != NONE) return true;
         findCrossed(a, b, crossed_);
         if (crossed_.on != NONE) return false;
-        struct Job {
-            int t, x, y; // an edge, or face x if y is NONE
-        };
-        std::vector<Job> jobs;
-        for (const auto& [t, i] : crossed_.faces) jobs.push_back({t, i, NONE});
-        for (const auto& [t, x, y] : crossed_.edges) jobs.push_back({t, x, y});
+        jobs.clear();
+        jobs.reserve(crossed_.count());
+        for (const auto& [t, i] : crossed_.faces) {
+            const Tets::Face f = mesh_.T[t].face(i);
+            jobs.push_back({t, f[0], f[1], f[2]});
+        }
+        for (const auto& [t, x, y] : crossed_.edges) jobs.push_back({t, x, y, NONE});
         mesh_.dice.shuffle(jobs);
-        const auto swapAny = [&](int slack) {
-            for (const auto& [t, x, y] : jobs)
-                if (y == NONE ? swapFaceOff(a, b, t, x, slack) : swapEdgeOff(a, b, t, x, y, slack))
-                    return true;
-            return false;
-        };
-        if (swapAny(0)) continue;
-        if (sideways == 0 || !swapAny(1)) return false;
-        --sideways;
+        bool hasHelped = false;
+        for (const Job& job : jobs) hasHelped |= swapOff(job, 0);
+        int attempts = 3; // more take too long
+        for (std::size_t k = 0; k < jobs.size() && attempts > 0 && !hasHelped; ++k) {
+            if (jobs[k].z != NONE) continue;
+            --attempts;
+            hasHelped = loosen(a, b, jobs[k].x, jobs[k].y);
+        }
+        if (hasHelped) continue;
+        if (sideways-- == 0) return false;
+        for (std::size_t k = 0; k < jobs.size() && !hasHelped; ++k) hasHelped = swapOff(jobs[k], 1);
+        if (!hasHelped) return false;
     }
     return mesh_.findEdge(a, b) != NONE;
 }

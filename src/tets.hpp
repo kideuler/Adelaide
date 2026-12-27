@@ -175,8 +175,9 @@ public:
     /// Looks for the tetrahedra that make way for vertex p. That is in t, inside or on a face. They
     /// are those with p in their sphere, as far as p can see them, and it must be possible to join
     /// p to all corners around them. Returns false if there are none, for example because p is on a
-    /// locked face. `force` are some that must be among them.
-    bool dig(int p, int t, const std::vector<int>& force = {});
+    /// locked face, or if there are more than `most`. `force` are some that must be among them.
+    bool dig(int p, int t, const std::vector<int>& force = {},
+             std::size_t most = std::numeric_limits<std::size_t>::max());
     /// Which ones these are.
     const std::vector<int>& cavity() const { return cavity_; }
     /// The faces around them. Vertex p is on the side from which their corners run

@@ -370,7 +370,7 @@ bool Tets::replace(const std::vector<int>& old, const std::vector<Corners>& fres
     return true;
 }
 
-bool Tets::dig(int p, int t, const std::vector<int>& force)
+bool Tets::dig(int p, int t, const std::vector<int>& force, std::size_t most)
 {
     const int in = newStamp(), out = in + 1;
     cavity_.assign(1, t);
@@ -388,7 +388,9 @@ bool Tets::dig(int p, int t, const std::vector<int>& force)
             if (T[u].mark >= in) continue;
             const bool isIn = isInSphere(u, p);
             T[u].mark = isIn ? in : out;
-            if (isIn) cavity_.push_back(u);
+            if (!isIn) continue;
+            if (cavity_.size() >= most) return false;
+            cavity_.push_back(u);
         }
     return shrink(p, base);
 }

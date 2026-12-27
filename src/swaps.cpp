@@ -89,23 +89,30 @@ bool seesAll(const Tets& mesh, const std::vector<Tets::Face>& faces, int v)
     return true;
 }
 
-Corner bestCorner(const Tets& mesh, const std::vector<Tets::Face>& faces, Measure measure)
+Corner bestCorner(const Tets& mesh, const std::vector<Tets::Face>& faces, Measure measure,
+                  double least)
 {
     static thread_local std::vector<int> corners;
+    static thread_local std::vector<Tets::Face> order;
     corners.clear();
     for (const Tets::Face& f : faces) corners.insert(corners.end(), f.begin(), f.end());
     std::sort(corners.begin(), corners.end());
     corners.erase(std::unique(corners.begin(), corners.end()), corners.end());
+    order = faces;
     Corner best;
     for (const int v : corners) {
         double worst = 1;
-        for (const Tets::Face& f : faces) {
+        for (std::size_t k = 0; k < order.size() && worst > least; ++k) {
+            const Tets::Face f = order[k];
             if (f[0] == v || f[1] == v || f[2] == v) continue;
             worst =
                 std::min(worst, measure(mesh.at(f[0]), mesh.at(f[1]), mesh.at(f[2]), mesh.at(v)));
-            if (worst <= best.worst) break;
+            // A face that rules one corner out often does so for the next one, too.
+            if (worst <= least) std::swap(order[k], order[k / 2]);
         }
-        if (worst > best.worst && seesAll(mesh, faces, v)) best = {worst, v};
+        if (!(worst > least) || !seesAll(mesh, faces, v)) continue;
+        best = {worst, v};
+        least = worst;
     }
     return best;
 }

@@ -6,12 +6,6 @@
 namespace adelaide::detail {
 namespace {
 
-std::string name(const Facet& f)
-{
-    return "the triangle " + std::to_string(f.a) + "-" + std::to_string(f.b) + "-" +
-           std::to_string(f.c) + " (face " + std::to_string(f.face) + ")";
-}
-
 /// Whether the corners of this face run in the same direction as those of the facet.
 bool isAlike(const Tets::Face& f, const Facet& facet)
 {
@@ -21,8 +15,9 @@ bool isAlike(const Tets::Face& f, const Facet& facet)
 
 } // namespace
 
-std::vector<Region> findRegions(Tets& mesh, std::vector<Facet>& facets, Interior rule)
+std::vector<Region> findRegions(Tets& mesh, Skin& skin, Interior rule)
 {
+    std::vector<Facet>& facets = skin.facets;
     constexpr int UNSEEN = -1;
     Table<3> facetAt;
     facetAt.reserve(facets.size());
@@ -74,28 +69,28 @@ std::vector<Region> findRegions(Tets& mesh, std::vector<Facet>& facets, Interior
                                                              : wind - facet.w;
                 if (beyond != 0 && beyond != 1)
                     throw Error(ErrorCode::WrongLoops,
-                                "the facets do not enclose a solid: " + name(facet) +
+                                "the facets do not enclose a solid: " + skin.nameOfFacet(g) +
                                     (beyond < 0
                                          ? " faces the wrong way or is part of a surface outside "
                                            "the others"
                                          : " faces the same way as a surface around it (with w = 0 "
                                            "it would be an interface)"),
-                                {}, {g});
+                                {}, {skin.given[g]});
                 starts.push_back({u, beyond});
 
                 const int named = isInFront ? facet.matFront : facet.matBehind;
                 if (named == 0 || named == mat) continue;
                 if (wind == 0)
                     throw Error(ErrorCode::WrongMaterials,
-                                name(facet) + " has material " + std::to_string(named) +
+                                skin.nameOfFacet(g) + " has material " + std::to_string(named) +
                                     " on a side that is outside the solid",
-                                {}, {g});
+                                {}, {skin.given[g]});
                 if (mat != 0)
                     throw Error(ErrorCode::WrongMaterials,
                                 "no facets separate material " + std::to_string(mat) + " at " +
-                                    name(facets[source]) + " from material " +
-                                    std::to_string(named) + " at " + name(facet),
-                                {}, {source, g});
+                                    skin.nameOfFacet(source) + " from material " +
+                                    std::to_string(named) + " at " + skin.nameOfFacet(g),
+                                {}, {skin.given[source], skin.given[g]});
                 mat = named;
                 source = g;
             }

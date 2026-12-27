@@ -134,8 +134,8 @@ bool Front3::buildOn(const Side& side)
     const Point3 p = foot.at(below);
     if (!isFinite(p)) return false;
     // Often there is another point already. This holds for all sizes that there can be at p.
-    const double toApex = norm(mesh_.at(apex) - p), slope = sizes_.slope();
-    if (toApex < APART * std::max(h_[apex] - slope * toApex, (1 - slope) * below)) return false;
+    const double toApex = norm(mesh_.at(apex) - p), fall = sizes_.fall();
+    if (toApex < APART * std::max(h_[apex] - fall * toApex, (1 - fall) * below)) return false;
 
     const int v = mesh_.addVertex(p, Kind::Volume);
     int home = mesh_.locate(v, side.t, true);

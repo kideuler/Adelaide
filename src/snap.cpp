@@ -81,11 +81,10 @@ std::vector<int> Recovery::helpers()
 bool Recovery::refill(int v, double least)
 {
     shellOf(mesh_, v, shell_);
-    const Corner corner = bestCorner(mesh_, shell_.faces, fullness);
+    for (const int t : shell_.tets) least = std::min(least, fullness(mesh_, mesh_.T[t].v));
+    least = std::nextafter(least, -1.0); // as good as that is good enough
+    const Corner corner = bestCorner(mesh_, shell_.faces, fullness, least);
     if (corner.v == NONE) return false;
-    double now = 1;
-    for (const int t : shell_.tets) now = std::min(now, fullness(mesh_, mesh_.T[t].v));
-    if (corner.worst < std::min(least, now)) return false;
     joinTo(corner.v, shell_.faces, fresh_);
     return mesh_.replace(shell_.tets, fresh_);
 }
