@@ -3,6 +3,7 @@
 
 #include <cstdio>
 #include <limits>
+#include <map>
 #include <random>
 #include <string>
 #include <tuple>
@@ -209,9 +210,10 @@ struct Triangles {
     using Domain = std::vector<Element>; ///< with h at the corners
     static constexpr bool HAS_SIZES = false;
     static constexpr std::array<std::array<int, 2>, 4> SIDES{{{0, 1}, {1, 2}, {2, 3}, {3, 0}}};
-    static constexpr double MOST = 1e9;
     static constexpr double FARTHEST = 0.1; ///< distance of two places, as a part of the domain
-    static constexpr const char* NAME = "triangles";
+    /// The size is too steep if it is more than this times the lower one, and more than the slope
+    /// and this times the distance above it. The small part is for rounding errors.
+    static constexpr double FACTOR = 1 + 1e-9, EXTRA_SLOPE = 0.05;
 
     static double contentOf(const Element& t)
     {
@@ -264,9 +266,8 @@ struct Tetrahedra {
     static constexpr bool HAS_SIZES = true;
     static constexpr std::array<std::array<int, 2>, 6> SIDES{
         {{0, 1}, {0, 2}, {0, 3}, {1, 2}, {1, 3}, {2, 3}}};
-    static constexpr double MOST = MOST_TETS;
-    static constexpr double FARTHEST = 0.2;
-    static constexpr const char* NAME = "tetrahedra";
+    static constexpr double FARTHEST = 0.1;
+    static constexpr double FACTOR = 1.2, EXTRA_SLOPE = 0;
 
     template <class Corners>
     static double contentOf(const Corners& t)
@@ -319,8 +320,9 @@ public:
 
     /// Looks at all of it.
     void run();
-    /// Only guesses how many elements there will be.
-    double guess() const;
+    /// Looks only at some places, chosen at random. That finds what is not tiny, and tells about
+    /// how many elements there will be.
+    void glance();
 
     std::vector<Sample> found;
     double count = 0; ///< about how many elements the mesh will have
@@ -345,9 +347,11 @@ private:
             part, other, farthest_,
             [&](const Place& a, const Place& b, double share) { return between(a, b, share); });
     }
+    void compare(const Part& part);
     void visit(const Part& part);
     std::vector<std::pair<std::size_t, double>> chooseFromDomain(std::minstd_rand& random) const;
-    double guessRest(std::minstd_rand& random, int most = 300) const;
+    template <class Use>
+    double guessRest(std::minstd_rand& random, int most, const Use& use) const;
 
     /// About how many elements there will be, if each corner tells h for a quarter of the part.
     static double countOf(const Part& part)
@@ -406,15 +410,17 @@ Place Sizes::Look<Shape>::between(const Place& a, const Place& b, double part) c
 
 /// Compares the sizes at the corners, which are at most h apart.
 template <class Shape>
+void Sizes::Look<Shape>::compare(const Part& part)
+{
+    for (const auto& [i, j] : Shape::SIDES)
+        sizes_.findSteep({part[i].p, part[i].size}, {part[j].p, part[j].size}, Shape::FACTOR,
+                         Shape::EXTRA_SLOPE, found);
+}
+
+template <class Shape>
 void Sizes::Look<Shape>::visit(const Part& part)
 {
-    for (const auto& [i, j] : Shape::SIDES) {
-        const Place &s = part[i], &t = part[j];
-        const Place &low = s.size < t.size ? s : t, &high = s.size < t.size ? t : s;
-        // A little faster will do. The second part is for rounding errors.
-        const double limit = low.size + (sizes_.slope_ + 0.05) * norm(t.p - s.p) + 1e-9 * low.size;
-        if (high.size > limit) found.push_back({low.p, low.size});
-    }
+    compare(part);
     count += countOf(part);
     ++visits_;
 
@@ -425,18 +431,17 @@ void Sizes::Look<Shape>::visit(const Part& part)
     many_ = 2 * std::max(count, visits_);
     std::minstd_rand random; // the same numbers each time
     int high = 0;
-    while (high < 5 && count + guessRest(random) > Shape::MOST) ++high;
+    while (high < 5 && count + guessRest(random, 300, [](const Part&) {}) > 1e9) ++high;
     if (high == 5 || found.size() >= 50000000)
         throw Error(ErrorCode::InvalidInput,
-                    sizes_.cause() + " is too small: the mesh would have far too many " +
-                        Shape::NAME);
+                    sizes_.cause() + " is too small: the mesh would have far too many triangles");
 }
 
 template <class Shape>
-double Sizes::Look<Shape>::guess() const
+void Sizes::Look<Shape>::glance()
 {
     std::minstd_rand random; // the same numbers each time
-    return guessRest(random, 1000);
+    count = guessRest(random, 1000, [&](const Part& part) { compare(part); });
 }
 
 /// Elements of the domain that are still to be visited, and how many of them each one stands for.
@@ -480,9 +485,11 @@ Sizes::Look<Shape>::chooseFromDomain(std::minstd_rand& random) const
 
 /// About how many elements there will be in what is still to be visited. It is divided in the same
 /// way, but only about `most` parts are kept each time, chosen at random. One that is kept with the
-/// chance p stands for 1/p parts. See docs/algorithm.md, section 3.3.
+/// chance p stands for 1/p parts. `use` gets the smallest parts. See docs/algorithm.md,
+/// section 3.3.
 template <class Shape>
-double Sizes::Look<Shape>::guessRest(std::minstd_rand& random, int most) const
+template <class Use>
+double Sizes::Look<Shape>::guessRest(std::minstd_rand& random, int most, const Use& use) const
 {
     struct Weighted {
         Part part;
@@ -516,6 +523,14 @@ double Sizes::Look<Shape>::guessRest(std::minstd_rand& random, int most) const
         for (const Part& part : startOf(domain_[k])) parts.push_back({part, weight});
         if (parts.size() > 10000) thinOut();
     }
+    // Neighbours have places in common. h need not be asked again there.
+    std::map<std::array<double, 3>, Place> known;
+    const auto middle = [&](const Place& a, const Place& b, double) {
+        const Point3 p = 0.5 * (a.p + b.p);
+        const auto [it, isNew] = known.try_emplace({p.x, p.y, p.z});
+        if (isNew) it->second = between(a, b, 0.5);
+        return it->second;
+    };
     double sum = 0;
     std::vector<Weighted> halves;
     while (!parts.empty()) {
@@ -523,11 +538,12 @@ double Sizes::Look<Shape>::guessRest(std::minstd_rand& random, int most) const
         halves.clear();
         for (auto& [part, weight] : parts) {
             Part other;
-            if (halve(part, other)) {
+            if (Shape::halve(part, other, farthest_, middle)) {
                 halves.push_back({part, weight});
                 halves.push_back({other, weight});
             } else {
                 sum += weight * countOf(part);
+                use(part);
             }
         }
         parts.swap(halves);
@@ -568,7 +584,7 @@ Sizes::Sizes(const SizeField& h, const std::vector<std::array<Point3, 3>>& domai
         return box;
     });
     if (!h.function_) {
-        if (!bends_.empty()) expected_ = Look<Triangles>(*this, samples(domain), true).guess();
+        if (!bends_.empty()) countAgain(domain);
         return;
     }
     if (h.mesh_) lookAtMesh();
@@ -590,25 +606,31 @@ void Sizes::lookAtMesh()
     for (const MeshFunction::Tetrahedron& t : mesh.tets()) {
         for (const Sample& s : t)
             if (!(s.value >= smallest_)) adapt(s); // which throws
-        for (const auto& [i, j] : Tetrahedra::SIDES) findSteep(t[i], t[j], 1.01, found);
+        for (const auto& [i, j] : Tetrahedra::SIDES) {
+            const bool isLow = t[i].value < t[j].value;
+            const Sample &low = isLow ? t[i] : t[j], &high = isLow ? t[j] : t[i];
+            if (high.value > 1.01 * low.value + slope_ * norm(high.p - low.p)) found.push_back(low);
+        }
     }
     for (Sample& s : found) s.value = adapt(s);
-    addSources(std::move(found));
+    sources_.add(std::move(found), slope_);
 }
 
-/// Finds the lower one of two values if it is too low for the other one.
-void Sizes::findSteep(const Sample& a, const Sample& b, double tolerance,
+/// Finds the lower one of two sizes if it is too low for the other one.
+void Sizes::findSteep(const Sample& a, const Sample& b, double factor, double extraSlope,
                       std::vector<Sample>& found) const
 {
     const Sample &low = a.value < b.value ? a : b, &high = a.value < b.value ? b : a;
-    if (high.value > tolerance * low.value + slope_ * norm(b.p - a.p)) found.push_back(low);
+    const bool isSteep = high.value > factor * low.value + (slope_ + extraSlope) * norm(b.p - a.p);
+    // Beside a large triangle that is fixed, a size can be higher than h. That tells nothing.
+    if (isSteep && high.value > raise(high.p, 0)) found.push_back(low);
 }
 
 Sizes::Sizes(const SizeField& h, Volume solid, const std::vector<Sample>& surface) : Sizes(h)
 {
     fixed_ = surface;
     fixedTree_ = BoxTree(fixed_, [&](const Sample& s) { return Box{s.p, s.p, -s.value / fall()}; });
-    addSources(surface);
+    besideFixed_.add(surface, slope_);
     raiseSmallest(solid);
     if (!h.function_) {
         if (h.number_ < smallest_)
@@ -625,18 +647,42 @@ Sizes::Sizes(const SizeField& h, Volume solid, const std::vector<Sample>& surfac
     }
     for (std::size_t v = solid.fixed; v < solid.vertices.size(); ++v)
         solid.vertices[v].value = (*this)(solid.vertices[v].p);
-    expected_ = Look<Tetrahedra>(*this, solid, false).guess();
+    // What one pass finds makes the sizes smaller around it, so that the next one can find more.
+    for (int pass = 0; pass < 3; ++pass) {
+        Look<Tetrahedra> look(*this, solid, false);
+        look.glance();
+        expected_ = look.count;
+        if (look.found.empty()) break;
+        sources_.add(std::move(look.found), slope_);
+        lowerInside(solid);
+    }
+}
+
+/// Lowers the sizes at the vertices of a mesh after sources have been added.
+void Sizes::lowerInside(Volume& mesh) const
+{
+    for (std::size_t v = mesh.fixed; v < mesh.vertices.size(); ++v)
+        mesh.vertices[v].value = adapt(mesh.vertices[v]);
+}
+
+/// Guesses the number of triangles if h is a number but the domain has bends.
+void Sizes::countAgain(const std::vector<std::array<Point3, 3>>& domain)
+{
+    const auto places = samples(domain);
+    Look<Triangles> look(*this, places, true);
+    look.glance();
+    expected_ = look.count;
 }
 
 bool Sizes::lookAgain(const std::vector<std::array<Point3, 3>>& domain, std::vector<Sample> sources)
 {
-    if (!sources.empty()) addSources(std::move(sources));
+    if (!sources.empty()) sources_.add(std::move(sources), slope_);
     if (domain.empty()) return false;
     bool hasFound = false;
     if (h_->function_)
         hasFound = look(samples(domain), false);
     else if (!isUniform())
-        expected_ = Look<Triangles>(*this, samples(domain), true).guess();
+        countAgain(domain);
     expected_ = std::max(expected_, double(domain.size()));
     return hasFound;
 }
@@ -644,10 +690,13 @@ bool Sizes::lookAgain(const std::vector<std::array<Point3, 3>>& domain, std::vec
 bool Sizes::lookAgain(Volume mesh)
 {
     std::vector<Sample> found;
+    const auto compare = [&](const Sample& s, const Sample& t) {
+        findSteep(s, t, Tetrahedra::FACTOR, Tetrahedra::EXTRA_SLOPE, found);
+    };
     for (const auto& t : mesh.tets)
         for (const auto& [i, j] : Tetrahedra::SIDES)
             if (std::min(t[i], t[j]) >= int(mesh.fixed))
-                findSteep(mesh.vertices[t[i]], mesh.vertices[t[j]], 1.2, found);
+                compare(mesh.vertices[t[i]], mesh.vertices[t[j]]);
     // Another mesh has told everything that it knows. A function may do more than that in between.
     if (h_->function_ && !h_->mesh_)
         for (std::size_t k = 0; k < mesh.size(); ++k) {
@@ -656,14 +705,14 @@ bool Sizes::lookAgain(Volume mesh)
             for (const Sample& s : corners) middle.p = middle.p + 0.25 * s.p;
             middle.value = (*this)(middle.p);
             for (std::size_t i = 0; i < 4; ++i)
-                if (mesh.tets[k][i] >= int(mesh.fixed)) findSteep(middle, corners[i], 1.2, found);
+                if (mesh.tets[k][i] >= int(mesh.fixed)) compare(middle, corners[i]);
         }
     const bool hasFound = !found.empty();
-    addSources(std::move(found));
-    for (std::size_t v = mesh.fixed; v < mesh.vertices.size(); ++v)
-        mesh.vertices[v].value = lower(mesh.vertices[v].p, mesh.vertices[v].value);
-    expected_ =
-        std::max({expected_, double(mesh.size()), Look<Tetrahedra>(*this, mesh, false).guess()});
+    sources_.add(std::move(found), slope_);
+    lowerInside(mesh);
+    Look<Tetrahedra> look(*this, mesh, false);
+    look.glance();
+    expected_ = std::max({expected_, double(mesh.size()), look.count});
     return hasFound;
 }
 
@@ -688,32 +737,46 @@ bool Sizes::look(const std::vector<std::array<Sample, 3>>& domain, bool isLinear
         look.run();
         expected_ = look.count;
         if (look.found.empty()) return pass > 0;
-        addSources(std::move(look.found));
+        sources_.add(std::move(look.found), slope_);
     }
     return true;
 }
 
-void Sizes::addSources(std::vector<Sample> found)
+void Sources::add(std::vector<Sample> found, double slope)
 {
+    slope_ = slope;
     const auto plantTree = [&] {
-        tree_ = BoxTree(sources_, [&](const Sample& s) { return Box{s.p, s.p, s.value / slope_}; });
+        tree_ = BoxTree(places_, [&](const Sample& s) { return Box{s.p, s.p, s.value / slope_}; });
     };
-    // A source on the side of a triangle was found from both sides.
+    // One on the side of a triangle was found from both sides.
     const auto key = [](const Sample& s) { return std::tie(s.p.x, s.p.y, s.p.z); };
     std::sort(found.begin(), found.end(),
               [&](const Sample& a, const Sample& b) { return key(a) < key(b); });
     found.erase(std::unique(found.begin(), found.end(),
                             [&](const Sample& a, const Sample& b) { return key(a) == key(b); }),
                 found.end());
-    sources_.insert(sources_.end(), found.begin(), found.end());
+    places_.insert(places_.end(), found.begin(), found.end());
     plantTree();
 
     // Many of them are superfluous because of others.
     std::vector<Sample> needed;
-    for (const Sample& s : sources_)
+    for (const Sample& s : places_)
         if (lower(s.p, s.value) == s.value) needed.push_back(s);
-    sources_ = std::move(needed);
+    places_ = std::move(needed);
     plantTree();
+}
+
+double Sources::lower(Point3 p, double size) const
+{
+    double reach = size / slope_;
+    tree_.search(p, reach, [&](int k) {
+        const double limit = places_[k].value + slope_ * norm(places_[k].p - p);
+        if (limit < size) {
+            size = limit;
+            reach = size / slope_;
+        }
+    });
+    return size;
 }
 
 double Sizes::operator()(Point3 p) const { return isUniform() ? h_->number_ : adapt(ask(p)); }
@@ -739,7 +802,7 @@ double Sizes::adapt(const Sample& wanted) const
                       wanted.value, p.x, p.y, p.z);
         throw Error(ErrorCode::InvalidInput, text);
     }
-    return lower(p, raise(p, std::min(wanted.value, HUGE_LENGTH)));
+    return besideFixed_.lower(p, raise(p, lower(p, std::min(wanted.value, HUGE_LENGTH))));
 }
 
 /// Going away from a large triangle that is fixed, the size may only fall with this slope.
@@ -759,15 +822,8 @@ double Sizes::raise(Point3 p, double size) const
 /// Going away from each source and each bend, the size may only grow with this slope.
 double Sizes::lower(Point3 p, double size) const
 {
-    double reach = size / slope_;
-    tree_.search(p, reach, [&](int k) {
-        const double limit = sources_[k].value + slope_ * norm(sources_[k].p - p);
-        if (limit < size) {
-            size = limit;
-            reach = size / slope_;
-        }
-    });
-    reach = size / bendSlope();
+    size = sources_.lower(p, size);
+    double reach = size / bendSlope();
     bendTree_.search(p, reach, [&](int k) {
         const auto& [where, most, away] = bends_[k];
         const double limit = most + bendSlope() * std::max(distance(p, where) - away, 0.0);

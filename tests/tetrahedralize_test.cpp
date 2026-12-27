@@ -588,6 +588,50 @@ TEST(SolidSizes, SpotsInside)
     EXPECT_NEAR(inside, 4 * PI / 3 * std::pow(0.1 / 0.015, 3) * std::sqrt(2), 400);
 }
 
+// Beside a coarse surface no size was once small enough for this spot, and nothing looked for it
+// where the front had no room for a point.
+TEST(SolidSizes, SpotInACoarseSolid)
+{
+    const Point3 spot{0.4, 0.45, 0.6};
+    const SizeField h = [&](Point3 p) { return length(p, spot) < 0.2 ? 0.05 : INF; };
+    for (const Mesh2D& surface : {splitLongEdges(block(), h), fineBlock(0.5)}) {
+        const TetMesh mesh = tetrahedralize(surface, h);
+        checkSolid(surface, mesh, 1);
+        EXPECT_GT(measure(mesh).minAngle, 12);
+        double inside = 0, sum = 0;
+        for (std::size_t v = 0; v < mesh.points.size(); ++v)
+            if (length(mesh.points[v], spot) < 0.2) {
+                sum += mesh.h[v];
+                ++inside;
+            }
+        EXPECT_NEAR(sum / inside, 0.05, 0.005);
+        EXPECT_NEAR(inside, 4 * PI / 3 * std::pow(0.2 / 0.05, 3) * std::sqrt(2), 80);
+    }
+}
+
+TEST(SolidSizes, CoarseSurface)
+{
+    // Sizes once fell so slowly beside large triangles that this gave only 5,753.
+    const Mesh2D surface = fineBlock(0.5);
+    const TetMesh mesh = tetrahedralize(surface, 0.05);
+    checkSolid(surface, mesh, 1);
+    EXPECT_NEAR(double(mesh.tets.size()), 40000, 5000);
+    EXPECT_GT(measure(mesh).minAngle, 12);
+}
+
+// The larger sizes beside large triangles were once taken for a growth of h. Then this gave other
+// tetrahedra than the number, and worse ones.
+TEST(SolidSizes, FunctionThatIsTheSameEverywhere)
+{
+    for (const double coarse : {2.0, 0.5, 0.2}) {
+        const Mesh2D surface = fineBlock(coarse);
+        const TetMesh number = tetrahedralize(surface, 0.1),
+                      function = tetrahedralize(surface, [](Point3) { return 0.1; });
+        EXPECT_EQ(function.tets, number.tets);
+        EXPECT_EQ(function.h, number.h);
+    }
+}
+
 // The size function was once looked at all through the thin tetrahedra of the empty mesh. That took
 // 33 seconds for this spot.
 TEST(SolidSizes, TinySpotAtTheSurface)

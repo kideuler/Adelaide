@@ -130,7 +130,7 @@ std::vector<int> Recovery::facetExactly(int g)
         const auto [u, v] = todo.back();
         todo.pop_back();
         if (open.count({u, v}) == 0) continue;
-        const auto isLeft = [&, u = u, v = v](int w) { return side(u, v, w, up) > 0; };
+        const auto isLeft = [&, from = u, to = v](int w) { return side(from, to, w, up) > 0; };
         mesh_.ring(u, v, mesh_.findEdge(u, v), ring_);
         int w = NONE;
         for (const int x : ring_.v)

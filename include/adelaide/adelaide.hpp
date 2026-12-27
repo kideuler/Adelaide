@@ -353,9 +353,10 @@ Mesh2D splitLongEdges(const Mesh2D& surface, const SizeField& h);
 /// Fills a solid with tetrahedra whose edges are about h long.
 ///
 /// The triangles of its surface are kept as they are. Beside them the edges are as long as theirs,
-/// and farther inside they become h. How fast that may be is up to SizeField::maxGrowth. So for
-/// good tetrahedra the triangles should have good shapes and edges of about h. A surface that is
-/// only too coarse can be refined with splitLongEdges.
+/// and farther inside they become h. If h is smaller, that takes about half the length of such an
+/// edge. If it is larger, they grow as fast as SizeField::maxGrowth allows. So for good tetrahedra
+/// the triangles should have good shapes and edges of about h. A surface that is only too coarse
+/// can be refined with splitLongEdges.
 TetMesh tetrahedralize(const Mesh2D& surface, const SizeField& h, const Options& options = {});
 
 } // namespace adelaide

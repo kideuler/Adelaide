@@ -392,14 +392,14 @@ bool Recovery::edgeBySwaps(int e, int budget)
         int t, x, y, z; // edge xy of a tetrahedron, or its face xyz
     };
     std::vector<Job> jobs;
-    const auto swapOff = [&, a = a, b = b](const Job& job, int slack) {
+    const auto swapOff = [&, from = a, to = b](const Job& job, int slack) {
         const auto& [t, x, y, z] = job;
         const Tet& tet = mesh_.T[t]; // earlier swaps may have changed it
         if (!tet.has(x) || !tet.has(y) || (z != NONE && !tet.has(z))) return false;
-        if (z == NONE) return swapEdgeOff(a, b, t, x, y, slack);
+        if (z == NONE) return swapEdgeOff(from, to, t, x, y, slack);
         int i = 0;
         while (tet.v[i] == x || tet.v[i] == y || tet.v[i] == z) ++i;
-        return swapFaceOff(a, b, t, i, slack);
+        return swapFaceOff(from, to, t, i, slack);
     };
     int sideways = 2; // swaps after which it may cross as much as before
     for (int round = 0; round < budget; ++round) {

@@ -58,6 +58,19 @@ struct Volume {
     }
 };
 
+/// Places with small sizes. Going away from them, the sizes may only grow with a slope.
+class Sources {
+public:
+    void add(std::vector<Sample> places, double slope);
+    double lower(Point3 p, double size) const;
+    bool isEmpty() const { return places_.empty(); }
+
+private:
+    double slope_ = 1;
+    std::vector<Sample> places_;
+    BoxTree tree_;
+};
+
 /// How far p is from a triangle.
 double distance(Point3 p, const std::array<Point3, 3>& triangle);
 
@@ -87,7 +100,7 @@ public:
     /// the sizes approach h no faster than h may grow. So close to large triangles they are larger
     /// than h. Smaller tetrahedra would not fit there. `solid` tells only the sizes at its surface.
     ///
-    /// This does not look for places from which h grows too fast. The front finds them on its way.
+    /// This looks only at some places whether h grows too fast. The front finds more on its way.
     Sizes(const SizeField& h, Volume solid, const std::vector<Sample>& surface);
 
     /// Lowers them more, after another look at the same domain: other triangles that fill it can
@@ -101,10 +114,14 @@ public:
 
     double operator()(Point3 p) const;
     /// Whether they are the same everywhere.
-    bool isUniform() const { return !h_->function_ && bends_.empty() && sources_.empty(); }
-    /// Going away from the surface of a solid, no size falls faster than this. It is more than how
-    /// fast they grow. Else a coarse surface would keep h from being small anywhere near.
-    double fall() const { return std::max(slope_, 1.0); }
+    bool isUniform() const
+    {
+        return !h_->function_ && bends_.empty() && sources_.isEmpty() && fixed_.empty();
+    }
+    /// Going away from the surface of a solid, no size falls faster than this. If it is less, then
+    /// a coarse surface keeps h from being small far into the solid. If it is more, there are flat
+    /// tetrahedra at large triangles.
+    double fall() const { return std::max(slope_, 2.0); }
     double slope() const { return slope_; } ///< how fast they may grow
 
     /// About how many triangles or tetrahedra fill the domain, as far as is known. 0 if the sizes
@@ -119,8 +136,10 @@ private:
 
     bool look(const std::vector<std::array<Sample, 3>>& domain, bool isLinear);
     void lookAtMesh();
-    void findSteep(const Sample& a, const Sample& b, double tolerance,
+    void findSteep(const Sample& a, const Sample& b, double factor, double extraSlope,
                    std::vector<Sample>& found) const;
+    void lowerInside(Volume& mesh) const;
+    void countAgain(const std::vector<std::array<Point3, 3>>& domain);
     std::vector<std::array<Sample, 3>>
     samples(const std::vector<std::array<Point3, 3>>& domain) const;
     template <class Elements>
@@ -130,16 +149,15 @@ private:
     double raise(Point3 p, double size) const;
     double lower(Point3 p, double size) const;
     double bendSlope() const;
-    void addSources(std::vector<Sample> found);
 
     const SizeField* h_;
     double slope_;
     double smallest_; // no size may be smaller than this
     double expected_ = 0;
-    std::vector<Sample> sources_; // places from which h grows too fast
-    BoxTree tree_;                // of the sources
-    std::vector<Sample> fixed_;   // on the surface of a solid
+    Sources sources_;           // places from which h grows too fast
+    std::vector<Sample> fixed_; // on the surface of a solid
     BoxTree fixedTree_;
+    Sources besideFixed_; // the same places again
     std::vector<Bend> bends_;
     BoxTree bendTree_;
 };

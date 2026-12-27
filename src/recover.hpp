@@ -75,7 +75,6 @@ private:
     }
 
     // recover.cpp
-    void findWhatIsThere();
     void edgeDone(int e);
     void facetDone(int g);
     bool isReady(int g) const;
