@@ -1,0 +1,167 @@
+// The surface becomes a part of the mesh.
+#include "recover.hpp"
+
+#include "crossings.hpp"
+#include "random_support.hpp"
+#include "solid_support.hpp"
+
+#include <gtest/gtest.h>
+
+using namespace adelaide;
+using namespace adelaide::detail;
+
+namespace {
+
+/// Makes the facets faces of a Delaunay mesh of their points, and checks everything about it. Like
+/// the library, this may try it with other random numbers.
+RecoveryCount recover(const Mesh2D& surface, RecoveryLimits limits = {}, int tries = 1)
+{
+    std::vector<Tets::Face> facets;
+    for (const Facet& f : surface.facets) facets.push_back({f.a, f.b, f.c});
+    Tets mesh = delaunay(surface.points, std::uint64_t(tries - 1));
+    Recovery recovery(mesh, facets, limits);
+    try {
+        recovery.run();
+    } catch (const Stuck& e) {
+        if (tries > 1) return recover(surface, limits, tries - 1);
+        ADD_FAILURE() << e.what();
+        return recovery.count;
+    }
+    EXPECT_EQ(defects(mesh), "");
+    EXPECT_FALSE(mesh.hasExact()) << "a point has no position";
+    std::size_t locks = 0;
+    for (const Tet& t : mesh.T)
+        if (t.v[0] != NONE)
+            for (const Link link : t.n) locks += !link.isEnd() && link.isLocked();
+    EXPECT_EQ(locks, 2 * facets.size()) << "other faces are locked too";
+    for (const Tets::Face& f : facets) {
+        const int t = mesh.findEdge(f[0], f[1]) == NONE ? NONE : mesh.findFace(f[0], f[1], f[2]);
+        if (t == NONE) {
+            ADD_FAILURE() << "a facet is missing";
+            continue;
+        }
+        for (int i = 0; i < 4; ++i)
+            if (sorted(mesh.T[t].face(i)) == sorted(f)) {
+                EXPECT_TRUE(mesh.T[t].n[i].isLocked());
+            }
+    }
+    for (std::size_t v = 0; v < surface.points.size(); ++v)
+        EXPECT_EQ(norm(mesh.at(int(v)) - surface.points[v]), 0) << "a point has moved";
+    return recovery.count;
+}
+
+/// All that is not needed for most surfaces is turned off, apart from the last resort.
+constexpr RecoveryLimits EXACT_ONLY{false, false, 0};
+
+// Without points inside, no tetrahedra fit into those that lean inwards. Close to the limit of 60
+// degrees for three sides the diagonals almost meet.
+TEST(Recovery, TwistedPrisms)
+{
+    int added = 0;
+    for (int n = 3; n <= 10; ++n)
+        for (int k = -6; k <= 6; ++k)
+            for (const double height : {0.1, 1.0, 10.0}) {
+                SCOPED_TRACE(std::to_string(n) + " sides, " + std::to_string(k));
+                const Mesh2D surface = prism(n, 0.999 * k / 6 * PI / n, height);
+                added += recover(surface).helpers;
+                if (HasFailure()) return;
+            }
+    EXPECT_GT(added, 20);
+}
+
+TEST(Recovery, LastResortAlone)
+{
+    int exactly = 0;
+    for (int n = 3; n <= 8; ++n)
+        for (int k = -6; k <= 6; k += 2)
+            exactly += recover(prism(n, 0.999 * k / 6 * PI / n), EXACT_ONLY).exactly;
+    exactly += recover(sphere(1), EXACT_ONLY).exactly;
+    exactly += recover(torus(8, 5), EXACT_ONLY).exactly;
+    runCases(25,
+             [&](Random& random) { exactly += recover(cells(random, 25, 3), EXACT_ONLY).exactly; });
+    if (!std::getenv("ADELAIDE_TEST_CASE")) {
+        EXPECT_GT(exactly, 300);
+    }
+}
+
+// If a point beside the surface finds no place with doubles, there are other ways.
+TEST(Recovery, PointsThatFindNoPlace)
+{
+    RecoveryLimits limits = EXACT_ONLY;
+    limits.placeFails = 50;
+    for (int n = 3; n <= 5; ++n)
+        for (int k = -6; k <= 6; k += 3) recover(prism(n, 0.999 * k / 6 * PI / n), limits);
+    runCases(10, [&](Random& random) { recover(cells(random, 25, 3), limits); });
+}
+
+TEST(Recovery, SolidsThatShareWalls)
+{
+    runCases(150, [](Random& random) { recover(cells(random, 40, 3)); });
+}
+
+TEST(Recovery, FlatSolids)
+{
+    runCases(60, [](Random& random) {
+        const double height = random.size(1e-6, 1e-1);
+        recover(
+            mapped(cells(random, 40, 3), [&](Point3 p) { return Point3{p.x, p.y, height * p.z}; }));
+    });
+}
+
+// The last resort once failed at edges with only one facet.
+TEST(Recovery, WallsWithFreeEdges)
+{
+    for (const RecoveryLimits limits : {RecoveryLimits{}, EXACT_ONLY})
+        runCases(limits.swaps ? 200 : 60, [&](Random& random) {
+            const double keep = random.number(0.1, 0.9);
+            const auto some = [&](const Facet&) { return random.number(0, 1) < keep; };
+            const int n = 3 + random.below(8);
+            const Mesh2D surface = random.oneIn(2) ? cells(random, 25, 3)
+                                                   : prism(n, random.number(-0.999, 0.999) * PI / n,
+                                                           random.size(0.1, 10));
+            const Mesh2D walls = thinned(surface, some);
+            if (!walls.facets.empty()) recover(walls, limits);
+        });
+}
+
+/// A cylinder whose ends are fans around a point of the rim, or around the middle.
+Mesh2D fans(int n, bool isAroundMiddle)
+{
+    if (!isAroundMiddle) return prism(n, 0);
+    Mesh2D surface = prism(n, 0);
+    surface.points.push_back({0, 0, 0});
+    surface.points.push_back({0, 0, 1});
+    surface.facets.erase(surface.facets.begin(), surface.facets.begin() + 2 * (n - 2));
+    for (int i = 0; i < n; ++i) {
+        const int j = (i + 1) % n;
+        surface.facets.push_back({2 * n, j, i, 0});
+        surface.facets.push_back({2 * n + 1, n + i, n + j, 1});
+    }
+    return surface;
+}
+
+// Two swaps in one plane once undid each other until the budget was used up, and after each swap
+// everything in the way was looked up again.
+TEST(Recovery, FansInOnePlane)
+{
+    for (const bool isAroundMiddle : {true, false}) {
+        const double time = secondsOf([&] {
+            const RecoveryCount count = recover(fans(400, isAroundMiddle));
+            EXPECT_EQ(count.exactly + count.facetsExactly, 0);
+        });
+        EXPECT_LT(time, PATIENCE);
+    }
+}
+
+TEST(Recovery, GoodSurfacesNeedLittle)
+{
+    for (const Mesh2D& surface : {sphere(3), torus(60, 24), prism(6, 0), block()}) {
+        const RecoveryCount count = recover(surface);
+        EXPECT_LT(count.bySwaps + count.byHelpers, 0.05 * count.edges + 5);
+        EXPECT_EQ(count.exactly + count.facetsExactly, 0);
+        // Some solids have no mesh without a point inside, however simple they look.
+        EXPECT_LE(count.helpers, 2);
+    }
+}
+
+} // namespace

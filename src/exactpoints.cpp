@@ -9,6 +9,15 @@
 #include <utility>
 
 namespace adelaide::detail {
+namespace {
+
+ExactPoint halfway(const ExactPoint& p, const ExactPoint& q)
+{
+    return {p.x * q.w + q.x * p.w, p.y * q.w + q.y * p.w, p.z * q.w + q.z * p.w,
+            Big(2) * p.w * q.w};
+}
+
+} // namespace
 
 std::vector<int> Recovery::chainOf(int e) const
 {
@@ -21,7 +30,7 @@ std::vector<int> Recovery::chainOf(int e) const
 int Recovery::above(int g)
 {
     if (above_[g] == NONE) {
-        const Tets::Face& f = facets_[g];
+        const Tets::Face& f = facet(g);
         for (int v = 0; above_[g] == NONE; ++v)
             if (mesh_.V[v].kind == Kind::Box && side(f[0], f[1], f[2], v) > 0) above_[g] = v;
     }
@@ -181,8 +190,88 @@ void Recovery::finish(int g)
             const std::vector<int> chain = chainOf(e);
             if (chain.size() <= 2) break;
             removeTemp(chain[chain.size() / 2], e);
+            if (numberOfFacets(e) == 1) makeRoom(); // helpers beside the edge have many digits
         }
         chains_.erase(e);
+    }
+}
+
+/// If an edge has only one facet, that does not divide what is around the edge. Point q on it could
+/// not vanish then. So this adds a second facet beside q for the time being. It goes from the edge
+/// into the volume on the other side, with a helper in each face that it cuts.
+void Recovery::addWing(int e, int q)
+{
+    const std::vector<int> chain = chainOf(e);
+    const auto it = std::find(chain.begin(), chain.end(), q);
+    const int start = *(it - 1), end = *(it + 1);
+    std::set<int> around;
+    for (const int t : mesh_.star(q))
+        for (const int v : mesh_.T[t].v)
+            if (v != q && v != start && v != end) around.insert(v);
+
+    // The plane goes through the edge and point z. No other vertex may be on it.
+    const Tets::Face& f = facets_[facetsAt_[firstAt_[e]]];
+    int i = 0;
+    while (sorted(f[i], f[(i + 1) % 3]) != edges_[e].ends) ++i;
+    const Point3 a = mesh_.at(f[i]), along = mesh_.at(f[(i + 1) % 3]) - a;
+    const Point3 up = heightAbove(mesh_.at(f[0]), mesh_.at(f[1]), mesh_.at(f[2]), a).normal;
+    const ExactPoint A = mesh_.exact(chain.front()), B = mesh_.exact(chain.back());
+    Point3 z;
+    std::map<int, int> sides; // of the plane
+    for (int attempt = 0;; ++attempt) {
+        if (attempt == 50) throw Stuck("there is no plane beside an edge");
+        const double angle = mesh_.dice.between(-1, 1);
+        z = a + std::cos(angle) * cross(along, up) + norm(along) * std::sin(angle) * up;
+        bool isFine = true;
+        for (const int v : around) {
+            sides[v] = orientExact(A, B, z, mesh_.exact(v));
+            isFine = isFine && sides[v] != 0;
+        }
+        if (isFine) break;
+    }
+
+    // From the edge on one side of q to that on the other side
+    mesh_.ring(q, start, mesh_.findEdge(q, start), ring_);
+    const ExactPoint Q = mesh_.exact(q), S = mesh_.exact(start);
+    std::size_t k = 0;
+    const auto isBetween = [&](int u, int v) {
+        return orientExact(Q, S, mesh_.exact(u), z) > 0 && orientExact(Q, S, z, mesh_.exact(v)) > 0;
+    };
+    while (k < ring_.v.size() && !isBetween(ring_.v[k], ring_.v[(k + 1) % ring_.v.size()])) ++k;
+    if (k == ring_.v.size()) throw Stuck("there is no way around an edge");
+    int t = ring_.tets[k], top = start, u = ring_.v[k], v = ring_.v[(k + 1) % ring_.v.size()];
+    std::vector<int> points{start};
+    while (top != end) {
+        // The face with q, u and v is the next one that the plane cuts.
+        const Link link = mesh_.T[t].n[mesh_.T[t].indexOf(top)];
+        if (link.isLocked()) throw Stuck("a triangle is in the way beside an edge");
+        const int next = mesh_.T[link.tet()].v[link.face()];
+        const ExactPoint p = halfway(Q, meet(mesh_.exact(u), mesh_.exact(v), A, B, z));
+        const int w = mesh_.addVertex(p, Kind::Helper);
+        helpers_.push_back(w);
+        splitFace(t, mesh_.T[t].indexOf(top), w);
+        points.push_back(w);
+        if (next == end) break;
+        (sides[next] == sides[u] ? u : v) = next;
+        top = w;
+        for (const int c : mesh_.created()) {
+            const Tet& tet = mesh_.T[c];
+            if (tet.has(q) && tet.has(w) && tet.has(u) && tet.has(v)) t = c;
+        }
+    }
+    points.push_back(end);
+
+    const int number = int(facets_.size());
+    wing_ = {chain.front(), chain.back(), points[1]};
+    above_[number] = NONE;
+    for (std::size_t j = 0; j + 1 < points.size(); ++j) {
+        const Tets::Face face{q, points[j], points[j + 1]};
+        const int c = mesh_.findFace(face[0], face[1], face[2]);
+        if (c == NONE) throw Stuck("a plane beside an edge has a gap");
+        int own = 0;
+        while (sorted(mesh_.T[c].face(own)) != sorted(face)) ++own;
+        mesh_.setLock(c, own, true);
+        facetAt_.add(sorted(face), number);
     }
 }
 
@@ -206,42 +295,54 @@ std::vector<Tets::Face> Recovery::fan(const std::vector<int>& polygon, int hub, 
 std::vector<Tets::Face> Recovery::ears(std::vector<int> polygon, int up) const
 {
     std::vector<Tets::Face> triangles;
-    while (polygon.size() > 3) {
+    const auto corner = [&](std::size_t k) {
         const std::size_t n = polygon.size();
+        return Tets::Face{polygon[(k + n - 1) % n], polygon[k], polygon[(k + 1) % n]};
+    };
+    const auto isConvex = [&](std::size_t k) {
+        const auto [x, y, z] = corner(k);
+        return side(x, y, z, up) > 0;
+    };
+    std::vector<bool> convex;
+    for (std::size_t k = 0; k < polygon.size(); ++k) convex.push_back(isConvex(k));
+    while (polygon.size() > 3) {
         double best = -1;
         std::size_t choice = 0;
-        for (std::size_t k = 0; k < n; ++k) {
-            const Tets::Face f{polygon[(k + n - 1) % n], polygon[k], polygon[(k + 1) % n]};
-            const auto [x, y, z] = f;
-            if (side(x, y, z, up) <= 0) continue;
-            bool isFree = true;
-            for (const int w : polygon)
-                if (w != x && w != y && w != z && side(x, y, w, up) >= 0 &&
-                    side(y, z, w, up) >= 0 && side(z, x, w, up) >= 0)
-                    isFree = false;
-            if (!isFree) continue;
+        for (std::size_t k = 0; k < polygon.size(); ++k) {
+            if (!convex[k]) continue;
+            const auto [x, y, z] = corner(k);
             const Point3 a = mesh_.at(y) - mesh_.at(x), b = mesh_.at(z) - mesh_.at(y),
                          c = mesh_.at(x) - mesh_.at(z);
             const double shape =
                 norm(cross(a, b)) / std::max(dot(a, a) + dot(b, b) + dot(c, c), 1e-300);
-            if (shape > best) {
-                best = shape;
-                choice = k;
+            if (shape <= best) continue;
+            // If something is in the triangle, then a corner that is not convex is too.
+            bool isFree = true;
+            for (std::size_t j = 0; j < polygon.size() && isFree; ++j) {
+                const int w = polygon[j];
+                isFree = convex[j] || w == x || w == y || w == z || side(x, y, w, up) < 0 ||
+                         side(y, z, w, up) < 0 || side(z, x, w, up) < 0;
             }
+            if (!isFree) continue;
+            best = shape;
+            choice = k;
         }
         if (best < 0) return {};
-        triangles.push_back(
-            {polygon[(choice + n - 1) % n], polygon[choice], polygon[(choice + 1) % n]});
+        triangles.push_back(corner(choice));
         polygon.erase(polygon.begin() + std::ptrdiff_t(choice));
+        convex.erase(convex.begin() + std::ptrdiff_t(choice));
+        for (const std::size_t k : {choice + polygon.size() - 1, choice})
+            convex[k % polygon.size()] = isConvex(k % polygon.size());
     }
-    if (side(polygon[0], polygon[1], polygon[2], up) <= 0) return {};
-    triangles.push_back({polygon[0], polygon[1], polygon[2]});
+    if (!isConvex(1)) return {};
+    triangles.push_back(corner(1));
     return triangles;
 }
 
 /// Takes point q off the surface. e is the edge on which it is, or NONE if it is inside a facet.
 void Recovery::removeTemp(int q, int e)
 {
+    if (e != NONE && numberOfFacets(e) == 1) addWing(e, q);
     // The facets at q divide what is around it into parts.
     struct Part {
         std::vector<Tets::Face> outer;
@@ -271,8 +372,8 @@ void Recovery::removeTemp(int q, int e)
                     continue;
                 }
                 const int g = facetAt_[sorted(f)];
-                const Tets::Face& facet = facets_[g];
-                const int s = side(facet[0], facet[1], facet[2], tet.v[i]);
+                const auto& [a, b, c] = facet(g);
+                const int s = side(a, b, c, tet.v[i]);
                 if (part.walls.emplace(g, s).first->second != s)
                     throw Stuck("something is on both sides of a triangle");
                 const int k = f[0] == q ? 0 : f[1] == q ? 1 : 2;
@@ -309,6 +410,7 @@ void Recovery::removeTemp(int q, int e)
     if (e != NONE) hubs = {hubs.front(), hubs.back()};
     hubs.push_back(NONE);
     for (const int hub : hubs) {
+        if (hub == NONE && best.first == int(parts.size())) break; // good enough
         std::map<int, std::vector<Tets::Face>> triangles;
         bool isValid = true;
         for (const auto& [g, polygon] : holes) {
@@ -347,7 +449,7 @@ void Recovery::removeTemp(int q, int e)
             // A new point: every short step from q in this direction gets to a place that sees all.
             Point3 d;
             for (const auto& [g, s] : parts[k].walls) {
-                const Tets::Face& f = facets_[g];
+                const Tets::Face& f = facet(g);
                 const ExactPoint a = mesh_.exact(f[0]);
                 d = d + double(s) * heightAbove(a, mesh_.exact(f[1]), mesh_.exact(f[2]), a).normal;
             }
@@ -359,8 +461,9 @@ void Recovery::removeTemp(int q, int e)
     }
     if (!mesh_.replace(old, fresh, true)) throw Stuck("a point cannot be taken off the surface");
 
-    // The new triangles take over the locks.
+    // The new triangles take over the locks, apart from those of the wing.
     for (const Tets::Face& f : gone) facetAt_.remove(f);
+    flat.erase(int(facets_.size()));
     Table<3> fresh3;
     for (const auto& [g, triangles] : flat)
         for (const Tets::Face& t : triangles) {

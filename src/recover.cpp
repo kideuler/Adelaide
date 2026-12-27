@@ -9,7 +9,7 @@ namespace adelaide::detail {
 
 Recovery::Recovery(Tets& mesh, const std::vector<Tets::Face>& facets, RecoveryLimits limits)
     : mesh_(mesh), facets_(facets), limits_(limits), isDone_(facets.size(), false),
-      above_(facets.size(), NONE)
+      above_(facets.size() + 1, NONE)
 {
     edgesOf_.reserve(facets.size());
     edgeAt_.reserve(facets.size() * 3 / 2);

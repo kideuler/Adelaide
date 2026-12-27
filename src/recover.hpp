@@ -38,8 +38,7 @@ struct RecoveryCount {
 };
 
 /// Changes a Delaunay mesh so that some triangles are faces of it, and locks them. Their corners
-/// are vertices of the mesh. They must not cross each other, and at every edge there must be at
-/// least two of them.
+/// are vertices of the mesh. They must not cross each other.
 class Recovery {
 public:
     Recovery(Tets& mesh, const std::vector<Tets::Face>& facets, RecoveryLimits limits = {});
@@ -100,12 +99,15 @@ private:
 
     // exactpoints.cpp
     std::vector<int> chainOf(int e) const;
+    int numberOfFacets(int e) const { return firstAt_[e + 1] - firstAt_[e]; }
+    const Tets::Face& facet(int g) const { return g < int(facets_.size()) ? facets_[g] : wing_; }
     int above(int g);
     void splitFace(int t, int i, int p);
     void splitEdge(int x, int y, int p);
     void edgeExactly(int e);
     std::vector<int> facetExactly(int g);
     void finish(int g);
+    void addWing(int e, int q);
     void removeTemp(int q, int e);
     std::vector<Tets::Face> fan(const std::vector<int>& polygon, int hub, int up) const;
     std::vector<Tets::Face> ears(std::vector<int> polygon, int up) const;
@@ -128,12 +130,13 @@ private:
     RecoveryLimits limits_;
     std::vector<std::array<int, 3>> edgesOf_; // of each facet; edge i goes from corner i to i + 1
     std::vector<bool> isDone_;                // facets that are in the mesh
-    std::vector<int> above_; // for each facet a corner of the box above it, or NONE
+    std::vector<int> above_; // for each facet and the wing a corner of the box above it, or NONE
     std::vector<Edge> edges_;
     std::vector<int> facetsAt_, firstAt_; // the facets of edge e start at firstAt_[e]
     Table<2> edgeAt_;                     // the numbers of the edges
     Table<3> facetAt_;                    // the numbers of the facets, for all locked faces
     std::unordered_map<int, std::vector<int>> chains_; // vertices along edges that are in pieces
+    Tets::Face wing_{NONE, NONE, NONE}; // the plane of a facet that is there for a moment only
     std::vector<int> helpers_;
     std::vector<int> tried_; // for each vertex the time at which refill has failed
 

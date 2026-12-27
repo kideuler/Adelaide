@@ -1,0 +1,540 @@
+// Shapes and checks for the tests with tetrahedra.
+#pragma once
+
+#include "index.hpp"
+#include "point3.hpp"
+#include "predicates3.hpp"
+#include "random_support.hpp"
+#include "support.hpp"
+#include "tets.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace adelaide {
+
+// ---- Shapes ----
+
+using detail::operator+;
+using detail::operator-;
+using detail::operator*;
+using detail::NONE;
+
+/// Adds a surface. The points of the two are not joined.
+inline void add(Mesh2D& surface, const Mesh2D& other)
+{
+    const int first = int(surface.points.size());
+    surface.points.insert(surface.points.end(), other.points.begin(), other.points.end());
+    for (Facet f : other.facets) {
+        f.a += first;
+        f.b += first;
+        f.c += first;
+        surface.facets.push_back(f);
+    }
+}
+
+inline Mesh2D reversed(Mesh2D surface)
+{
+    for (Facet& f : surface.facets) {
+        std::swap(f.b, f.c);
+        std::swap(f.matBehind, f.matFront);
+    }
+    return surface;
+}
+
+template <class Function>
+Mesh2D mapped(Mesh2D surface, const Function& f)
+{
+    for (Point3& p : surface.points) p = f(p);
+    return surface;
+}
+
+/// All facets are like this one, apart from their corners.
+inline Mesh2D with(Mesh2D surface, const Facet& like)
+{
+    for (Facet& f : surface.facets) {
+        const auto [a, b, c] = std::array{f.a, f.b, f.c};
+        f = like;
+        f.a = a;
+        f.b = b;
+        f.c = c;
+    }
+    return surface;
+}
+
+/// A facet without corners, for `with`.
+inline Facet wall(int w, int matBehind = 0, int matFront = 0)
+{
+    return {0, 0, 0, 0, w, matBehind, matFront};
+}
+
+/// Twelve triangles. Facet::face is 0 below, 1 above, and 2 to 5 for the sides.
+inline Mesh2D block(Point3 low = {0, 0, 0}, Point3 high = {1, 1, 1})
+{
+    Mesh2D surface;
+    for (const double z : {low.z, high.z})
+        for (const Point3 p : box(low.x, low.y, high.x, high.y))
+            surface.points.push_back({p.x, p.y, z});
+    constexpr int SIDES[6][4] = {{0, 3, 2, 1}, {4, 5, 6, 7}, {0, 1, 5, 4},
+                                 {1, 2, 6, 5}, {2, 3, 7, 6}, {3, 0, 4, 7}};
+    for (int k = 0; k < 6; ++k) {
+        const auto& [a, b, c, d] = SIDES[k];
+        surface.facets.push_back({a, b, c, k});
+        surface.facets.push_back({a, c, d, k});
+    }
+    return surface;
+}
+
+inline Mesh2D tetrahedron(Point3 a, Point3 b, Point3 c, Point3 d)
+{
+    if (detail::orient(a, b, c, d) < 0) std::swap(a, b);
+    return {{a, b, c, d}, {{0, 2, 1, 0}, {0, 1, 3, 1}, {1, 2, 3, 2}, {2, 0, 3, 3}}};
+}
+
+/// The surface between two copies of a polygon in the plane z = 0 and above it. The upper one is
+/// turned clockwise by this angle, so that every triangle of the sides leans inwards if that is
+/// positive, and outwards if it is negative.
+inline Mesh2D prism(int n, double angle, double height = 1)
+{
+    Mesh2D surface;
+    for (const double z : {0.0, height})
+        for (const Point3 p : circle(0, 0, 1, n, z == 0 ? 0 : -angle))
+            surface.points.push_back({p.x, p.y, z});
+    for (int k = 1; k + 1 < n; ++k) {
+        surface.facets.push_back({0, k + 1, k, 0});
+        surface.facets.push_back({n, n + k, n + k + 1, 1});
+    }
+    for (int i = 0; i < n; ++i) {
+        const int j = (i + 1) % n;
+        surface.facets.push_back({i, j, n + i, 2});
+        surface.facets.push_back({j, n + j, n + i, 2});
+    }
+    return surface;
+}
+
+/// A sphere of 20 * 4^level triangles.
+inline Mesh2D sphere(int level, double r = 1, Point3 middle = {})
+{
+    const double g = (1 + std::sqrt(5.0)) / 2;
+    Mesh2D surface;
+    std::vector<Point3>& points = surface.points;
+    points = {{-1, g, 0},  {1, g, 0},  {-1, -g, 0}, {1, -g, 0}, {0, -1, g},  {0, 1, g},
+              {0, -1, -g}, {0, 1, -g}, {g, 0, -1},  {g, 0, 1},  {-g, 0, -1}, {-g, 0, 1}};
+    std::vector<std::array<int, 3>> triangles{
+        {0, 11, 5},  {0, 5, 1},  {0, 1, 7},  {0, 7, 10}, {0, 10, 11}, {1, 5, 9}, {5, 11, 4},
+        {11, 10, 2}, {10, 7, 6}, {7, 1, 8},  {3, 9, 4},  {3, 4, 2},   {3, 2, 6}, {3, 6, 8},
+        {3, 8, 9},   {4, 9, 5},  {2, 4, 11}, {6, 2, 10}, {8, 6, 7},   {9, 8, 1}};
+    for (Point3& p : points) p = 1 / detail::norm(p) * p;
+    for (int k = 0; k < level; ++k) {
+        std::map<std::pair<int, int>, int> middles;
+        const auto between = [&](int a, int b) {
+            const auto [it, isNew] = middles.emplace(std::minmax(a, b), int(points.size()));
+            if (isNew) {
+                const Point3 p = points[a] + points[b];
+                points.push_back(1 / detail::norm(p) * p);
+            }
+            return it->second;
+        };
+        std::vector<std::array<int, 3>> finer;
+        for (const auto& [a, b, c] : triangles) {
+            const int x = between(a, b), y = between(b, c), z = between(c, a);
+            finer.insert(finer.end(), {{a, x, z}, {b, y, x}, {c, z, y}, {x, y, z}});
+        }
+        triangles = std::move(finer);
+    }
+    for (Point3& p : points) p = middle + r * p;
+    for (const auto& [a, b, c] : triangles) surface.facets.push_back({a, b, c});
+    return surface;
+}
+
+/// n * m quadrilaterals around a ring, each of them cut in two.
+inline Mesh2D torus(int n, int m, double R = 1, double r = 0.35)
+{
+    Mesh2D surface;
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < m; ++j) {
+            const double u = 2 * PI * i / n, v = 2 * PI * j / m, away = R + r * std::cos(v);
+            surface.points.push_back({away * std::cos(u), away * std::sin(u), r * std::sin(v)});
+        }
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < m; ++j) {
+            const int a = i * m + j, b = (i + 1) % n * m + j;
+            const int c = (i + 1) % n * m + (j + 1) % m, d = i * m + (j + 1) % m;
+            surface.facets.push_back({a, b, c});
+            surface.facets.push_back({a, c, d});
+        }
+    return surface;
+}
+
+/// Some solids that share walls: groups of tetrahedra of a random mesh, stretched and sheared. The
+/// materials are 1, 2, ... and all facets name them.
+inline Mesh2D cells(Random& random, int points, int materials)
+{
+    const bool isGrid = random.oneIn(3); // then many points are in one plane or line
+    const double side = isGrid ? 4 : 1;
+    std::set<std::array<double, 3>> seen;
+    std::vector<Point3> places;
+    for (int k = 0; k < points; ++k) {
+        const auto x = [&] { return isGrid ? double(random.below(5)) : random.number(0, 1); };
+        const Point3 p{x(), x(), x()};
+        if (seen.insert({p.x, p.y, p.z}).second) places.push_back(p);
+    }
+    const detail::Tets mesh = detail::delaunay(places, std::uint64_t(random.below(1000)));
+
+    // A tetrahedron has the material of the seed that is closest to it, or any.
+    std::vector<std::pair<Point3, int>> seeds;
+    for (int k = 0; k < 3 * materials; ++k) {
+        const auto x = [&] { return random.number(0, side); };
+        seeds.push_back({{x(), x(), x()}, random.below(materials + 1)});
+    }
+    const bool isNoisy = random.oneIn(2);
+    std::vector<int> mat(mesh.T.size(), 0); // 0: outside
+    for (int t = 0; t < int(mesh.T.size()); ++t) {
+        if (!mesh.isUsed(t)) continue;
+        Point3 middle;
+        bool isInBox = false;
+        for (const int v : mesh.T[t].v) {
+            middle = middle + 0.25 * mesh.at(v);
+            isInBox |= mesh.V[v].kind == detail::Kind::Box;
+        }
+        if (isInBox) continue;
+        const auto isCloser = [&](const auto& a, const auto& b) {
+            return length(a.first, middle) < length(b.first, middle);
+        };
+        mat[t] = isNoisy && random.oneIn(4)
+                     ? random.below(materials + 1)
+                     : std::min_element(seeds.begin(), seeds.end(), isCloser)->second;
+    }
+
+    Mesh2D surface;
+    std::vector<int> index(mesh.V.size(), NONE);
+    for (int t = 0; t < int(mesh.T.size()); ++t) {
+        if (!mesh.isUsed(t)) continue;
+        for (int i = 0; i < 4; ++i) {
+            const detail::Link link = mesh.T[t].n[i];
+            if (link.isEnd() || link.tet() < t || mat[t] == mat[link.tet()]) continue;
+            std::array<int, 3> f = mesh.T[t].face(i);
+            for (int& v : f) {
+                if (index[v] == NONE) {
+                    index[v] = int(surface.points.size());
+                    surface.points.push_back(mesh.at(v));
+                }
+                v = index[v];
+            }
+            const int behind = mat[link.tet()], front = mat[t];
+            surface.facets.push_back({f[0], f[1], f[2], int(surface.facets.size()),
+                                      (behind > 0) - (front > 0), behind, front});
+        }
+    }
+    const double sx = random.oneIn(2) ? 1 : random.size(1, 100),
+                 sy = random.oneIn(2) ? 1 : random.size(1, 100),
+                 xy = random.oneIn(2) ? 0 : random.number(-2, 2),
+                 yz = random.oneIn(2) ? 0 : random.number(-2, 2);
+    return mapped(std::move(surface),
+                  [&](Point3 p) { return Point3{sx * p.x + xy * p.y, sy * p.y + yz * p.z, p.z}; });
+}
+
+/// Without some of the facets, and without the points that nothing needs any more.
+inline Mesh2D thinned(const Mesh2D& surface, const std::function<bool(const Facet&)>& keep)
+{
+    Mesh2D rest;
+    std::vector<int> index(surface.points.size(), NONE);
+    for (Facet f : surface.facets) {
+        if (!keep(f)) continue;
+        for (int* const v : {&f.a, &f.b, &f.c}) {
+            if (index[*v] == NONE) {
+                index[*v] = int(rest.points.size());
+                rest.points.push_back(surface.points[*v]);
+            }
+            *v = index[*v];
+        }
+        rest.facets.push_back(f);
+    }
+    return rest;
+}
+
+// ---- What the shapes contain ----
+
+/// The volume behind the facets with this material, minus that in front of them. With 0, the volume
+/// of everything.
+inline double volumeOf(const Mesh2D& surface, int mat = 0)
+{
+    double sum = 0;
+    const Point3 start = surface.points.at(surface.facets.at(0).a); // for less rounding
+    for (const Facet& f : surface.facets) {
+        const int w = mat == 0 ? f.w : (f.matBehind == mat) - (f.matFront == mat);
+        const Point3 a = surface.points.at(f.a) - start, b = surface.points.at(f.b) - start,
+                     c = surface.points.at(f.c) - start;
+        sum += w * detail::dot(a, detail::cross(b, c)) / 6;
+    }
+    return sum;
+}
+
+/// The volume that each material fills.
+inline std::map<int, double> volumes(const TetMesh& mesh)
+{
+    std::map<int, double> sum;
+    for (std::size_t t = 0; t < mesh.tets.size(); ++t) {
+        const auto [a, b, c, d] = mesh.tets[t];
+        const Point3 p = mesh.points[d];
+        sum[mesh.matID.at(t)] +=
+            detail::dot(mesh.points[a] - p, detail::cross(mesh.points[c] - p, mesh.points[b] - p)) /
+            6;
+    }
+    return sum;
+}
+
+inline double volumeOf(const TetMesh& mesh)
+{
+    double sum = 0;
+    for (const auto& [mat, volume] : volumes(mesh)) sum += volume;
+    return sum;
+}
+
+/// The corners of face i of a tetrahedron. Seen from outside they run counter-clockwise.
+inline std::array<int, 3> outerFace(const std::array<int, 4>& t, int i)
+{
+    const auto& f = detail::FACE[i];
+    return {t[f[0]], t[f[2]], t[f[1]]};
+}
+
+/// The angles between the faces of a tetrahedron, in degrees.
+inline std::array<double, 6> anglesOf(const TetMesh& mesh, const std::array<int, 4>& t)
+{
+    std::array<Point3, 4> n;
+    for (int i = 0; i < 4; ++i) {
+        const auto [a, b, c] = outerFace(t, i);
+        n[i] = detail::cross(mesh.points[b] - mesh.points[a], mesh.points[c] - mesh.points[a]);
+        n[i] = 1 / detail::norm(n[i]) * n[i];
+    }
+    std::array<double, 6> angles;
+    for (int e = 0; e < 6; ++e) {
+        const double cosine = -detail::dot(n[detail::EDGE[e][0]], n[detail::EDGE[e][1]]);
+        angles[e] = std::acos(std::clamp(cosine, -1.0, 1.0)) * 180 / PI;
+    }
+    return angles;
+}
+
+struct SolidQuality {
+    double minAngle = 180;            ///< between two faces of a tetrahedron, in degrees
+    double meanEdge = 0;              ///< of the edges that have no end on the surface
+    double shareOfGoodEdges = 0;      ///< how many of these are 0.7 to 1.4 h long
+    std::map<int, std::size_t> below; ///< for 10, 20 and 30: tetrahedra with a smaller angle
+};
+
+inline SolidQuality measure(const TetMesh& mesh)
+{
+    SolidQuality q;
+    std::set<std::array<int, 2>> edges;
+    for (const auto& t : mesh.tets) {
+        const auto angles = anglesOf(mesh, t);
+        const double least = *std::min_element(angles.begin(), angles.end());
+        q.minAngle = std::min(q.minAngle, least);
+        for (const int limit : {10, 20, 30}) q.below[limit] += least < limit;
+        for (const auto& [i, j] : detail::EDGE)
+            if (mesh.source[t[i]] == -1 && mesh.source[t[j]] == -1)
+                edges.insert(detail::sorted(t[i], t[j]));
+    }
+    for (const auto& [a, b] : edges) {
+        const double edge = length(mesh.points[a], mesh.points[b]);
+        const double h = 0.5 * (mesh.h[a] + mesh.h[b]);
+        q.meanEdge += edge / double(edges.size());
+        q.shareOfGoodEdges += (edge > 0.7 * h && edge < 1.4 * h) / double(edges.size());
+    }
+    return q;
+}
+
+// ---- Checks on the result ----
+
+/// The corners in increasing order, and whether that is an even permutation of them.
+inline std::pair<std::array<int, 3>, bool> keyOf(std::array<int, 3> f)
+{
+    bool isEven = true;
+    for (const auto& [i, j] : {std::pair(0, 1), std::pair(1, 2), std::pair(0, 1)})
+        if (f[i] > f[j]) {
+            std::swap(f[i], f[j]);
+            isEven = !isEven;
+        }
+    return {f, isEven};
+}
+
+/// Everything that must hold for any mesh of tetrahedra.
+inline void checkSolid(const TetMesh& mesh, double volume)
+{
+    SCOPED_TRACE("checkSolid");
+    ASSERT_FALSE(mesh.tets.empty());
+    ASSERT_EQ(mesh.matID.size(), mesh.tets.size());
+    ASSERT_EQ(mesh.h.size(), mesh.points.size());
+    ASSERT_EQ(mesh.source.size(), mesh.points.size());
+
+    // No tetrahedron is flat or turned over, and each face has one on either side, or one if it is
+    // on the surface.
+    struct Use {
+        int behind = NONE, front = NONE; // tetrahedra, seen from the corners in increasing order
+    };
+    std::map<std::array<int, 3>, Use> faces;
+    std::vector<bool> isUsed(mesh.points.size(), false);
+    for (int t = 0; t < int(mesh.tets.size()); ++t) {
+        const auto& [a, b, c, d] = mesh.tets[t];
+        ASSERT_GT(detail::orient(mesh.points.at(a), mesh.points.at(b), mesh.points.at(c),
+                                 mesh.points.at(d)),
+                  0);
+        for (const int v : mesh.tets[t]) isUsed[v] = true;
+        for (int i = 0; i < 4; ++i) {
+            const auto [key, isEven] = keyOf(outerFace(mesh.tets[t], i));
+            int& side = isEven ? faces[key].behind : faces[key].front;
+            ASSERT_EQ(side, NONE) << "two tetrahedra are on the same side of a face";
+            side = t;
+        }
+    }
+    EXPECT_NEAR(volumeOf(mesh) / volume, 1, 1e-9);
+    EXPECT_EQ(std::count(isUsed.begin(), isUsed.end(), false), 0) << "there are unused points";
+
+    // The facets are where the mesh ends and where the material changes, and tell what is there.
+    for (const Facet& f : mesh.facets) {
+        const auto [key, isEven] = keyOf({f.a, f.b, f.c});
+        const auto face = faces.find(key);
+        ASSERT_NE(face, faces.end()) << "a facet is not in the mesh, or twice in the list";
+        const int behind = isEven ? face->second.behind : face->second.front;
+        const int front = isEven ? face->second.front : face->second.behind;
+        ASSERT_EQ(behind != NONE, f.w >= 0);
+        ASSERT_EQ(front != NONE, f.w <= 0);
+        ASSERT_EQ(f.matBehind, behind == NONE ? 0 : mesh.matID[behind]);
+        ASSERT_EQ(f.matFront, front == NONE ? 0 : mesh.matID[front]);
+        faces.erase(face);
+    }
+    for (const auto& [key, use] : faces) {
+        ASSERT_TRUE(use.behind != NONE && use.front != NONE) << "the surface has a gap";
+        ASSERT_EQ(mesh.matID[use.behind], mesh.matID[use.front]) << "an interface has a gap";
+    }
+}
+
+/// The surface is a part of the mesh: its points come first, in their old order and untouched, and
+/// all of its facets are there with the materials that they name. Not for surfaces with copies of
+/// points or facets, or with flat ones.
+inline void checkSource(const Mesh2D& surface, const TetMesh& mesh)
+{
+    SCOPED_TRACE("checkSource");
+    ASSERT_EQ(mesh.source.size(), mesh.points.size());
+    std::vector<int> index(surface.points.size(), NONE);
+    for (std::size_t v = 0; v < mesh.points.size(); ++v) {
+        const int k = mesh.source[v];
+        if (v > 0) {
+            ASSERT_TRUE(k == -1 || (mesh.source[v - 1] != -1 && mesh.source[v - 1] < k));
+        }
+        if (k == -1) continue;
+        const Point3 p = mesh.points[v], q = surface.points.at(k);
+        ASSERT_TRUE(p.x == q.x && p.y == q.y && p.z == q.z) << "point " << k << " has moved";
+        index[k] = int(v);
+    }
+    std::map<std::array<int, 3>, std::pair<const Facet*, bool>> facets;
+    for (const Facet& f : mesh.facets) {
+        const auto [key, isEven] = keyOf({f.a, f.b, f.c});
+        ASSERT_TRUE(facets.emplace(key, std::pair(&f, isEven)).second);
+    }
+    ASSERT_EQ(facets.size(), surface.facets.size());
+    for (const Facet& given : surface.facets) {
+        const auto [key, isEven] = keyOf({index[given.a], index[given.b], index[given.c]});
+        const auto found = facets.find(key);
+        ASSERT_NE(found, facets.end()) << "a facet is missing";
+        const auto& [f, isAlike] = found->second;
+        EXPECT_EQ(f->face, given.face);
+        const bool isSameWay = isAlike == isEven;
+        for (const auto& [mat, there] :
+             {std::pair(given.matBehind, isSameWay ? f->matBehind : f->matFront),
+              std::pair(given.matFront, isSameWay ? f->matFront : f->matBehind)})
+            if (mat != 0) {
+                ASSERT_EQ(there, mat);
+            }
+    }
+}
+
+inline void checkSolid(const Mesh2D& surface, const TetMesh& mesh, double volume)
+{
+    checkSource(surface, mesh);
+    checkSolid(mesh, volume);
+}
+
+/// mesh.h must not grow much faster than this, apart from what the surface dictates.
+inline void checkGrowth(const TetMesh& mesh, double slope)
+{
+    SCOPED_TRACE("checkGrowth");
+    std::size_t steep = 0, all = 0;
+    for (const auto& t : mesh.tets)
+        for (const auto& [i, j] : detail::EDGE) {
+            const int a = t[i], b = t[j];
+            if (mesh.source[a] != -1 || mesh.source[b] != -1) continue;
+            const double edge = length(mesh.points[a], mesh.points[b]);
+            ++all;
+            steep += std::max(mesh.h[a], mesh.h[b]) >
+                     1.3 * std::min(mesh.h[a], mesh.h[b]) + slope * edge;
+        }
+    EXPECT_LE(double(steep), 0.01 * double(all));
+}
+
+/// Whether the meshes are the same up to the last bit.
+inline bool isSame(const TetMesh& a, const TetMesh& b)
+{
+    const auto isEqual = [](Point3 p, Point3 q) { return p.x == q.x && p.y == q.y && p.z == q.z; };
+    return a.tets == b.tets && a.matID == b.matID &&
+           std::equal(a.points.begin(), a.points.end(), b.points.begin(), b.points.end(), isEqual);
+}
+
+// ---- Checks on the mesh behind it ----
+
+namespace detail {
+
+/// What is wrong with the connections of a mesh, or nothing. It fills the box around everything.
+inline std::string defects(const Tets& m)
+{
+    std::size_t count = 0;
+    int ends = 0;
+    double volume = 0;
+    for (int t = 0; t < int(m.T.size()); ++t) {
+        if (!m.isUsed(t)) continue;
+        ++count;
+        const Tet& tet = m.T[t];
+        const auto& [a, b, c, d] = tet.v;
+        const std::string here = " at tetrahedron " + std::to_string(t);
+        if (!(m.orient(a, b, c, d) > 0)) return "flat or turned over" + here;
+        volume += dot(m.at(b) - m.at(a), cross(m.at(c) - m.at(a), m.at(d) - m.at(a))) / 6;
+        for (int i = 0; i < 4; ++i) {
+            if (m.V[tet.v[i]].tet == NONE) return "unused vertex" + here;
+            const Link link = tet.n[i];
+            if (link.isEnd()) {
+                ++ends;
+                continue;
+            }
+            const Tet& other = m.T[link.tet()];
+            const Link back = other.n[link.face()];
+            if (!m.isUsed(link.tet()) || back.tet() != t || back.face() != i)
+                return "neighbours disagree" + here;
+            if (sorted(tet.face(i)) != sorted(other.face(link.face()))) return "wrong face" + here;
+            if (back.isLocked() != link.isLocked()) return "lock on one side only" + here;
+        }
+    }
+    if (count != m.count()) return "wrong number of tetrahedra";
+    if (ends != 12) return "the box around it is not whole";
+    Point3 low{HUGE_LENGTH, 0, 0}, high{-HUGE_LENGTH, 0, 0};
+    for (std::size_t v = 0; v < m.V.size(); ++v) {
+        const Vertex& vertex = m.V[v];
+        if (vertex.tet != NONE && !(m.isUsed(vertex.tet) && m.T[vertex.tet].has(int(v))))
+            return "wrong tetrahedron of vertex " + std::to_string(v);
+        if (vertex.kind != Kind::Box) continue;
+        if (vertex.p.x + vertex.p.y + vertex.p.z < low.x + low.y + low.z) low = vertex.p;
+        if (vertex.p.x + vertex.p.y + vertex.p.z > high.x + high.y + high.z) high = vertex.p;
+    }
+    const double all = (high.x - low.x) * (high.y - low.y) * (high.z - low.z);
+    if (!(std::abs(volume - all) < 1e-9 * all)) return "it does not fill the box";
+    return "";
+}
+
+} // namespace detail
+} // namespace adelaide

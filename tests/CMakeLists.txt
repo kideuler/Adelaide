@@ -17,11 +17,14 @@ find_package(Threads REQUIRED)
 
 add_executable(adelaide_tests
     cdt_test.cpp
+    crossings_test.cpp
+    exact_test.cpp
     front_test.cpp
     materials_test.cpp
     memory.cpp
     predicates_test.cpp
     random_test.cpp
+    recover_test.cpp
     robustness_test.cpp
     ruler_test.cpp
     sizes_test.cpp
@@ -29,6 +32,7 @@ add_executable(adelaide_tests
     surface_random_test.cpp
     surface_robustness_test.cpp
     surface_test.cpp
+    tets_test.cpp
     triangulate_test.cpp)
 target_include_directories(adelaide_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(adelaide_tests PRIVATE adelaide GTest::gtest_main Threads::Threads)

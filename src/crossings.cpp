@@ -120,14 +120,103 @@ Point3 direction(Point3 a, Point3 b)
     return 1 / norm(e) * e;
 }
 
-/// If more triangles than this have a corner in common, not all pairs of them are looked at.
-constexpr int MANY = 50;
-
 Box boxAround(Point3 a, Point3 b, Point3 c)
 {
     return {{std::min({a.x, b.x, c.x}), std::min({a.y, b.y, c.y}), std::min({a.z, b.z, c.z})},
             {std::max({a.x, b.x, c.x}), std::max({a.y, b.y, c.y}), std::max({a.z, b.z, c.z})}};
 }
+
+Box widened(Box box, double by)
+{
+    const Point3 d{by, by, by};
+    return {box.low - d, box.high + d};
+}
+
+/// The box around both.
+Box joined(const Box& a, const Box& b)
+{
+    return {
+        {std::min(a.low.x, b.low.x), std::min(a.low.y, b.low.y), std::min(a.low.z, b.low.z)},
+        {std::max(a.high.x, b.high.x), std::max(a.high.y, b.high.y), std::max(a.high.z, b.high.z)}};
+}
+
+double areaOf(const Box& box)
+{
+    const Point3 d = box.high - box.low;
+    return d.x * d.y + d.y * d.z + d.z * d.x;
+}
+
+/// A part of a triangle.
+struct Piece {
+    Box box;
+    int triangle;
+};
+
+/// The box around a long thin triangle is large and almost empty, unless the triangle is parallel
+/// to an axis. So such triangles are cut across, into as many pieces as make sense and about `most`
+/// at most.
+void addPieces(int k, const Triangle3& t, int most, std::vector<Piece>& pieces)
+{
+    const Box box = boxAround(t[0], t[1], t[2]);
+    const Point3 n = cross(t[1] - t[0], t[2] - t[0]);
+    const double wanted = 0.5 * areaOf(box) / (std::abs(n.x) + std::abs(n.y) + std::abs(n.z));
+    if (!(wanted > 2)) {
+        pieces.push_back({box, k});
+        return;
+    }
+    int i = 0;
+    for (int j = 1; j < 3; ++j)
+        if (norm(t[(j + 1) % 3] - t[j]) > norm(t[(i + 1) % 3] - t[i])) i = j;
+    // The longest edge is ab, and `foot` is the point on it that is beside c.
+    const Point3 a = t[i], b = t[(i + 1) % 3], c = t[(i + 2) % 3], ab = b - a;
+    const double at = std::clamp(dot(c - a, ab) / dot(ab, ab), 0.0, 1.0);
+    const Point3 foot = a + at * ab, p = box.low, q = box.high;
+    const double error = 1e-15 * std::max({std::abs(p.x), std::abs(p.y), std::abs(p.z),
+                                           std::abs(q.x), std::abs(q.y), std::abs(q.z)});
+    const auto cut = [&](Point3 end, double count) {
+        const int all = 1 + int(count);
+        Point3 u = foot, v = c;
+        for (int j = 1; j <= all; ++j) {
+            const double s = double(j) / all;
+            const Point3 x = foot + s * (end - foot), y = c + s * (end - c);
+            pieces.push_back({widened(joined(boxAround(u, v, x), boxAround(v, x, y)), error), k});
+            u = x;
+            v = y;
+        }
+    };
+    cut(a, at * std::min(wanted, double(most)));
+    cut(b, (1 - at) * std::min(wanted, double(most)));
+}
+
+/// The largest number of pieces for each of so many triangles.
+int mostPieces(std::size_t triangles)
+{
+    return int(std::clamp(1e6 / double(triangles + 1), 4.0, 32.0));
+}
+
+/// Pieces that are close to a place.
+class Pieces {
+public:
+    explicit Pieces(std::vector<Piece> pieces)
+        : pieces_(std::move(pieces)), tree_(pieces_, [](const Piece& piece) { return piece.box; })
+    {}
+    /// Calls visit(k) for each triangle k with a piece whose box touches this one.
+    template <class Visit>
+    void findTouching(const Box& box, const Visit& visit) const
+    {
+        tree_.findTouching(box, [&](int i) {
+            if (box.touches(pieces_[i].box)) visit(pieces_[i].triangle);
+        });
+    }
+
+private:
+    std::vector<Piece> pieces_;
+    BoxTree tree_;
+};
+
+/// If more triangles than this have a corner in common, they are a crowd, and the corner is its
+/// hub. The boxes of all of them touch there. So not all pairs of them are looked at.
+constexpr int MANY = 50;
 
 } // namespace
 
@@ -135,73 +224,97 @@ std::vector<std::array<int, 2>> findCrossings(const std::vector<Point3>& points,
                                               const std::vector<std::array<int, 3>>& triangles,
                                               std::size_t most)
 {
-    std::vector<std::array<int, 2>> found;
-    /// Looks at all pairs of these triangles whose boxes touch.
-    const auto look = [&](std::vector<int>& order, const auto& boxOf, const auto& isSkipped) {
-        const BoxTree tree(order, boxOf);
-        for (int k = 0; k < int(order.size()) && found.size() < most; ++k) {
-            const Box box = boxOf(order[k]);
-            tree.findTouching(box, [&](int l) {
-                if (l <= k || !box.touches(boxOf(order[l])) || isSkipped(order[k], order[l]))
-                    return;
-                if (doCross(points, triangles[order[k]], triangles[order[l]]))
-                    found.push_back(sorted(order[k], order[l]));
-            });
-        }
-    };
-
-    // Where many triangles have a corner in common, the boxes of all of them touch.
     std::vector<int> number(points.size(), 0);
     for (const auto& t : triangles)
         for (const int v : t) ++number[v];
-    const auto isCrowded = [&](int v) { return number[v] > MANY; };
-    const auto boxOf = [&](int k) {
-        const auto& [a, b, c] = triangles[k];
-        return boxAround(points[a], points[b], points[c]);
+    const auto isHub = [&](int v) { return number[v] > MANY; };
+    const auto has = [&](int k, int v) {
+        const auto& t = triangles[k];
+        return t[0] == v || t[1] == v || t[2] == v;
     };
-    std::vector<int> all(triangles.size());
-    for (std::size_t k = 0; k < all.size(); ++k) all[k] = int(k);
-    look(all, boxOf, [&](int k, int l) {
-        const auto& t = triangles[l];
-        for (const int v : triangles[k])
-            if (isCrowded(v) && (v == t[0] || v == t[1] || v == t[2])) return true;
-        return false;
-    });
 
-    // Those have a look at the directions instead: if two such triangles meet anywhere else, they
-    // are in the same direction from the common corner.
-    std::vector<std::vector<int>> crowds;
-    std::vector<int> crowdOf(points.size(), NONE);
-    for (int k = 0; k < int(triangles.size()); ++k)
+    std::vector<std::array<int, 2>> found;
+    std::vector<int> seen(triangles.size(), 0); // so that each pair is looked at once
+    int clock = 0;
+    /// Looks at triangles k and l, unless they have a hub in common that comes before this one.
+    const auto look = [&](int k, int l, int firstHub) {
+        if (l <= k || seen[l] == clock || found.size() >= most) return;
+        seen[l] = clock;
+        for (const int v : triangles[k])
+            if (v < firstHub && isHub(v) && has(l, v)) return;
+        if (doCross(points, triangles[k], triangles[l])) found.push_back({k, l});
+    };
+
+    // First those that have no hub in common. Each crowd has a tree of its own, and so have the
+    // triangles without a hub.
+    struct Crowd {
+        int hub;
+        std::vector<int> members;
+        std::vector<Piece> pieces; // of those that have no larger crowd
+    };
+    std::vector<Crowd> crowds{{NONE, {}, {}}};
+    std::vector<int> crowdAt(points.size(), 0);
+    const int parts = mostPieces(triangles.size());
+    const auto cut = [&](int k, std::vector<Piece>& pieces) {
+        const auto& [a, b, c] = triangles[k];
+        addPieces(k, {points[a], points[b], points[c]}, parts, pieces);
+    };
+    for (int k = 0; k < int(triangles.size()); ++k) {
+        int largest = 0;
         for (const int v : triangles[k]) {
-            if (!isCrowded(v)) continue;
-            if (crowdOf[v] == NONE) {
-                crowdOf[v] = int(crowds.size());
-                crowds.emplace_back();
+            if (!isHub(v)) continue;
+            if (crowdAt[v] == 0) {
+                crowdAt[v] = int(crowds.size());
+                crowds.push_back({v, {}, {}});
             }
-            crowds[crowdOf[v]].push_back(k);
+            crowds[crowdAt[v]].members.push_back(k);
+            if (largest == 0 || number[v] > number[crowds[largest].hub]) largest = crowdAt[v];
         }
-    for (std::size_t v = 0; v < points.size(); ++v) {
-        if (crowdOf[v] == NONE) continue;
-        const auto directions = [&, v = int(v)](int k) {
+        cut(k, crowds[largest].pieces);
+    }
+    std::vector<Pieces> trees;
+    std::vector<Piece> all; // the boxes around the crowds
+    for (int i = 0; i < int(crowds.size()); ++i) {
+        std::vector<Piece>& pieces = crowds[i].pieces;
+        if (!pieces.empty()) {
+            Box box = pieces[0].box;
+            for (const Piece& piece : pieces) box = joined(box, piece.box);
+            all.push_back({box, i});
+        }
+        trees.emplace_back(std::move(pieces));
+    }
+    const Pieces around(std::move(all));
+    std::vector<Piece> own;
+    for (int k = 0; k < int(triangles.size()) && found.size() < most; ++k) {
+        own.clear();
+        cut(k, own);
+        ++clock;
+        for (const Piece& piece : own)
+            around.findTouching(piece.box, [&](int i) {
+                if (i > 0 && has(k, crowds[i].hub)) return;
+                trees[i].findTouching(piece.box, [&](int l) { look(k, l, int(points.size())); });
+            });
+    }
+
+    // In each crowd look at the directions instead: if two such triangles meet anywhere else, they
+    // are in the same direction from the hub.
+    for (std::size_t i = 1; i < crowds.size(); ++i) {
+        const int hub = crowds[i].hub;
+        std::vector<Piece> arcs;
+        for (const int k : crowds[i].members) {
             const auto& t = triangles[k];
-            const int i = t[0] == v ? 0 : t[1] == v ? 1 : 2;
-            const Point3 a = direction(points[v], points[t[(i + 1) % 3]]),
-                         b = direction(points[v], points[t[(i + 2) % 3]]);
+            const int j = t[0] == hub ? 0 : t[1] == hub ? 1 : 2;
+            const Point3 a = direction(points[hub], points[t[(j + 1) % 3]]),
+                         b = direction(points[hub], points[t[(j + 2) % 3]]);
             // All directions between a and b are this close to the line between them.
             const double bulge = 1 - 0.5 * norm(a + b) + 1e-12;
-            Box box = boxAround(a, b, b);
-            const Point3 d{bulge, bulge, bulge};
-            return Box{box.low - d, box.high + d};
-        };
-        // Triangles with two such corners in common are looked at only once.
-        look(crowds[crowdOf[v]], directions, [&](int k, int l) {
-            const auto& t = triangles[l];
-            for (const int w : triangles[k])
-                if (w < int(v) && isCrowded(w) && (w == t[0] || w == t[1] || w == t[2]))
-                    return true;
-            return false;
-        });
+            arcs.push_back({widened(boxAround(a, b, b), bulge), k});
+        }
+        const Pieces tree(arcs);
+        for (const Piece& arc : arcs) {
+            ++clock;
+            tree.findTouching(arc.box, [&](int l) { look(arc.triangle, l, hub); });
+        }
     }
     return found;
 }
@@ -215,15 +328,21 @@ std::array<int, 2> findPointOnTriangle(const std::vector<Point3>& points,
     std::vector<int> alone;
     for (std::size_t v = 0; v < points.size(); ++v)
         if (!isUsed[v]) alone.push_back(int(v));
+    if (alone.empty()) return {NONE, NONE};
     const BoxTree tree(alone, [&](int v) { return Box{points[v], points[v]}; });
+    const int parts = mostPieces(triangles.size());
+    std::vector<Piece> pieces;
     std::array<int, 2> found{NONE, NONE};
     for (std::size_t k = 0; k < triangles.size() && found[0] == NONE; ++k) {
         const auto& [a, b, c] = triangles[k];
         const Triangle3 t{points[a], points[b], points[c]};
-        tree.findTouching(boxAround(t[0], t[1], t[2]), [&](int i) {
-            const Point3 p = points[alone[i]];
-            if (sideOf(t, p) == 0 && meets(p, p, 0, 0, t)) found = {alone[i], int(k)};
-        });
+        pieces.clear();
+        addPieces(int(k), t, parts, pieces);
+        for (const Piece& piece : pieces)
+            tree.findTouching(piece.box, [&](int i) {
+                const Point3 p = points[alone[i]];
+                if (sideOf(t, p) == 0 && meets(p, p, 0, 0, t)) found = {alone[i], int(k)};
+            });
     }
     return found;
 }

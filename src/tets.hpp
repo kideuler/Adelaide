@@ -237,8 +237,8 @@ private:
     int faceStamp_ = 0;
 };
 
-/// The Delaunay mesh of these points, all of them different, in a large box around them. The points
-/// are its first vertices, in the same order.
+/// The Delaunay mesh of these points, at least two and all of them different, in a large box around
+/// them. The points are its first vertices, in the same order.
 Tets delaunay(const std::vector<Point3>& points, std::uint64_t seed = 0);
 
 /// Numbers that follow each other along a curve through all points, so that points with similar
