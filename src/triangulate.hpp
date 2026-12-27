@@ -31,7 +31,8 @@ void validate(const Mesh1D& mesh);
 void requireExact(double largest, double h, double part = 1e-12);
 
 /// Throws InvalidInput because h, or what else is the cause, would lead to so many triangles.
-[[noreturn]] void failTooMany(double triangles, const std::string& cause = "h");
+[[noreturn]] void failTooMany(double count, const std::string& cause = "h",
+                              const std::string& ofWhat = "triangles");
 /// Does that if they are more than a billion.
 void requireFew(double triangles, const std::string& cause = "h");
 

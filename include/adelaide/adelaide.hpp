@@ -72,6 +72,61 @@ struct TriMesh {
     std::vector<double> h;
 };
 
+/// A triangle of a surface in space. Its normal points to the side from which a, b, c run
+/// counter-clockwise.
+struct Facet {
+    int a = 0, b = 0, c = 0;
+    /// Free for the caller, for example the id of the CAD face that the triangle belongs to.
+    int face = 0;
+    /// 1: the solid is behind the triangle, so the normal points out of it. -1: it is in front.
+    /// 0: it is on both sides; the triangle is only a wall that the tetrahedra must follow.
+    int w = 1;
+    /// The matID behind the triangle and in front of it, or 0 where you do not give one.
+    int matBehind = 0, matFront = 0;
+};
+
+/// The surface of a solid: points in space, joined by triangles that form closed surfaces.
+///
+/// Points and facets can be in any order. The normals point out of the solid, so around a cavity
+/// they point into it. If your triangles have no such direction, use Interior::EvenOdd. Points in
+/// the same place count as one; rounding errors do not matter. A point without facets becomes a
+/// vertex if it is inside the solid.
+///
+/// Facets divide the solid into regions. To mesh several materials, let the facets between them
+/// name the matID on either side. Two ways to do that:
+/// - Interfaces are walls inside the solid: w = 0, with matBehind and matFront.
+/// - Every region has its own closed surface with w = 1 and matBehind. A triangle that two regions
+///   share is then used twice, in opposite directions.
+/// It is enough if one facet of a region names its material.
+struct Mesh2D {
+    std::vector<Point3> points;
+    std::vector<Facet> facets;
+
+    Mesh2D() = default;
+    Mesh2D(std::vector<Point3> p, std::vector<Facet> f) : points(std::move(p)), facets(std::move(f))
+    {}
+    /// The triangles of another mesh, for example one of CAD faces. Facet::face is their matID.
+    Mesh2D(const TriMesh& mesh);
+};
+
+struct TetMesh {
+    /// First the points of the surface in their old order, unchanged, then the new ones.
+    std::vector<Point3> points;
+    /// The corners a, b, c run counter-clockwise if seen from d.
+    std::vector<std::array<int, 4>> tets;
+    /// The material of every tetrahedron, 0 if none is given for its region.
+    std::vector<int> matID;
+    /// The triangles of the surface, renumbered to match `points`. Each is a face of a tetrahedron.
+    /// matBehind and matFront are those of the tetrahedra on either side, 0 outside the solid.
+    std::vector<Facet> facets;
+    /// For every point its index in the surface, or -1 if it is new. Points of the surface that no
+    /// tetrahedron uses (duplicates, points outside) are left out of `points`.
+    std::vector<int> source;
+    /// The edge length that was wanted at every point. To refine the mesh, make this smaller where
+    /// you need it and see `interpolate`.
+    std::vector<double> h;
+};
+
 namespace detail {
 class MeshFunction;
 class Sizes;
@@ -85,6 +140,7 @@ public:
 private:
     friend class SizeField;
     friend Interpolation interpolate(const TriMesh& mesh, const std::vector<double>& values);
+    friend Interpolation interpolate(const TetMesh& mesh, const std::vector<double>& values);
     Interpolation() = default;
     std::shared_ptr<const detail::MeshFunction> mesh_;
 };
@@ -93,6 +149,8 @@ private:
 /// Outside the mesh it has the value at the nearest place in the mesh. Use it as the h of the next
 /// mesh, or to carry results over to that mesh. It does not refer to `mesh` later on.
 Interpolation interpolate(const TriMesh& mesh, const std::vector<double>& values);
+/// The same for the tetrahedra of a solid.
+Interpolation interpolate(const TetMesh& mesh, const std::vector<double>& values);
 
 /// The wanted length of the edges, h: a number, or a function of the position.
 /// Both turn into a SizeField by themselves:
@@ -216,6 +274,9 @@ struct Options {
     /// For patches of surfaces: keeps the segments as they are, instead of cutting them. Then they
     /// must be short enough for the bends of the surface.
     bool keepSegments = false;
+    /// For tetrahedra: how often all of them are looked at again to give them better shapes. It
+    /// ends earlier when all angles are good. 0 turns this off.
+    int improvementRounds = 8;
 };
 
 enum class ErrorCode {
@@ -227,13 +288,16 @@ enum class ErrorCode {
     SamplingFailed, ///< A surface jumps or folds back on itself, or a CAD edge is broken.
     WrongMaterials, ///< No segments separate two materials, or one is given for the outside.
     TooCoarse,      ///< The triangles are too large for the bends of a surface.
+    NoRoom,         ///< Parts of the surface of a solid are too close to each other.
 };
 
 /// Everything the library throws, apart from std::bad_alloc and what your own h throws.
 class Error : public std::runtime_error {
 public:
-    Error(ErrorCode code, const std::string& message, std::vector<int> edges = {})
-        : std::runtime_error(message), code_(code), edges_(std::move(edges))
+    Error(ErrorCode code, const std::string& message, std::vector<int> edges = {},
+          std::vector<int> facets = {})
+        : std::runtime_error(message), code_(code), edges_(std::move(edges)),
+          facets_(std::move(facets))
     {}
 
     ErrorCode code() const noexcept { return code_; }
@@ -241,10 +305,13 @@ public:
     /// that is every segment that crosses another one, two for each crossing. (If there are more
     /// than a thousand crossings, some can be missing.)
     const std::vector<int>& edges() const noexcept { return edges_; }
+    /// For the surface of a solid: the indices in Mesh2D::facets of those that the message is
+    /// about. For Crossing two for each crossing, but no more than a thousand crossings.
+    const std::vector<int>& facets() const noexcept { return facets_; }
 
 private:
     ErrorCode code_;
-    std::vector<int> edges_;
+    std::vector<int> edges_, facets_;
 };
 
 /// Fills a 1D mesh with triangles whose edges are about h long.
@@ -272,5 +339,11 @@ TriMesh triangulate(const Patch& patch, const SizeField& h, const Options& optio
 /// counts the points of all boundaries, one patch after the other.
 TriMesh triangulate(const std::vector<Patch>& patches, const SizeField& h,
                     const Options& options = {});
+
+/// Fills a solid with tetrahedra whose edges are about h long.
+///
+/// The triangles of its surface are kept as they are. Beside them the edges are as long as theirs,
+/// and farther inside they become h. How fast that may be is up to SizeField::maxGrowth.
+TetMesh tetrahedralize(const Mesh2D& surface, const SizeField& h, const Options& options = {});
 
 } // namespace adelaide

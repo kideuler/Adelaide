@@ -11,23 +11,51 @@ namespace adelaide {
 
 double Interpolation::operator()(Point3 p) const { return mesh_->nearest(p).value; }
 
+namespace {
+
+/// The places and values at the corners of all elements of a mesh.
+template <std::size_t N>
+std::vector<std::array<detail::Sample, N>>
+withValues(const std::vector<Point3>& points, const std::vector<std::array<int, N>>& elements,
+           const std::vector<double>& values, const std::string& name)
+{
+    if (elements.empty())
+        throw Error(ErrorCode::InvalidInput, "cannot interpolate in a mesh without " + name + "s");
+    if (values.size() != points.size())
+        throw Error(ErrorCode::InvalidInput,
+                    "there are " + std::to_string(values.size()) + " values for the " +
+                        std::to_string(points.size()) + " points of the mesh");
+    std::vector<std::array<detail::Sample, N>> corners(elements.size());
+    for (std::size_t k = 0; k < elements.size(); ++k)
+        for (std::size_t i = 0; i < N; ++i) {
+            const int v = elements[k][i];
+            if (v < 0 || v >= int(points.size()) ||
+                !(detail::norm(points[v]) <= detail::HUGE_LENGTH))
+                throw Error(ErrorCode::InvalidInput,
+                            "a " + name +
+                                " refers to a point that does not exist or is not finite");
+            corners[k][i] = {points[v], values[v]};
+        }
+    return corners;
+}
+
+} // namespace
+
 Interpolation interpolate(const TriMesh& mesh, const std::vector<double>& values)
 {
     const detail::PlainArithmetic plain;
-    if (mesh.triangles.empty())
-        throw Error(ErrorCode::InvalidInput, "cannot interpolate in a mesh without triangles");
-    if (values.size() != mesh.points.size())
-        throw Error(ErrorCode::InvalidInput,
-                    "there are " + std::to_string(values.size()) + " values for the " +
-                        std::to_string(mesh.points.size()) + " points of the mesh");
-    for (const auto& triangle : mesh.triangles)
-        for (const int v : triangle)
-            if (v < 0 || v >= int(mesh.points.size()) ||
-                !(detail::norm(mesh.points[v]) <= detail::HUGE_LENGTH))
-                throw Error(ErrorCode::InvalidInput,
-                            "a triangle refers to a point that does not exist or is not finite");
     Interpolation f;
-    f.mesh_ = std::make_shared<const detail::MeshFunction>(mesh, values);
+    f.mesh_ = std::make_shared<const detail::MeshFunction>(
+        withValues(mesh.points, mesh.triangles, values, "triangle"));
+    return f;
+}
+
+Interpolation interpolate(const TetMesh& mesh, const std::vector<double>& values)
+{
+    const detail::PlainArithmetic plain;
+    Interpolation f;
+    f.mesh_ = std::make_shared<const detail::MeshFunction>(
+        withValues(mesh.points, mesh.tets, values, "tetrahedron"));
     return f;
 }
 
@@ -72,11 +100,44 @@ std::array<double, 3> closestPlace(Point3 p, Point3 a, Point3 b, Point3 c)
     return {u / (u + v + w), v / (u + v + w), w / (u + v + w)};
 }
 
-Box boxAround(const std::array<Point3, 3>& t)
+double volume(Point3 a, Point3 b, Point3 c, Point3 d)
+{
+    return dot(cross(b - a, c - a), d - a) / 6;
+}
+
+/// The place in a triangle or a tetrahedron that is closest to p, and the value there.
+Sample closest(Point3 p, const MeshFunction::Triangle& t)
 {
     const auto& [a, b, c] = t;
-    return {{std::min({a.x, b.x, c.x}), std::min({a.y, b.y, c.y}), std::min({a.z, b.z, c.z})},
-            {std::max({a.x, b.x, c.x}), std::max({a.y, b.y, c.y}), std::max({a.z, b.z, c.z})}};
+    const auto [u, v, w] = closestPlace(p, a.p, b.p, c.p);
+    return {u * a.p + v * b.p + w * c.p, share(u, a.value) + share(v, b.value) + share(w, c.value)};
+}
+Sample closest(Point3 p, const MeshFunction::Tetrahedron& t)
+{
+    const auto& [a, b, c, d] = t;
+    const double whole = volume(a.p, b.p, c.p, d.p);
+    const double u = volume(p, b.p, c.p, d.p) / whole, v = volume(a.p, p, c.p, d.p) / whole,
+                 w = volume(a.p, b.p, p, d.p) / whole, x = volume(a.p, b.p, c.p, p) / whole;
+    if (u >= 0 && v >= 0 && w >= 0 && x >= 0)
+        return {p, share(u, a.value) + share(v, b.value) + share(w, c.value) + share(x, d.value)};
+    // In a flat one the numbers above may mean nothing. But it is as good as its faces.
+    using Face = MeshFunction::Triangle;
+    Sample best = closest(p, Face{a, b, c});
+    for (const Face& face : {Face{a, b, d}, Face{a, c, d}, Face{b, c, d}})
+        if (const Sample s = closest(p, face); norm(s.p - p) < norm(best.p - p)) best = s;
+    return best;
+}
+
+template <std::size_t N>
+Box boxAround(const std::array<Point3, N>& corners)
+{
+    Box box{corners[0], corners[0]};
+    for (const Point3& p : corners) {
+        box.low = {std::min(box.low.x, p.x), std::min(box.low.y, p.y), std::min(box.low.z, p.z)};
+        box.high = {std::max(box.high.x, p.x), std::max(box.high.y, p.y),
+                    std::max(box.high.z, p.z)};
+    }
+    return box;
 }
 
 } // namespace
@@ -88,14 +149,17 @@ double distance(Point3 p, const std::array<Point3, 3>& triangle)
     return norm(u * a + v * b + w * c - p);
 }
 
-MeshFunction::MeshFunction(const TriMesh& mesh, const std::vector<double>& values)
+MeshFunction::MeshFunction(std::vector<Triangle> triangles) : triangles_(std::move(triangles))
 {
-    triangles_.reserve(mesh.triangles.size());
-    for (const auto& [a, b, c] : mesh.triangles)
-        triangles_.push_back({Sample{mesh.points[a], values[a]}, Sample{mesh.points[b], values[b]},
-                              Sample{mesh.points[c], values[c]}});
-    tree_ = BoxTree(triangles_, [](const std::array<Sample, 3>& t) {
-        return boxAround({t[0].p, t[1].p, t[2].p});
+    tree_ = BoxTree(triangles_, [](const Triangle& t) {
+        return boxAround(std::array{t[0].p, t[1].p, t[2].p});
+    });
+}
+
+MeshFunction::MeshFunction(std::vector<Tetrahedron> tets) : tets_(std::move(tets))
+{
+    tree_ = BoxTree(tets_, [](const Tetrahedron& t) {
+        return boxAround(std::array{t[0].p, t[1].p, t[2].p, t[3].p});
     });
 }
 
@@ -106,14 +170,12 @@ Sample MeshFunction::nearest(Point3 p) const
          std::clamp(p.z, -HUGE_LENGTH, HUGE_LENGTH)};
     Sample found{p, std::numeric_limits<double>::quiet_NaN()}; // stays if p is not a number
     double best = std::numeric_limits<double>::infinity();
-    tree_.search(p, best, [&](int t) {
-        const auto& [a, b, c] = triangles_[t];
-        const auto [u, v, w] = closestPlace(p, a.p, b.p, c.p);
-        const Point3 q = u * a.p + v * b.p + w * c.p;
-        const double distance = norm(q - p);
+    tree_.search(p, best, [&](int k) {
+        const Sample s = tets_.empty() ? closest(p, triangles_[k]) : closest(p, tets_[k]);
+        const double distance = norm(s.p - p);
         if (distance < best) {
             best = distance;
-            found = {q, share(u, a.value) + share(v, b.value) + share(w, c.value)};
+            found = s;
         }
     });
     return found;
@@ -132,83 +194,197 @@ Sizes::Sizes(const SizeField& h) : h_(&h), slope_(h.maxGrowth - 1), smallest_(1 
     if (!(slope_ > 0)) throw Error(ErrorCode::InvalidInput, "maxGrowth must be more than 1");
 }
 
-/// Looks for places from which h grows too fast, all over a domain.
-class Sizes::Look {
-public:
-    /// The domain is given as triangles that fill it, with h at their corners. If `isLinear`, that
-    /// tells what h is between them.
-    Look(const Sizes& sizes, const Corners& domain, bool isLinear);
+namespace {
 
-    /// Looks at all of it.
-    void run();
-    /// Only guesses how many triangles there will be.
-    double guess() const;
+/// A place, what h is there, and what it is changed to.
+struct Place {
+    Point3 p;
+    double wanted, size;
+};
+using Part = std::array<Place, 4>;
 
-    std::vector<Sample> found;
-    double triangles = 0; ///< about how many the mesh will have
+/// How to divide triangles: into quadrilaterals. Two corners of these can be the same.
+struct Triangles {
+    using Element = std::array<Sample, 3>;
+    static constexpr std::array<std::array<int, 2>, 4> SIDES{{{0, 1}, {1, 2}, {2, 3}, {3, 0}}};
+    static constexpr double MOST = 1e9;
+    static constexpr const char* NAME = "triangles";
 
-private:
-    /// What h is at a place, and what it is lowered to.
-    struct Place {
-        Point3 p;
-        double wanted, size;
-    };
-    using Quad = std::array<Place, 4>; // two of the corners can be the same
-
-    Place at(const Sample& s) const { return {s.p, s.value, sizes_.lower(s)}; }
-    Place between(const Place& a, const Place& b, double part = 0.5) const;
-    std::array<Quad, 2> halvesOf(const std::array<Sample, 3>& t) const;
-    bool halve(Quad& q, Quad& other) const;
-    void visit(const Quad& q);
-    std::vector<std::pair<std::size_t, double>> chooseFromDomain(std::minstd_rand& random) const;
-    double guessRest(std::minstd_rand& random, int tries = 1) const;
-
-    static double areaOf(const Quad& q)
+    static double contentOf(const Element& t)
+    {
+        return 0.5 * norm(cross(t[1].p - t[0].p, t[2].p - t[0].p));
+    }
+    static double contentOf(const Part& q)
     {
         return 0.5 * norm(cross(q[2].p - q[0].p, q[3].p - q[1].p));
     }
-    /// About how many triangles there will be, if each corner tells h for a quarter of the area.
-    static double countOf(const Quad& q)
+    static double count(double area, double h) { return countTriangles(area, h); }
+
+    /// The parts of a triangle on either side of the height on its longest side.
+    template <class Between>
+    static std::array<Part, 2> startOf(const std::array<Place, 3>& t, const Between& between)
     {
-        double count = 0;
-        for (const Place& corner : q) count += countTriangles(areaOf(q) / 4, corner.size);
-        return count;
+        int i = 0;
+        double longest = -1;
+        for (int k = 0; k < 3; ++k)
+            if (const double side = norm(t[(k + 1) % 3].p - t[k].p); side > longest) {
+                longest = side;
+                i = k;
+            }
+        const Place a = t[i], b = t[(i + 1) % 3], c = t[(i + 2) % 3];
+        const Place foot = between(a, b, dot(c.p - a.p, b.p - a.p) / (longest * longest));
+        return {Part{foot, a, a, c}, Part{foot, b, b, c}};
+    }
+
+    /// Cuts off the other half of a part, unless its corners are at most h apart.
+    template <class Between>
+    static bool halve(Part& q, Part& other, double farthest, const Between& between)
+    {
+        const auto side = [&](int i) { return norm(q[(i + 1) % 4].p - q[i].p); };
+        const double length = std::max(side(0), side(2)), width = std::max(side(1), side(3));
+        if (std::max(length, width) <=
+            std::min({q[0].size, q[1].size, q[2].size, q[3].size, farthest}))
+            return false;
+        if (width > length) std::rotate(q.begin(), q.begin() + 1, q.end());
+        const auto [a, b, c, d] = q;
+        const Place m = between(a, b, 0.5), n = between(d, c, 0.5);
+        q = {a, m, n, d};
+        other = {m, b, c, n};
+        return true;
+    }
+};
+
+/// How to divide tetrahedra: across their longest edge.
+struct Tetrahedra {
+    using Element = std::array<Sample, 4>;
+    static constexpr std::array<std::array<int, 2>, 6> SIDES{
+        {{0, 1}, {0, 2}, {0, 3}, {1, 2}, {1, 3}, {2, 3}}};
+    static constexpr double MOST = MOST_TETS;
+    static constexpr const char* NAME = "tetrahedra";
+
+    template <class Corners>
+    static double contentOf(const Corners& t)
+    {
+        return std::abs(volume(t[0].p, t[1].p, t[2].p, t[3].p));
+    }
+    static double count(double volume, double h) { return countTets(volume, h); }
+
+    template <class Between>
+    static std::array<Part, 1> startOf(const Part& t, const Between&)
+    {
+        return {t};
+    }
+
+    /// Two halves have many more corners than places. So these may be a little farther apart.
+    template <class Between>
+    static bool halve(Part& t, Part& other, double farthest, const Between& between)
+    {
+        int i = 0, j = 0;
+        double longest = -1;
+        for (const auto& [k, l] : SIDES)
+            if (const double side = norm(t[l].p - t[k].p); side > longest) {
+                longest = side;
+                i = k;
+                j = l;
+            }
+        if (longest <=
+            std::min(1.5 * std::min({t[0].size, t[1].size, t[2].size, t[3].size}), farthest))
+            return false;
+        const Place m = between(t[i], t[j], 0.5);
+        other = t;
+        t[j] = other[i] = m;
+        return true;
+    }
+};
+
+} // namespace
+
+/// Looks for places from which h grows too fast, all over a domain. Shape tells what that is made
+/// of.
+template <class Shape>
+class Sizes::Look {
+public:
+    using Element = typename Shape::Element;
+
+    /// The domain is given as elements that fill it, with h at their corners. If `isLinear`, that
+    /// tells what h is between them.
+    Look(const Sizes& sizes, const std::vector<Element>& domain, bool isLinear);
+
+    /// Looks at all of it.
+    void run();
+    /// Only guesses how many elements there will be.
+    double guess() const;
+
+    std::vector<Sample> found;
+    double count = 0; ///< about how many elements the mesh will have
+
+private:
+    Place at(const Sample& s) const { return {s.p, s.value, sizes_.adapt(s)}; }
+    Place between(const Place& a, const Place& b, double part) const;
+    auto startOf(const Element& element) const
+    {
+        std::array<Place, std::tuple_size_v<Element>> places;
+        for (std::size_t i = 0; i < places.size(); ++i) places[i] = at(element[i]);
+        return Shape::startOf(places, [&](const Place& a, const Place& b, double part) {
+            return between(a, b, part);
+        });
+    }
+    bool halve(Part& part, Part& other) const
+    {
+        return Shape::halve(
+            part, other, farthest_,
+            [&](const Place& a, const Place& b, double share) { return between(a, b, share); });
+    }
+    void visit(const Part& part);
+    std::vector<std::pair<std::size_t, double>> chooseFromDomain(std::minstd_rand& random) const;
+    double guessRest(std::minstd_rand& random, int tries = 1) const;
+
+    /// About how many elements there will be, if each corner tells h for a quarter of the part.
+    static double countOf(const Part& part)
+    {
+        double sum = 0;
+        for (const Place& corner : part)
+            sum += Shape::count(Shape::contentOf(part) / 4, corner.size);
+        return sum;
     }
 
     const Sizes& sizes_;
-    const Corners& domain_;
+    const std::vector<Element>& domain_;
     bool isLinear_;
     double farthest_;         // the places may not be farther apart than this
-    std::size_t next_ = 0;    // the first triangle of the domain that is still to be visited, ...
-    std::vector<Quad> ahead_; // ... and parts of the one before it
-    double visits_ = 0;       // can be far more than the triangles, if a part has hardly any area
-    double many_;             // triangles or visits, and it is time to guess what is still to come
+    std::size_t next_ = 0;    // the first element of the domain that is still to be visited, ...
+    std::vector<Part> ahead_; // ... and parts of the one before it
+    double visits_ = 0;       // can be far more than the elements, if a part has hardly any area
+    double many_;             // elements or visits, and it is time to guess what is still to come
 };
 
-Sizes::Look::Look(const Sizes& sizes, const Corners& domain, bool isLinear)
+template <class Shape>
+Sizes::Look<Shape>::Look(const Sizes& sizes, const std::vector<Element>& domain, bool isLinear)
     : sizes_(sizes), domain_(domain), isLinear_(isLinear), farthest_(sizes.smallest_),
       many_(std::max(1e6, 10 * double(domain.size())))
 {
-    for (const auto& t : domain)
+    for (const Element& t : domain)
         for (const Sample& s : t) farthest_ = std::max(farthest_, 0.1 * norm(s.p - domain[0][0].p));
 }
 
-void Sizes::Look::run()
+template <class Shape>
+void Sizes::Look<Shape>::run()
 {
     while (next_ < domain_.size()) {
-        const auto [first, second] = halvesOf(domain_[next_++]);
-        ahead_ = {second, first};
+        const auto start = startOf(domain_[next_++]);
+        ahead_.assign(start.rbegin(), start.rend());
         while (!ahead_.empty()) {
-            Quad q = ahead_.back(), other;
+            Part part = ahead_.back(), other;
             ahead_.pop_back();
-            while (halve(q, other)) ahead_.push_back(other);
-            visit(q);
+            while (halve(part, other)) ahead_.push_back(other);
+            visit(part);
         }
     }
 }
 
 /// The place at this part of the way from a to b.
-Sizes::Look::Place Sizes::Look::between(const Place& a, const Place& b, double part) const
+template <class Shape>
+Place Sizes::Look<Shape>::between(const Place& a, const Place& b, double part) const
 {
     if (norm(b.p - a.p) == 0) return a;
     const Point3 p = a.p + part * (b.p - a.p);
@@ -216,73 +392,46 @@ Sizes::Look::Place Sizes::Look::between(const Place& a, const Place& b, double p
     return at({p, share(1 - part, a.wanted) + share(part, b.wanted)});
 }
 
-/// The parts of a triangle on either side of the height on its longest side.
-std::array<Sizes::Look::Quad, 2> Sizes::Look::halvesOf(const std::array<Sample, 3>& t) const
-{
-    int i = 0;
-    double longest = -1;
-    for (int k = 0; k < 3; ++k)
-        if (const double side = norm(t[(k + 1) % 3].p - t[k].p); side > longest) {
-            longest = side;
-            i = k;
-        }
-    const Place a = at(t[i]), b = at(t[(i + 1) % 3]), c = at(t[(i + 2) % 3]);
-    const Place foot = between(a, b, dot(c.p - a.p, b.p - a.p) / (longest * longest));
-    return {Quad{foot, a, a, c}, Quad{foot, b, b, c}};
-}
-
-/// Cuts off the other half of a quadrilateral, unless its corners are at most h apart.
-bool Sizes::Look::halve(Quad& q, Quad& other) const
-{
-    const auto side = [&](int i) { return norm(q[(i + 1) % 4].p - q[i].p); };
-    const double length = std::max(side(0), side(2)), width = std::max(side(1), side(3));
-    if (std::max(length, width) <=
-        std::min({q[0].size, q[1].size, q[2].size, q[3].size, farthest_}))
-        return false;
-    if (width > length) std::rotate(q.begin(), q.begin() + 1, q.end());
-    const auto [a, b, c, d] = q;
-    const Place m = between(a, b), n = between(d, c);
-    q = {a, m, n, d};
-    other = {m, b, c, n};
-    return true;
-}
-
 /// Compares the sizes at the corners, which are at most h apart.
-void Sizes::Look::visit(const Quad& q)
+template <class Shape>
+void Sizes::Look<Shape>::visit(const Part& part)
 {
-    for (int i = 0; i < 4; ++i) {
-        const Place &s = q[i], &t = q[(i + 1) % 4];
+    for (const auto& [i, j] : Shape::SIDES) {
+        const Place &s = part[i], &t = part[j];
         const Place &low = s.size < t.size ? s : t, &high = s.size < t.size ? t : s;
         // A little faster will do. The second part is for rounding errors.
         const double limit = low.size + (sizes_.slope_ + 0.05) * norm(t.p - s.p) + 1e-9 * low.size;
         if (high.size > limit) found.push_back({low.p, low.size});
     }
-    triangles += countOf(q);
+    count += countOf(part);
     ++visits_;
 
-    // If there will be more than a billion triangles, it takes far too long to look at everything.
-    // A guess can be too high if the mesh is very fine at a place where nothing told of that. But
-    // not five of them.
-    if (std::max(triangles, visits_) < many_ && found.size() < 50000000) return;
-    many_ = 2 * std::max(triangles, visits_);
+    // If there will be far too many elements, it takes far too long to look at everything. A guess
+    // can be too high if the mesh is very fine at a place where nothing told of that. But not five
+    // of them.
+    if (std::max(count, visits_) < many_ && found.size() < 50000000) return;
+    many_ = 2 * std::max(count, visits_);
     std::minstd_rand random; // the same numbers each time
     int high = 0;
-    while (high < 5 && triangles + guessRest(random) > 1e9) ++high;
+    while (high < 5 && count + guessRest(random) > Shape::MOST) ++high;
     if (high == 5 || found.size() >= 50000000)
         throw Error(ErrorCode::InvalidInput,
-                    sizes_.cause() + " is too small: the mesh would have far too many triangles");
+                    sizes_.cause() + " is too small: the mesh would have far too many " +
+                        Shape::NAME);
 }
 
-double Sizes::Look::guess() const
+template <class Shape>
+double Sizes::Look<Shape>::guess() const
 {
     std::minstd_rand random; // the same numbers each time
     return guessRest(random, 3);
 }
 
-/// Triangles of the domain that are still to be visited, and how many of them each one stands for.
+/// Elements of the domain that are still to be visited, and how many of them each one stands for.
 /// If there are very many, only some are chosen at random, by what one of their corners tells.
+template <class Shape>
 std::vector<std::pair<std::size_t, double>>
-Sizes::Look::chooseFromDomain(std::minstd_rand& random) const
+Sizes::Look<Shape>::chooseFromDomain(std::minstd_rand& random) const
 {
     std::vector<std::pair<std::size_t, double>> chosen;
     const std::size_t rest = domain_.size() - next_;
@@ -290,19 +439,19 @@ Sizes::Look::chooseFromDomain(std::minstd_rand& random) const
         for (std::size_t k = next_; k < domain_.size(); ++k) chosen.push_back({k, 1});
         return chosen;
     }
-    // The area and the number of triangles in each of them, and in all
+    // The content and the number of elements in each of them, and in all
     std::vector<std::array<double, 2>> each;
     std::array<double, 2> all{1e-300, 1e-300};
     Sample last{{}, std::numeric_limits<double>::quiet_NaN()}; // often the same for two of them
     double size = 0;
     for (std::size_t k = next_; k < domain_.size(); ++k) {
-        const auto& [a, b, c] = domain_[k];
+        const Sample& a = domain_[k][0];
         if (a.value != last.value || norm(a.p - last.p) > 0) {
             last = a;
-            size = sizes_.lower(a);
+            size = sizes_.adapt(a);
         }
-        const double area = 0.5 * norm(cross(b.p - a.p, c.p - a.p));
-        each.push_back({area, countTriangles(area, size)});
+        const double content = Shape::contentOf(domain_[k]);
+        each.push_back({content, Shape::count(content, size)});
         for (const int i : {0, 1}) all[i] += each.back()[i];
     }
     double passed = double(random()) / (double(random.max()) + 1);
@@ -316,60 +465,61 @@ Sizes::Look::chooseFromDomain(std::minstd_rand& random) const
     return chosen;
 }
 
-/// About how many triangles there will be in what is still to be visited. It is divided in the same
+/// About how many elements there will be in what is still to be visited. It is divided in the same
 /// way, but only a few hundred parts are kept each time, chosen at random. One that is kept with
 /// the chance p stands for 1/p parts. The result is the mean of so many tries. See
 /// docs/algorithm.md, section 3.3.
-double Sizes::Look::guessRest(std::minstd_rand& random, int tries) const
+template <class Shape>
+double Sizes::Look<Shape>::guessRest(std::minstd_rand& random, int tries) const
 {
-    struct Part {
-        Quad quad;
+    struct Weighted {
+        Part part;
         double weight; // the number of parts it stands for
     };
-    const auto thinOut = [&](std::vector<Part>& parts) {
-        // The more triangles a part seems to have, the better must be its chance. Its area counts
-        // too, because the corners do not tell everything.
-        double count = 1e-300, area = 1e-300;
-        for (const auto& [quad, weight] : parts) {
-            count += weight * countOf(quad);
-            area += weight * areaOf(quad);
+    const auto thinOut = [&](std::vector<Weighted>& parts) {
+        // The more elements a part seems to have, the better must be its chance. Its content
+        // counts too, because the corners do not tell everything.
+        double elements = 1e-300, content = 1e-300;
+        for (const auto& [part, weight] : parts) {
+            elements += weight * countOf(part);
+            content += weight * Shape::contentOf(part);
         }
         std::size_t kept = 0;
         double passed = double(random()) / (double(random.max()) + 1);
-        for (Part part : parts) {
-            const double share = countOf(part.quad) / count + areaOf(part.quad) / area;
-            const double chance = std::min(150 * part.weight * share, 1.0);
+        for (Weighted w : parts) {
+            const double share = countOf(w.part) / elements + Shape::contentOf(w.part) / content;
+            const double chance = std::min(150 * w.weight * share, 1.0);
             passed += chance;
             if (passed < 1) continue;
             passed -= 1;
-            part.weight /= chance;
-            parts[kept++] = part;
+            w.weight /= chance;
+            parts[kept++] = w;
         }
         parts.resize(kept);
     };
 
-    std::vector<Part> start;
-    for (const Quad& q : ahead_) start.push_back({q, 1});
-    std::vector<std::vector<Part>> all(tries, start);
+    std::vector<Weighted> start;
+    for (const Part& part : ahead_) start.push_back({part, 1});
+    std::vector<std::vector<Weighted>> all(tries, start);
     for (const auto& [k, weight] : chooseFromDomain(random)) {
-        const std::array<Quad, 2> halves = halvesOf(domain_[k]);
-        for (std::vector<Part>& parts : all) {
-            for (const Quad& q : halves) parts.push_back({q, weight});
-            if (parts.size() > 10000) thinOut(parts);
+        const auto parts = startOf(domain_[k]);
+        for (std::vector<Weighted>& list : all) {
+            for (const Part& part : parts) list.push_back({part, weight});
+            if (list.size() > 10000) thinOut(list);
         }
     }
     double sum = 0;
-    for (std::vector<Part>& parts : all)
+    for (std::vector<Weighted>& parts : all)
         while (!parts.empty()) {
             if (parts.size() > 300) thinOut(parts);
-            std::vector<Part> halves;
-            for (auto& [quad, weight] : parts) {
-                Quad other;
-                if (halve(quad, other)) {
-                    halves.push_back({quad, weight});
+            std::vector<Weighted> halves;
+            for (auto& [part, weight] : parts) {
+                Part other;
+                if (halve(part, other)) {
+                    halves.push_back({part, weight});
                     halves.push_back({other, weight});
                 } else {
-                    sum += weight * countOf(quad);
+                    sum += weight * countOf(part);
                 }
             }
             parts = std::move(halves);
@@ -377,24 +527,32 @@ double Sizes::Look::guessRest(std::minstd_rand& random, int tries) const
     return sum / tries;
 }
 
+namespace {
+constexpr auto itself = [](Point3 p) { return p; };
+constexpr auto placeOfSample = [](const Sample& s) { return s.p; };
+} // namespace
+
+/// For smaller sizes the coordinates of these elements would not be exact enough. One that is the
+/// same everywhere, as in the plane z = 5, does not matter.
+template <class Elements, class PlaceOf>
+void Sizes::raiseSmallest(const Elements& elements, const PlaceOf& placeOf)
+{
+    for (double Point3::*const x : {&Point3::x, &Point3::y, &Point3::z}) {
+        double low = HUGE_LENGTH, high = -HUGE_LENGTH;
+        for (const auto& t : elements)
+            for (const auto& corner : t) {
+                low = std::min(low, placeOf(corner).*x);
+                high = std::max(high, placeOf(corner).*x);
+            }
+        if (low < high) smallest_ = std::max({smallest_, 1e-12 * -low, 1e-12 * high});
+    }
+}
+
 Sizes::Sizes(const SizeField& h, const std::vector<std::array<Point3, 3>>& domain,
              std::vector<Bend> bends)
     : Sizes(h)
 {
-    // For smaller sizes the coordinates would not be exact enough. One that is the same everywhere,
-    // as in the plane z = 5, does not matter.
-    const auto raiseSmallest = [&](const auto& triangles, const auto& placeOf) {
-        for (double Point3::*const x : {&Point3::x, &Point3::y, &Point3::z}) {
-            double low = HUGE_LENGTH, high = -HUGE_LENGTH;
-            for (const auto& t : triangles)
-                for (const auto& corner : t) {
-                    low = std::min(low, placeOf(corner).*x);
-                    high = std::max(high, placeOf(corner).*x);
-                }
-            if (low < high) smallest_ = std::max({smallest_, 1e-12 * -low, 1e-12 * high});
-        }
-    };
-    if (h.function_ || !bends.empty()) raiseSmallest(domain, [](Point3 p) { return p; });
+    if (h.function_ || !bends.empty()) raiseSmallest(domain, itself);
     bends_ = std::move(bends);
     for (Bend& bend : bends_) bend.most = std::max(bend.most, smallest_);
     bendTree_ = BoxTree(bends_, [&](const Bend& bend) {
@@ -402,17 +560,42 @@ Sizes::Sizes(const SizeField& h, const std::vector<std::array<Point3, 3>>& domai
         box.offset = bend.most / bendSlope() - bend.away;
         return box;
     });
-    if (!h.function_) {
-        if (!bends_.empty()) expected_ = Look(*this, cornersOf(domain), true).guess();
+    lookEverywhere<Triangles>(domain, !bends_.empty());
+}
+
+Sizes::Sizes(const SizeField& h, const std::vector<std::array<Point3, 4>>& solid,
+             std::vector<Sample> surface)
+    : Sizes(h)
+{
+    if (h.function_) raiseSmallest(solid, itself);
+    fixed_ = surface;
+    fixedTree_ = BoxTree(fixed_, [&](const Sample& s) { return Box{s.p, s.p, -s.value / slope_}; });
+    addSources(std::move(surface));
+    lookEverywhere<Tetrahedra>(solid, true);
+}
+
+/// Looks at h all over the domain, and guesses how many elements there will be.
+template <class Shape, class Domain>
+void Sizes::lookEverywhere(const Domain& domain, bool needsGuess)
+{
+    if (!h_->function_) {
+        if (needsGuess) expected_ = Look<Shape>(*this, samples(domain), true).guess();
         return;
     }
-    if (!h.mesh_) {
-        look(cornersOf(domain), false);
+    if (!h_->mesh_) {
+        look<Shape>(samples(domain), false);
         return;
     }
-    // Between the corners of the triangles of another mesh h is linear, so they tell all about it.
-    raiseSmallest(h.mesh_->triangles(), [](const Sample& s) { return s.p; });
-    look(h.mesh_->triangles(), true);
+    // Between the corners of the elements of another mesh h is linear, so they tell all about it.
+    const MeshFunction& mesh = *h_->mesh_;
+    raiseSmallest(mesh.triangles(), placeOfSample);
+    raiseSmallest(mesh.tets(), placeOfSample);
+    if (mesh.tets().empty())
+        look<Triangles>(mesh.triangles(), true);
+    else
+        look<Tetrahedra>(mesh.tets(), true);
+    if (std::is_same_v<Shape, Tetrahedra> || !mesh.tets().empty())
+        expected_ = Look<Shape>(*this, samples(domain), false).guess();
 }
 
 void Sizes::lookAgain(const std::vector<std::array<Point3, 3>>& domain, std::vector<Sample> sources)
@@ -420,29 +603,38 @@ void Sizes::lookAgain(const std::vector<std::array<Point3, 3>>& domain, std::vec
     if (!sources.empty()) addSources(std::move(sources));
     if (domain.empty()) return;
     if (h_->function_)
-        look(cornersOf(domain), false);
+        look<Triangles>(samples(domain), false);
     else if (!isUniform())
-        expected_ = Look(*this, cornersOf(domain), true).guess();
+        expected_ = Look<Triangles>(*this, samples(domain), true).guess();
     expected_ = std::max(expected_, double(domain.size()));
 }
 
-Sizes::Corners Sizes::cornersOf(const std::vector<std::array<Point3, 3>>& triangles) const
+void Sizes::lookAgain(const std::vector<std::array<Point3, 4>>& solid)
 {
-    Corners corners;
-    corners.reserve(triangles.size());
-    for (const auto& [a, b, c] : triangles) corners.push_back({ask(a), ask(b), ask(c)});
+    look<Tetrahedra>(samples(solid), false);
+    expected_ = std::max(expected_, double(solid.size()));
+}
+
+template <std::size_t N>
+std::vector<std::array<Sample, N>>
+Sizes::samples(const std::vector<std::array<Point3, N>>& domain) const
+{
+    std::vector<std::array<Sample, N>> corners(domain.size());
+    for (std::size_t k = 0; k < domain.size(); ++k)
+        for (std::size_t i = 0; i < N; ++i) corners[k][i] = ask(domain[k][i]);
     return corners;
 }
 
-/// Lowers the sizes where h grows too fast in these triangles.
-void Sizes::look(const Corners& triangles, bool isLinear)
+/// Lowers the sizes where h grows too fast in these elements.
+template <class Shape>
+void Sizes::look(const std::vector<typename Shape::Element>& domain, bool isLinear)
 {
     // What a look finds makes the sizes smaller around it. So the next one takes smaller steps
     // there and can find more, for example the rest of a thin line. Mostly the third finds nothing.
     for (int pass = 0; pass < 10; ++pass) {
-        Look look(*this, triangles, isLinear);
+        Look<Shape> look(*this, domain, isLinear);
         look.run();
-        expected_ = look.triangles;
+        expected_ = look.count;
         if (look.found.empty()) return;
         addSources(std::move(look.found));
     }
@@ -466,12 +658,12 @@ void Sizes::addSources(std::vector<Sample> found)
     // Many of them are superfluous because of others.
     std::vector<Sample> needed;
     for (const Sample& s : sources_)
-        if (lower(s) == s.value) needed.push_back(s);
+        if (lower(s.p, s.value) == s.value) needed.push_back(s);
     sources_ = std::move(needed);
     plantTree();
 }
 
-double Sizes::operator()(Point3 p) const { return isUniform() ? h_->number_ : lower(ask(p)); }
+double Sizes::operator()(Point3 p) const { return isUniform() ? h_->number_ : adapt(ask(p)); }
 
 /// What h is at p.
 Sample Sizes::ask(Point3 p) const
@@ -480,12 +672,11 @@ Sample Sizes::ask(Point3 p) const
     if (!h_->mesh_) return {p, h_->function_(p)};
     // Outside another mesh its sizes go on as they are at the edge of it, lowered ones too.
     const Sample s = h_->mesh_->nearest(p);
-    return norm(s.p - p) > 0 ? Sample{p, lower(s)} : s;
+    return norm(s.p - p) > 0 ? Sample{p, adapt(s)} : s;
 }
 
-/// Checks a size that is wanted, and lowers it: from each source and each bend on it may only grow
-/// with this slope.
-double Sizes::lower(const Sample& wanted) const
+/// Checks a size that is wanted, and changes it as much as necessary.
+double Sizes::adapt(const Sample& wanted) const
 {
     const Point3 p = wanted.p;
     if (!(wanted.value >= smallest_)) {
@@ -495,7 +686,27 @@ double Sizes::lower(const Sample& wanted) const
                       wanted.value, p.x, p.y, p.z);
         throw Error(ErrorCode::InvalidInput, text);
     }
-    double size = std::min(wanted.value, HUGE_LENGTH), reach = size / slope_;
+    return lower(p, raise(p, std::min(wanted.value, HUGE_LENGTH)));
+}
+
+/// Going away from a large triangle that is fixed, the size may only fall with this slope.
+double Sizes::raise(Point3 p, double size) const
+{
+    double reach = -size / slope_;
+    fixedTree_.search(p, reach, [&](int k) {
+        const double limit = fixed_[k].value - slope_ * norm(fixed_[k].p - p);
+        if (limit > size) {
+            size = limit;
+            reach = -size / slope_;
+        }
+    });
+    return size;
+}
+
+/// Going away from each source and each bend, the size may only grow with this slope.
+double Sizes::lower(Point3 p, double size) const
+{
+    double reach = size / slope_;
     tree_.search(p, reach, [&](int k) {
         const double limit = sources_[k].value + slope_ * norm(sources_[k].p - p);
         if (limit < size) {

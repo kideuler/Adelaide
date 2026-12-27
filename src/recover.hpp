@@ -1,0 +1,148 @@
+// Makes the triangles of a surface faces of a mesh of tetrahedra (docs/algorithm.md, section 12).
+#pragma once
+
+#include "swaps.hpp"
+#include "tets.hpp"
+
+#include <array>
+#include <exception>
+#include <unordered_map>
+#include <vector>
+
+namespace adelaide::detail {
+
+/// This try has failed. Another one with other random numbers can still succeed, unless something
+/// is wrong with the surface.
+class Stuck : public std::exception {
+public:
+    explicit Stuck(const char* why) : why_(why) {}
+    const char* what() const noexcept override { return why_; }
+
+private:
+    const char* why_;
+};
+
+/// For tests of the steps that are hardly ever needed: turns off the others.
+struct RecoveryLimits {
+    bool swaps = true, helpers = true;
+    int placeFails = 0; ///< how many times in 100 `place` must fail
+};
+
+/// What happened, for tests and for tuning.
+struct RecoveryCount {
+    int edges = 0;                               ///< of the surface
+    int bySwaps = 0, byHelpers = 0, exactly = 0; ///< edges that were missing
+    int facetsBySwaps = 0, facetsByHelpers = 0, facetsExactly = 0;
+    int helpers = 0; ///< left at the end
+    int snapRounds = 0;
+};
+
+/// Changes a Delaunay mesh so that some triangles are faces of it, and locks them. Their corners
+/// are vertices of the mesh. They must not cross each other, and at every edge there must be at
+/// least two of them.
+class Recovery {
+public:
+    Recovery(Tets& mesh, const std::vector<Tets::Face>& facets, RecoveryLimits limits = {});
+
+    /// Throws Stuck if that fails.
+    void run();
+
+    RecoveryCount count;
+
+private:
+    struct Edge {
+        std::array<int, 2> ends;
+        bool isDone = false; ///< whether it is in the mesh, maybe in pieces
+    };
+    /// What is between the two ends of an edge that is missing.
+    struct Crossed {
+        struct Side {
+            int t, i;
+        };
+        struct Bar {
+            int t, x, y;
+        };
+        std::vector<Side> faces;
+        std::vector<Bar> edges;
+        int on = NONE; ///< a vertex that is exactly on the edge
+
+        std::size_t count() const { return faces.size() + edges.size(); }
+    };
+
+    int side(int a, int b, int c, int d) const
+    {
+        const double x = mesh_.orient(a, b, c, d);
+        return (x > 0) - (x < 0);
+    }
+
+    // recover.cpp
+    void findWhatIsThere();
+    void edgeDone(int e);
+    void facetDone(int g);
+    bool isReady(int g) const;
+    int facesCut(int a, int b, int x, int y, int z) const;
+    bool cutsEdge(int a, int b, int x, int y, const int* others, int count) const;
+    void findCrossed(int a, int b, Crossed& found);
+    bool swapEdgeOff(int a, int b, int t, int x, int y, int slack);
+    bool swapFaceOff(int a, int b, int t, int i, int slack);
+    bool edgeBySwaps(int e, int budget);
+    bool edgeByHelpers(int e);
+    std::vector<Crossed::Bar> piercing(const Tets::Face& f);
+    bool hasFacet(const Tets::Face& f) { return mesh_.findFace(f[0], f[1], f[2]) != NONE; }
+    bool facetBySwaps(int g, int budget);
+    bool facetByHelpers(int g);
+    bool putHelper(Point3 p, int near, const std::vector<int>& force = {});
+    bool nudge(int v);
+    template <class Attempt, class Success>
+    std::vector<int> work(std::vector<int> items, int rounds, const Attempt& attempt,
+                          const Success& success);
+
+    // exactpoints.cpp
+    std::vector<int> chainOf(int e) const;
+    int above(int g);
+    void splitFace(int t, int i, int p);
+    void splitEdge(int x, int y, int p);
+    void edgeExactly(int e);
+    std::vector<int> facetExactly(int g);
+    void finish(int g);
+    void removeTemp(int q, int e);
+    std::vector<Tets::Face> fan(const std::vector<int>& polygon, int hub, int up) const;
+    std::vector<Tets::Face> ears(std::vector<int> polygon, int up) const;
+    int newApex(const std::vector<Tets::Face>& faces, int q, Point3 direction, double reach);
+
+    // snap.cpp
+    bool place(const std::vector<Tets::Face>& faces, int v);
+    bool refill(int v, double least);
+    void sweep();
+    void makeRoom();
+    bool peel(int v);
+    void unflatten();
+    bool swapFlat(int t);
+    void shake(int v);
+    void snap();
+    std::vector<int> helpers();
+
+    Tets& mesh_;
+    const std::vector<Tets::Face>& facets_;
+    RecoveryLimits limits_;
+    std::vector<std::array<int, 3>> edgesOf_; // of each facet; edge i goes from corner i to i + 1
+    std::vector<bool> isDone_;                // facets that are in the mesh
+    std::vector<int> above_; // for each facet a corner of the box above it, or NONE
+    std::vector<Edge> edges_;
+    std::vector<int> facetsAt_, firstAt_; // the facets of edge e start at firstAt_[e]
+    Table<2> edgeAt_;                     // the numbers of the edges
+    Table<3> facetAt_;                    // the numbers of the facets, for all locked faces
+    std::unordered_map<int, std::vector<int>> chains_; // vertices along edges that are in pieces
+    std::vector<int> helpers_;
+    std::vector<int> tried_; // for each vertex the time at which refill has failed
+
+    // Work space
+    Crossed crossed_;
+    Tets::Ring ring_;
+    std::vector<int> visited_, todo_;
+    int visit_ = 0;
+    Shell shell_;
+    std::vector<Tets::Corners> fresh_;
+};
+
+} // namespace adelaide::detail

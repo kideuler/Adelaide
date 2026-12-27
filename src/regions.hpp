@@ -1,0 +1,23 @@
+// Which parts of a mesh of tetrahedra are inside of a solid, and what they are made of
+// (docs/algorithm.md, section 12).
+#pragma once
+
+#include "tets.hpp"
+
+#include <vector>
+
+namespace adelaide::detail {
+
+struct Region {
+    bool isInside = false;
+    int matID = 0;
+};
+
+/// Numbers the parts into which the facets divide the mesh, see Tet::region. Number 0 is around
+/// everything. The facets are the locked faces, all of them, and closed surfaces.
+///
+/// Gives the facets the materials that are on either side, and for Interior::EvenOdd a direction.
+/// Throws WrongLoops or WrongMaterials if what they say makes no sense.
+std::vector<Region> findRegions(Tets& mesh, std::vector<Facet>& facets, Interior rule);
+
+} // namespace adelaide::detail

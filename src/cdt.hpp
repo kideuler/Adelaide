@@ -2,6 +2,7 @@
 #pragma once
 
 #include "adelaide/adelaide.hpp"
+#include "index.hpp"
 #include "predicates.hpp"
 
 #include <array>
@@ -11,8 +12,6 @@
 #include <vector>
 
 namespace adelaide::detail {
-
-constexpr int NONE = -1;
 
 constexpr int next(int i) { return i < 2 ? i + 1 : 0; }
 constexpr int prev(int i) { return i > 0 ? i - 1 : 2; }

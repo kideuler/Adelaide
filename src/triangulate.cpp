@@ -305,10 +305,10 @@ void detail::requireExact(double largest, double h, double part)
         throw Error(ErrorCode::InvalidInput, "h is too small for coordinates as large as these");
 }
 
-void detail::failTooMany(double triangles, const std::string& cause)
+void detail::failTooMany(double count, const std::string& cause, const std::string& ofWhat)
 {
     throw Error(ErrorCode::InvalidInput, cause + " is too small: the mesh would have about " +
-                                             rounded(triangles) + " triangles");
+                                             rounded(count) + " " + ofWhat);
 }
 
 void detail::requireFew(double triangles, const std::string& cause)
@@ -366,7 +366,7 @@ TriMesh detail::triangulate(const Mesh1D& boundary, const Sizes& sizes, const Op
     Cdt& mesh = domain.mesh;
     const auto sizeAt = [&](Vec2 p) { return sizes(frame.lift(p)); };
 
-    double expected = double(mesh.T.size()) + sizes.expectedTriangles();
+    double expected = double(mesh.T.size()) + sizes.expected();
     if (sizes.isUniform()) {
         double area = 0;
         for (const Triangle& t : mesh.T)

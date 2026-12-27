@@ -1,4 +1,4 @@
-// Finds the nearest of many things.
+// Finds those of many things that are close to a place.
 #pragma once
 
 #include "point3.hpp"
@@ -21,6 +21,12 @@ struct Box {
                      z = std::max({low.z - p.z, 0.0, p.z - high.z});
         return offset + std::sqrt(x * x + y * y + z * z);
     }
+    /// Whether they have a place in common, if only at their sides.
+    bool touches(const Box& b) const
+    {
+        return low.x <= b.high.x && b.low.x <= high.x && low.y <= b.high.y && b.low.y <= high.y &&
+               low.z <= b.high.z && b.low.z <= high.z;
+    }
 };
 
 /// A tree of boxes. Each branch has a box around all that is in it, and may divide into two.
@@ -42,6 +48,27 @@ public:
     void search(Point3 p, const double& best, const Visit& visit) const
     {
         if (!branches_.empty() && branches_[0].box.distance(p) < best) search(0, p, best, visit);
+    }
+
+    /// Calls visit(k) for each thing k whose box can touch this one.
+    template <class Visit>
+    void findTouching(const Box& box, const Visit& visit) const
+    {
+        if (branches_.empty()) return;
+        int waiting[64]; // each step doubles the number of things, so there are never that many
+        int count = 0;
+        waiting[count++] = 0;
+        while (count > 0) {
+            const int k = waiting[--count];
+            const Branch& branch = branches_[k];
+            if (!branch.box.touches(box)) continue;
+            if (branch.second == 0) {
+                for (int i = branch.from; i < branch.to; ++i) visit(i);
+            } else {
+                waiting[count++] = branch.second;
+                waiting[count++] = k + 1;
+            }
+        }
     }
 
 private:

@@ -1,0 +1,523 @@
+#include "recover.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <queue>
+#include <utility>
+
+namespace adelaide::detail {
+
+Recovery::Recovery(Tets& mesh, const std::vector<Tets::Face>& facets, RecoveryLimits limits)
+    : mesh_(mesh), facets_(facets), limits_(limits), isDone_(facets.size(), false),
+      above_(facets.size(), NONE)
+{
+    edgesOf_.reserve(facets.size());
+    edgeAt_.reserve(facets.size() * 3 / 2);
+    facetAt_.reserve(facets.size());
+    for (int g = 0; g < int(facets.size()); ++g) {
+        std::array<int, 3> edges;
+        for (int i = 0; i < 3; ++i) {
+            const auto ends = sorted(facets[g][i], facets[g][(i + 1) % 3]);
+            edges[i] = edgeAt_.add(ends, int(edges_.size()));
+            if (edges[i] == int(edges_.size())) edges_.push_back({ends});
+        }
+        edgesOf_.push_back(edges);
+        facetAt_.add(sorted(facets[g]), g);
+    }
+    count.edges = int(edges_.size());
+    firstAt_.assign(edges_.size() + 1, 0);
+    for (const auto& edges : edgesOf_)
+        for (const int e : edges) ++firstAt_[e + 1];
+    for (std::size_t e = 0; e < edges_.size(); ++e) firstAt_[e + 1] += firstAt_[e];
+    facetsAt_.resize(3 * facets.size());
+    std::vector<int> next(firstAt_.begin(), firstAt_.end() - 1);
+    for (int g = 0; g < int(facets.size()); ++g)
+        for (const int e : edgesOf_[g]) facetsAt_[next[e]++] = g;
+}
+
+void Recovery::edgeDone(int e)
+{
+    edges_[e].isDone = true;
+    mesh_.lockedEdges.add(edges_[e].ends, e);
+}
+
+void Recovery::facetDone(int g)
+{
+    isDone_[g] = true;
+    const Tets::Face& f = facets_[g];
+    const int t = mesh_.findFace(f[0], f[1], f[2]);
+    const Tet& tet = mesh_.T[t];
+    int i = 0;
+    while (tet.v[i] == f[0] || tet.v[i] == f[1] || tet.v[i] == f[2]) ++i;
+    mesh_.setLock(t, i, true);
+}
+
+bool Recovery::isReady(int g) const
+{
+    const auto [a, b, c] = edgesOf_[g];
+    return edges_[a].isDone && edges_[b].isDone && edges_[c].isDone;
+}
+
+/// Tries to do something for each item, again and again as long as that helps for some, but no more
+/// than so many rounds. Returns those that are left.
+template <class Attempt, class Success>
+std::vector<int> Recovery::work(std::vector<int> items, int rounds, const Attempt& attempt,
+                                const Success& success)
+{
+    for (int round = 0; round < rounds && !items.empty(); ++round) {
+        mesh_.dice.shuffle(items);
+        std::vector<int> rest;
+        for (const int x : items)
+            if (attempt(x))
+                success(x);
+            else
+                rest.push_back(x);
+        const bool hasHelped = rest.size() < items.size();
+        items = std::move(rest);
+        if (!hasHelped) break;
+    }
+    return items;
+}
+
+void Recovery::run()
+{
+    // Most edges are there already.
+    mesh_.lockedEdges.reserve(edges_.size());
+    for (const Tet& t : mesh_.T) {
+        if (t.v[0] == NONE) continue;
+        for (const auto& [i, j] : EDGE)
+            if (const int e = edgeAt_[sorted(t.v[i], t.v[j])]; e != NONE && !edges_[e].isDone)
+                edgeDone(e);
+    }
+    std::vector<int> edges;
+    for (int e = 0; e < int(edges_.size()); ++e)
+        if (!edges_[e].isDone) edges.push_back(e);
+    const auto edgeSwaps = [&](int rounds, int& counter) {
+        edges = work(
+            std::move(edges), rounds, [&](int e) { return edgeBySwaps(e, 200); },
+            [&](int e) {
+                edgeDone(e);
+                ++counter;
+            });
+    };
+    edgeSwaps(6, count.bySwaps);
+    edges = work(
+        std::move(edges), 1, [&](int e) { return edgeByHelpers(e); },
+        [&](int e) {
+            edgeDone(e);
+            ++count.byHelpers;
+        });
+    sweep();
+    edgeSwaps(2, count.byHelpers);
+
+    // Now the triangles. If some edges are still missing, those there have to wait.
+    for (int t = 0; t < int(mesh_.T.size()); ++t) {
+        if (!mesh_.isUsed(t)) continue;
+        for (int i = 0; i < 4; ++i) {
+            if (mesh_.T[t].n[i].isLocked()) continue;
+            const int g = facetAt_[sorted(mesh_.T[t].face(i))];
+            if (g == NONE) continue;
+            isDone_[g] = true;
+            mesh_.setLock(t, i, true);
+        }
+    }
+    std::vector<int> facets;
+    for (int g = 0; g < int(facets_.size()); ++g)
+        if (!isDone_[g]) facets.push_back(g);
+    facets = work(
+        std::move(facets), 3, [&](int g) { return isReady(g) && facetBySwaps(g, 60); },
+        [&](int g) {
+            facetDone(g);
+            ++count.facetsBySwaps;
+        });
+    facets = work(
+        std::move(facets), 1, [&](int g) { return isReady(g) && facetByHelpers(g); },
+        [&](int g) {
+            facetDone(g);
+            ++count.facetsByHelpers;
+        });
+    sweep();
+
+    // What is left is done exactly, the edge that crosses least first.
+    using Job = std::pair<std::size_t, int>;
+    std::priority_queue<Job, std::vector<Job>, std::greater<Job>> jobs;
+    const auto effort = [&](int e) {
+        findCrossed(edges_[e].ends[0], edges_[e].ends[1], crossed_);
+        return crossed_.count();
+    };
+    for (const int e : edges) jobs.emplace(effort(e), e);
+    while (!jobs.empty()) {
+        const int e = jobs.top().second;
+        jobs.pop();
+        // The mesh has changed in the meantime.
+        if (const std::size_t now = effort(e); !jobs.empty() && now > jobs.top().first) {
+            jobs.emplace(now, e);
+            continue;
+        }
+        if (edgeBySwaps(e, 100)) {
+            edgeDone(e);
+            ++count.bySwaps;
+        } else {
+            edgeExactly(e);
+            ++count.exactly;
+        }
+        for (int k = firstAt_[e]; k < firstAt_[e + 1]; ++k)
+            if (const int g = facetsAt_[k]; !isDone_[g] && isReady(g)) finish(g);
+        makeRoom();
+    }
+    for (const int g : facets) {
+        if (isDone_[g]) continue;
+        finish(g);
+        makeRoom();
+    }
+    snap();
+    sweep();
+    for (const Tets::Face& f : facets_)
+        if (!hasFacet(f)) throw Stuck("a triangle is missing");
+    count.helpers = int(helpers().size());
+    mesh_.lockedEdges.clear(); // now they all have locked faces
+}
+
+// ---- What is in the way ----
+
+/// How the line between a and b goes through triangle x, y, z: 0 if it does not, 1 if it goes
+/// through the inside, 2 if it goes through an edge or a corner. If they have a corner in common,
+/// that does not count.
+int Recovery::facesCut(int a, int b, int x, int y, int z) const
+{
+    if (a == x || a == y || a == z || b == x || b == y || b == z) return 0;
+    if (side(x, y, z, a) * side(x, y, z, b) >= 0) return 0;
+    const int s = side(a, b, x, y), u = side(a, b, y, z), v = side(a, b, z, x);
+    if (std::max({s, u, v}) > 0 && std::min({s, u, v}) < 0) return 0;
+    return s != 0 && u != 0 && v != 0 ? 1 : 2;
+}
+
+/// Whether the lines ab and xy cross, not counting their ends. At least one of the others must not
+/// be in one plane with them.
+bool Recovery::cutsEdge(int a, int b, int x, int y, const int* others, int number) const
+{
+    if (a == x || a == y || b == x || b == y || side(a, b, x, y) != 0) return false;
+    for (int k = 0; k < number; ++k) {
+        const int w = others[k];
+        if (w != a && w != b && w != x && w != y && side(a, b, x, w) * side(a, b, y, w) < 0 &&
+            side(x, y, a, w) * side(x, y, b, w) < 0)
+            return true;
+    }
+    return false;
+}
+
+void Recovery::findCrossed(int a, int b, Crossed& found)
+{
+    found.faces.clear();
+    found.edges.clear();
+    found.on = NONE;
+    Table<2> seen; // edges
+    visited_.resize(mesh_.T.size(), 0);
+    ++visit_;
+    const auto add = [&](int t) {
+        if (visited_[t] == visit_) return;
+        visited_[t] = visit_;
+        todo_.push_back(t);
+    };
+    todo_.clear();
+    const int first = mesh_.toward(a, b);
+    if (mesh_.T[first].has(b)) return;
+    add(first);
+    while (!todo_.empty()) {
+        const int t = todo_.back();
+        todo_.pop_back();
+        const Tet& tet = mesh_.T[t];
+        // On which side of each face are a and b, and how does the line pass each edge?
+        std::array<int, 4> apart;
+        for (int i = 0; i < 4; ++i) {
+            const Tets::Face f = tet.face(i);
+            const auto sideOf = [&](int v) {
+                if (f[0] == v || f[1] == v || f[2] == v) return 0;
+                return tet.v[i] == v ? 1 : side(f[0], f[1], f[2], v);
+            };
+            apart[i] = sideOf(a) * sideOf(b);
+        }
+        std::array<std::array<int, 4>, 4> pass{};
+        for (const auto& [i, j] : EDGE) {
+            const int x = tet.v[i], y = tet.v[j];
+            if (x == a || x == b || y == a || y == b) continue;
+            pass[i][j] = side(a, b, x, y);
+            pass[j][i] = -pass[i][j];
+        }
+        for (int i = 0; i < 4; ++i) {
+            const auto& [x, y, z] = FACE[i];
+            if (apart[i] >= 0 || pass[x][y] == 0 || pass[x][y] != pass[y][z] ||
+                pass[y][z] != pass[z][x])
+                continue;
+            const Link link = tet.n[i];
+            if (link.isEnd() || visited_[link.tet()] == visit_) continue;
+            found.faces.push_back({t, i});
+            add(link.tet());
+        }
+        for (const auto& [i, j] : EDGE) {
+            const int x = tet.v[i], y = tet.v[j];
+            if (x == a || x == b || y == a || y == b || pass[i][j] != 0) continue;
+            const auto& [k, l] = REST[i][j];
+            if (!(pass[i][k] * pass[j][k] < 0 && apart[l] < 0) &&
+                !(pass[i][l] * pass[j][l] < 0 && apart[k] < 0))
+                continue;
+            if (seen[sorted(x, y)] != NONE) continue;
+            seen.add(sorted(x, y), 0);
+            found.edges.push_back({t, x, y});
+            mesh_.ring(x, y, t, ring_);
+            for (const int u : ring_.tets) add(u);
+        }
+        for (int i = 0; i < 4; ++i) {
+            const int v = tet.v[i];
+            if (v == a || v == b || pass[i][0] != 0 || pass[i][1] != 0 || pass[i][2] != 0 ||
+                pass[i][3] != 0)
+                continue;
+            // It is on the straight line, but is it between a and b?
+            bool isOn = true;
+            const Point3 p = mesh_.at(a), q = mesh_.at(b), r = mesh_.at(v);
+            for (double Point3::*const x : {&Point3::x, &Point3::y, &Point3::z})
+                isOn = isOn && std::min(p.*x, q.*x) <= r.*x && r.*x <= std::max(p.*x, q.*x);
+            if (!isOn) continue;
+            found.on = v;
+            return;
+        }
+    }
+}
+
+// ---- Swaps ----
+
+namespace {
+
+constexpr double NEVER = std::numeric_limits<double>::infinity();
+double sum(double x, double y) { return x + y; }
+
+} // namespace
+
+/// Removes the edge xy of tetrahedron t from the mesh, if the line ab then crosses fewer things
+/// than now, or with a slack of 1 not more.
+bool Recovery::swapEdgeOff(int a, int b, int t, int x, int y, int slack)
+{
+    mesh_.ring(x, y, t, ring_, LARGEST_RING);
+    if (!ring_.isClosed || ring_.isLocked) return false;
+    int now = cutsEdge(a, b, x, y, ring_.v.data(), 3);
+    for (const int v : ring_.v) now += facesCut(a, b, x, y, v) == 1;
+    const auto triangle = [&](int p, int q, int s) {
+        if (side(p, q, s, y) <= 0 || side(p, s, q, x) <= 0) return NEVER;
+        return double(facesCut(a, b, p, q, s) == 1);
+    };
+    const auto diagonal = [&](int p, int q) {
+        const int ends[] = {x, y};
+        return double((facesCut(a, b, p, q, x) == 1) + (facesCut(a, b, p, q, y) == 1) +
+                      cutsEdge(a, b, p, q, ends, 2));
+    };
+    return removeEdge(mesh_, x, y, t, now + slack, triangle, diagonal, sum);
+}
+
+/// The same for face i of tetrahedron t.
+bool Recovery::swapFaceOff(int a, int b, int t, int i, int slack)
+{
+    const FaceSwap swap(mesh_, t, i);
+    const Tets::Face f = mesh_.T[t].face(i);
+    bool canSwap = swap.isPossible();
+    for (const Tets::Corners& c : swap.fresh) canSwap = canSwap && side(c[0], c[1], c[2], c[3]) > 0;
+    if (!canSwap) {
+        for (int k = 0; k < 3; ++k)
+            if (swapEdgeOff(a, b, t, f[k], f[(k + 1) % 3], slack)) return true;
+        return false;
+    }
+    const int p = swap.fresh[0][3], q = swap.fresh[0][2];
+    int after = cutsEdge(a, b, p, q, f.data(), 3);
+    for (const int v : f) after += facesCut(a, b, v, p, q) == 1;
+    return after < 1 + slack && mesh_.replace(swap.old, swap.fresh);
+}
+
+/// Swaps away what is in the way of an edge until it is in the mesh.
+bool Recovery::edgeBySwaps(int e, int budget)
+{
+    const auto [a, b] = edges_[e].ends;
+    if (!limits_.swaps) return mesh_.findEdge(a, b) != NONE;
+    int sideways = 6; // swaps that may cross as much as before
+    for (int round = 0; round < budget; ++round) {
+        if (mesh_.findEdge(a, b) != NONE) return true;
+        findCrossed(a, b, crossed_);
+        if (crossed_.on != NONE) return false;
+        struct Job {
+            int t, x, y; // an edge, or face x if y is NONE
+        };
+        std::vector<Job> jobs;
+        for (const auto& [t, i] : crossed_.faces) jobs.push_back({t, i, NONE});
+        for (const auto& [t, x, y] : crossed_.edges) jobs.push_back({t, x, y});
+        mesh_.dice.shuffle(jobs);
+        const auto swapAny = [&](int slack) {
+            for (const auto& [t, x, y] : jobs)
+                if (y == NONE ? swapFaceOff(a, b, t, x, slack) : swapEdgeOff(a, b, t, x, y, slack))
+                    return true;
+            return false;
+        };
+        if (swapAny(0)) continue;
+        if (sideways == 0 || !swapAny(1)) return false;
+        --sideways;
+    }
+    return mesh_.findEdge(a, b) != NONE;
+}
+
+/// The edges of the mesh that go through the inside of a facet. Its own edges must be there.
+std::vector<Recovery::Crossed::Bar> Recovery::piercing(const Tets::Face& f)
+{
+    std::vector<Crossed::Bar> found;
+    Table<2> seen;
+    const auto look = [&](int t, int p, int q) {
+        const auto key = sorted(p, q);
+        if (seen[key] != NONE) return;
+        seen.add(key, 0);
+        if (facesCut(p, q, f[0], f[1], f[2]) == 1) found.push_back({t, p, q});
+    };
+    for (int i = 0; i < 3; ++i) {
+        const int a = f[i], b = f[(i + 1) % 3];
+        mesh_.ring(a, b, mesh_.findEdge(a, b), ring_);
+        for (std::size_t k = 0; k < ring_.v.size(); ++k)
+            look(ring_.tets[k], ring_.v[k], ring_.v[(k + 1) % ring_.v.size()]);
+    }
+    for (std::size_t k = 0; k < found.size(); ++k) {
+        mesh_.ring(found[k].x, found[k].y, found[k].t, ring_);
+        for (const int t : ring_.tets)
+            for (const auto& [i, j] : EDGE) look(t, mesh_.T[t].v[i], mesh_.T[t].v[j]);
+    }
+    return found;
+}
+
+bool Recovery::facetBySwaps(int g, int budget)
+{
+    const Tets::Face& f = facets_[g];
+    if (!limits_.swaps) return hasFacet(f);
+    int sideways = 6;
+    for (int round = 0; round < budget; ++round) {
+        if (hasFacet(f)) return true;
+        std::vector<Crossed::Bar> bars = piercing(f);
+        mesh_.dice.shuffle(bars);
+        const auto swapAny = [&](int limit) {
+            for (const auto& [t, x, y] : bars) {
+                const auto triangle = [&, p = x, q = y](int r, int s, int u) {
+                    return side(r, s, u, q) > 0 && side(r, u, s, p) > 0 ? 0 : NEVER;
+                };
+                const auto diagonal = [&](int p, int q) {
+                    return double(facesCut(p, q, f[0], f[1], f[2]) == 1);
+                };
+                if (removeEdge(mesh_, x, y, t, limit, triangle, diagonal, sum)) return true;
+            }
+            return false;
+        };
+        if (swapAny(1)) continue;
+        if (sideways == 0 || !swapAny(2)) return false;
+        --sideways;
+    }
+    return hasFacet(f);
+}
+
+// ---- Helpers ----
+
+/// Adds a point in the volume. The tetrahedra in `force` have to make way for it, if possible.
+bool Recovery::putHelper(Point3 p, int near, const std::vector<int>& force)
+{
+    const int v = mesh_.addVertex(p, Kind::Helper);
+    const int t = mesh_.locate(v, near, false);
+    if (t == NONE || (!mesh_.dig(v, t, force) && (force.empty() || !mesh_.dig(v, t)))) {
+        mesh_.popVertex();
+        return false;
+    }
+    mesh_.fill(v);
+    helpers_.push_back(v);
+    return true;
+}
+
+/// Moves a helper a little, off an edge or a triangle of the surface that it is on by chance.
+bool Recovery::nudge(int v)
+{
+    shellOf(mesh_, v, shell_);
+    const ExactPoint before = mesh_.exact(v);
+    const Point3 p = mesh_.at(v);
+    double room = NEVER;
+    for (const Tets::Face& f : shell_.faces)
+        for (const int w : f) room = std::min(room, mesh_.distance(v, w));
+    for (int k = 0; k < 40; ++k) {
+        room *= 0.8;
+        const auto shift = [&] { return 0.3 * room * mesh_.dice.between(-1, 1); };
+        mesh_.move(v, p + Point3{shift(), shift(), shift()});
+        if (seesAll(mesh_, shell_.faces, v)) return true;
+    }
+    mesh_.move(v, before);
+    return false;
+}
+
+namespace {
+
+Point3 between(double part, Point3 a, Point3 b) { return a + part * (b - a); }
+
+/// About where the line from a to b goes through the plane of a triangle.
+Point3 crossing(Point3 a, Point3 b, Point3 x, Point3 y, Point3 z)
+{
+    const Point3 n = cross(y - x, z - x);
+    const double above = dot(n, a - x), below = dot(n, b - x), part = above / (above - below);
+    return between(part > 0 && part < 1 ? part : 0.5, a, b);
+}
+
+} // namespace
+
+/// When swaps are stuck, adds a point beside whatever blocks the edge, and swaps again.
+bool Recovery::edgeByHelpers(int e)
+{
+    if (!limits_.helpers) return false;
+    const auto [a, b] = edges_[e].ends;
+    const Point3 A = mesh_.at(a), B = mesh_.at(b);
+    Dice& dice = mesh_.dice;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        if (edgeBySwaps(e, 60)) return true;
+        findCrossed(a, b, crossed_);
+        if (crossed_.on != NONE) {
+            if (mesh_.V[crossed_.on].kind != Kind::Helper || !nudge(crossed_.on)) return false;
+        } else if (!crossed_.edges.empty()) {
+            // The two edges cross. Halfway to an end of the other one, a little off their plane
+            Crossed::Bar bar = crossed_.edges[dice.below(int(crossed_.edges.size()))];
+            if (dice.below(2) == 0) std::swap(bar.x, bar.y);
+            const Point3 X = mesh_.at(bar.x), along = mesh_.at(bar.y) - X, n = cross(B - A, along);
+            const double square = std::max(dot(n, n), 1e-300);
+            const Point3 s = A + dot(cross(X - A, along), n) / square * (B - A);
+            const Point3 p = between(0.5, s, X);
+            const double off = (dice.below(2) == 0 ? -0.1 : 0.1) * norm(p - X);
+            putHelper(p + off / std::sqrt(square) * n, mesh_.V[a].tet);
+        } else if (!crossed_.faces.empty()) {
+            // Between the place where it goes through a face and an edge of that, best a locked one
+            const auto [t, i] = crossed_.faces[dice.below(int(crossed_.faces.size()))];
+            const Tets::Face f = mesh_.T[t].face(i);
+            const Point3 s = crossing(A, B, mesh_.at(f[0]), mesh_.at(f[1]), mesh_.at(f[2]));
+            std::vector<int> choice;
+            for (int k = 0; k < 3; ++k)
+                if (mesh_.lockedEdges[sorted(f[k], f[(k + 1) % 3])] != NONE) choice.push_back(k);
+            const int k = choice.empty() ? dice.below(3) : choice[dice.below(int(choice.size()))];
+            const Point3 p = 1.0 / 3 * (s + mesh_.at(f[k]) + mesh_.at(f[(k + 1) % 3]));
+            putHelper(p, mesh_.V[a].tet, {t, mesh_.T[t].n[i].tet()});
+        } else {
+            return false;
+        }
+    }
+    return edgeBySwaps(e, 60);
+}
+
+bool Recovery::facetByHelpers(int g)
+{
+    if (!limits_.helpers) return false;
+    const Tets::Face& f = facets_[g];
+    for (int attempt = 0; attempt < 6; ++attempt) {
+        if (facetBySwaps(g, 40)) return true;
+        const std::vector<Crossed::Bar> bars = piercing(f);
+        if (bars.empty()) return false;
+        Crossed::Bar bar = bars[mesh_.dice.below(int(bars.size()))];
+        if (mesh_.dice.below(2) == 0) std::swap(bar.x, bar.y);
+        const Point3 X = mesh_.at(bar.x), s = crossing(X, mesh_.at(bar.y), mesh_.at(f[0]),
+                                                       mesh_.at(f[1]), mesh_.at(f[2]));
+        putHelper(between(0.5, s, X), bar.t);
+    }
+    return facetBySwaps(g, 40);
+}
+
+} // namespace adelaide::detail

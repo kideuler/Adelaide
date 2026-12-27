@@ -685,7 +685,7 @@ std::vector<std::array<Point3, 3>> SurfaceSizes::triangles() const
 
 double SurfaceSizes::expectedTriangles() const
 {
-    const double expected = sizes_.expectedTriangles();
+    const double expected = sizes_.expected();
     return sizes_.isUniform() ? std::max(expected, countTriangles(area_, sizes_({}))) : expected;
 }
 

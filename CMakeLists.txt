@@ -21,15 +21,27 @@ include(GNUInstallDirs)
 
 add_library(adelaide
     src/cdt.cpp
+    src/crossings.cpp
+    src/exact.cpp
+    src/exactpoints.cpp
     src/front.cpp
+    src/front3.cpp
+    src/improve.cpp
     src/lines.cpp
     src/patchwork.cpp
     src/predicates.cpp
+    src/predicates3.cpp
+    src/recover.cpp
+    src/regions.cpp
     src/sheet.cpp
     src/sizes.cpp
     src/smooth.cpp
+    src/snap.cpp
     src/surface.cpp
     src/survey.cpp
+    src/swaps.cpp
+    src/tetrahedralize.cpp
+    src/tets.cpp
     src/triangulate.cpp)
 add_library(Adelaide::adelaide ALIAS adelaide)
 target_compile_features(adelaide PUBLIC cxx_std_17)

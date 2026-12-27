@@ -224,7 +224,7 @@ TEST(Sizes, TrianglesAreCountedInAdvance)
         const detail::Sizes sizes(field, {{Point3{0, 0}, Point3{1, 0}, Point3{1, 1}},
                                           {Point3{0, 0}, Point3{1, 1}, Point3{0, 1}}});
         const double count = double(meshOf(SQUARE, h).triangles.size());
-        EXPECT_NEAR(sizes.expectedTriangles(), count, 0.1 * count);
+        EXPECT_NEAR(sizes.expected(), count, 0.1 * count);
     }
     // When there are more than a million, places all over the domain tell whether there are far
     // too many. None of those places is outside.
@@ -233,7 +233,7 @@ TEST(Sizes, TrianglesAreCountedInAdvance)
         return isInside ? 0.0007 * (1 + p.x) : NOT_A_NUMBER;
     };
     const detail::Sizes sizes(fine, {{Point3{0, 0}, Point3{1, 0}, Point3{0, 1}}});
-    EXPECT_NEAR(sizes.expectedTriangles(), 1.5e6, 0.05e6); // the integral of 2.4 / h^2
+    EXPECT_NEAR(sizes.expected(), 1.5e6, 0.05e6); // the integral of 2.4 / h^2
 }
 
 // ---- Sizes that grow too fast ----
@@ -260,10 +260,10 @@ TEST(Sizes, OneGuessCanBeFarTooHigh)
         last = p;
         return smooth(p);
     };
-    const double before = detail::Sizes(watched, domain).expectedTriangles();
+    const double before = detail::Sizes(watched, domain).expected();
     ASSERT_GT(guessed.x, 1.5);
     const SizeField spot = [&](Point3 p) { return length(p, guessed) < 5e-4 ? 1.1e-6 : smooth(p); };
-    const double after = detail::Sizes(spot, domain).expectedTriangles();
+    const double after = detail::Sizes(spot, domain).expected();
     EXPECT_NEAR(after - before, 2.4 * PI * 5e-4 * 5e-4 / (1.1e-6 * 1.1e-6), 2e5);
 }
 
@@ -488,7 +488,7 @@ TEST(Interpolate, WrongValues)
     const TriMesh mesh = triangulate(SQUARE, 1);
     EXPECT_THROW(interpolate(mesh, {1, 2, 3}), Error);
     EXPECT_THROW(interpolate(mesh, {1, 2, 3, 4, 5}), Error);
-    EXPECT_THROW(interpolate({}, {}), Error);
+    EXPECT_THROW(interpolate(TriMesh{}, {}), Error);
     for (const int wrong : {-1, 4}) {
         TriMesh other = mesh;
         other.triangles[1][2] = wrong;
