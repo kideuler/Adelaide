@@ -262,6 +262,41 @@ inline Mesh2D thinned(const Mesh2D& surface, const std::function<bool(const Face
 
 // ---- What the shapes contain ----
 
+/// From a point to the closest place on the surface.
+inline double distanceTo(const Mesh2D& surface, Point3 p)
+{
+    double least = std::numeric_limits<double>::infinity();
+    for (const Facet& f : surface.facets) {
+        const std::array<Point3, 3> v{surface.points[f.a], surface.points[f.b],
+                                      surface.points[f.c]};
+        const Point3 n = detail::cross(v[1] - v[0], v[2] - v[0]);
+        bool isAbove = true;
+        for (int i = 0; i < 3; ++i) {
+            const Point3 a = v[i], along = v[(i + 1) % 3] - a;
+            const double part = detail::dot(p - a, along) / detail::dot(along, along);
+            least = std::min(least, length(p, a + std::clamp(part, 0.0, 1.0) * along));
+            isAbove = isAbove && detail::dot(detail::cross(n, along), p - a) >= 0;
+        }
+        if (isAbove) least = std::min(least, std::abs(detail::dot(n, p - v[0])) / detail::norm(n));
+    }
+    return least;
+}
+
+/// How often the surface goes around a point: 1 inside of a solid, 0 outside.
+inline double windingNumber(const Mesh2D& surface, Point3 p)
+{
+    double sum = 0;
+    for (const Facet& f : surface.facets) {
+        const Point3 a = surface.points[f.a] - p, b = surface.points[f.b] - p,
+                     c = surface.points[f.c] - p;
+        const double la = detail::norm(a), lb = detail::norm(b), lc = detail::norm(c);
+        sum += f.w * std::atan2(detail::dot(a, detail::cross(b, c)),
+                                la * lb * lc + detail::dot(a, b) * lc + detail::dot(b, c) * la +
+                                    detail::dot(c, a) * lb);
+    }
+    return sum / (2 * PI);
+}
+
 /// The volume behind the facets with this material, minus that in front of them. With 0, the volume
 /// of everything.
 inline double volumeOf(const Mesh2D& surface, int mat = 0)

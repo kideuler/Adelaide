@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <unordered_map>
 #include <vector>
@@ -178,6 +179,12 @@ public:
     /// locked face, or if there are more than `most`. `force` are some that must be among them.
     bool dig(int p, int t, const std::vector<int>& force = {},
              std::size_t most = std::numeric_limits<std::size_t>::max());
+    /// Another way to make room for a vertex, wherever that is: some tetrahedra go, and with them
+    /// what is behind those faces to which it cannot be joined. To join it, it must see the face
+    /// from inside. Only vertices that can move may vanish. Returns false if a locked face or the
+    /// limit is in the way.
+    bool clear(const std::vector<int>& tets, const std::function<bool(const Face&)>& canJoin,
+               std::size_t most);
     /// Which ones these are.
     const std::vector<int>& cavity() const { return cavity_; }
     /// The faces around them. Vertex p is on the side from which their corners run
@@ -221,7 +228,7 @@ private:
     int stamp_ = 0;
 
     // Work space
-    std::vector<int> cavity_, created_, star_, todo_;
+    std::vector<int> cavity_, vanishing_, created_, star_, todo_;
     std::vector<Side> rim_;
     std::vector<int> vertexMark_;
     Ring ring_;

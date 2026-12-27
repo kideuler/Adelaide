@@ -47,7 +47,7 @@ private:
 class Improver {
 public:
     /// `h` has the size at every vertex, and gets those of new ones.
-    Improver(Tets& mesh, const std::vector<Region>& regions, std::vector<double>& h);
+    Improver(Tets& mesh, const std::vector<Region3>& regions, std::vector<double>& h);
 
     void run(int rounds);
 
@@ -63,12 +63,14 @@ private:
     bool swap(int t);
     bool deleteVertex(int v, double slack);
     bool addVertex(int t);
+    bool settle(int v);
     double nearest(int v);
     void swapAll();
+    void repair(const std::vector<int>& bad, bool canAdd);
     void repair(int t, bool canAdd);
 
     Tets& mesh_;
-    const std::vector<Region>& regions_;
+    const std::vector<Region3>& regions_;
     std::vector<double>& h_;
     std::vector<double> quality_; // of each tetrahedron inside
     std::vector<int> tried_;      // when it could not be swapped

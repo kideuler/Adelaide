@@ -56,7 +56,7 @@ Point3 sphereCenter(Point3 a, Point3 b, Point3 c, Point3 d)
 
 } // namespace
 
-Front3::Front3(Tets& mesh, const std::vector<Region>& regions, const Sizes& sizes,
+Front3::Front3(Tets& mesh, const std::vector<Region3>& regions, const Sizes& sizes,
                std::vector<double>& h)
     : mesh_(mesh), regions_(regions), sizes_(sizes), h_(h)
 {}

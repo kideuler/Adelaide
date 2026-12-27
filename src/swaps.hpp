@@ -34,8 +34,9 @@ constexpr int LARGEST_RING = 14;
 /// with a and one with b. Of all ways to do that this takes the one with the lowest cost.
 ///
 /// triangle(p, q, s) is the cost of the tetrahedra p, q, s, b and p, s, q, a, infinite if one is
-/// not positive. diagonal(p, q) is the cost of a new edge. join(x, y) tells what two costs are
-/// together. If the cost is not below `limit`, this changes nothing and returns false.
+/// not positive. diagonal(p, q) is the cost of a new edge. No cost is negative. join(x, y) tells
+/// what two costs are together. If the cost is not below `limit`, this changes nothing and returns
+/// false.
 template <class Triangle, class Diagonal, class Join>
 bool fillRing(Tets& mesh, const Tets::Ring& ring, int a, int b, double limit,
               const Triangle& triangle, const Diagonal& diagonal, const Join& join)
@@ -51,9 +52,12 @@ bool fillRing(Tets& mesh, const Tets::Ring& ring, int a, int b, double limit,
             const int j = i + gap;
             double& low = best[i][j];
             low = std::numeric_limits<double>::infinity();
-            const double edge = gap < n - 1 ? diagonal(r[i], r[j]) : 0;
+            double edge = gap < n - 1 ? -1 : 0; // not known yet
             for (int k = i + 1; k < j; ++k) {
-                double cost = join(join(best[i][k], best[k][j]), edge);
+                double cost = join(best[i][k], best[k][j]);
+                if (!(cost < std::min(low, limit))) continue;
+                if (edge < 0) edge = diagonal(r[i], r[j]);
+                cost = join(cost, edge);
                 if (!(cost < std::min(low, limit))) continue;
                 cost = join(cost, triangle(r[i], r[k], r[j]));
                 if (!(cost < low)) continue;

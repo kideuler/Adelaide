@@ -14,7 +14,7 @@ namespace adelaide::detail {
 class Front3 {
 public:
     /// `h` has the size at every vertex, and gets those of the new ones.
-    Front3(Tets& mesh, const std::vector<Region>& regions, const Sizes& sizes,
+    Front3(Tets& mesh, const std::vector<Region3>& regions, const Sizes& sizes,
            std::vector<double>& h);
 
     /// Returns false if there are more than `most` tetrahedra. Then it stops.
@@ -36,7 +36,7 @@ private:
     bool fillLarge(double most);
 
     Tets& mesh_;
-    const std::vector<Region>& regions_;
+    const std::vector<Region3>& regions_;
     const Sizes& sizes_;
     std::vector<double>& h_;
     std::vector<bool> isDone_; // for each tetrahedron, whether the front has passed it

@@ -169,6 +169,49 @@ TEST(Tets, ReplaceRefusesWhatWouldBreakTheMesh)
     EXPECT_EQ(m.findFace(0, 1, 2), NONE);
 }
 
+TEST(Tets, ClearMakesRoomForAVertex)
+{
+    Tets m = delaunay(block().points);
+    const auto add = [&](Point3 p, Kind kind) {
+        const int v = m.addVertex(p, kind);
+        EXPECT_TRUE(m.dig(v, m.locate(v, m.V[0].tet, false)));
+        m.fill(v);
+        return v;
+    };
+    const auto clears = [&](const std::vector<int>& tets, int v, std::size_t most) {
+        return m.clear(tets, [&](const Tets::Face& f) { return m.orient(f, v) > 0; }, most);
+    };
+    const int old = add({0.5, 0.5, 0.5}, Kind::Volume),
+              fresh = m.addVertex({0.6, 0.5, 0.45}, Kind::Volume);
+    const std::vector<int> star = m.star(old);
+    // It sees all faces around the old one, which can vanish because of that.
+    ASSERT_TRUE(clears(star, fresh, star.size()));
+    EXPECT_EQ(m.cavity().size(), star.size());
+    m.fill(fresh);
+    EXPECT_EQ(defects(m), "");
+    EXPECT_EQ(m.V[old].tet, NONE);
+    EXPECT_NE(m.V[fresh].tet, NONE);
+
+    // Points of the surface do not vanish.
+    const int next = m.addVertex({0.1, 0.5, 0.45}, Kind::Volume);
+    m.V[fresh].kind = Kind::Given;
+    EXPECT_FALSE(clears(m.star(fresh), next, 1000));
+    m.V[fresh].kind = Kind::Volume;
+
+    // From farther away it takes many. A locked face stops that, and so does the limit.
+    const std::vector<int> one{m.locate(next, m.V[fresh].tet, false)};
+    m.move(next, {2, 0.4, 0.45});
+    ASSERT_TRUE(clears(one, next, 1000));
+    const std::size_t all = m.cavity().size();
+    EXPECT_GT(all, 3u);
+    EXPECT_TRUE(clears(one, next, all));
+    EXPECT_FALSE(clears(one, next, all - 1));
+    for (int i = 0; i < 4; ++i) m.setLock(one[0], i, true);
+    EXPECT_FALSE(clears(one, next, 1000));
+    m.popVertex();
+    EXPECT_EQ(defects(m), "");
+}
+
 /// Changes a mesh in all ways that there are, at random places.
 class Tinker {
 public:
@@ -204,6 +247,32 @@ public:
         for (int i = 0; i < 4; ++i) ASSERT_GE(m_.orient(m_.T[t].face(i), v), 0);
         if (m_.dig(v, t)) {
             m_.fill(v);
+            ++done;
+        } else {
+            m_.popVertex();
+        }
+    }
+
+    /// A new point takes the place of others.
+    void clear()
+    {
+        const int t = any(), n = 1 + random_.below(10);
+        const std::vector<int> tets =
+            random_.oneIn(2) ? std::vector<int>{t} : m_.star(m_.T[t].v[random_.below(4)]);
+        Point3 p;
+        for (const int v : m_.T[t].v) p = p + random_.number(0, 0.4) * m_.at(v);
+        const int v = m_.addVertex(p, Kind::Volume);
+        const auto sees = [&](const Tets::Face& f) { return m_.orient(f, v) > 0; };
+        std::set<int> before;
+        if (m_.clear(tets, sees, std::size_t(20 * n))) {
+            for (const int u : m_.cavity()) before.insert(m_.T[u].v.begin(), m_.T[u].v.end());
+            m_.fill(v);
+            for (const int u : before) {
+                const bool isThere = m_.V[u].tet != NONE;
+                ASSERT_TRUE(isThere || m_.V[u].kind == Kind::Volume);
+                ASSERT_TRUE(!isThere || m_.T[m_.V[u].tet].has(u));
+                vanished += !isThere;
+            }
             ++done;
         } else {
             m_.popVertex();
@@ -280,7 +349,7 @@ public:
         }
     }
 
-    long done = 0, looks = 0;
+    long done = 0, looks = 0, vanished = 0;
     std::vector<Tets::Face> locked;
 
 private:
@@ -308,19 +377,21 @@ TEST(Tets, StayValidWhateverIsDoneToThem)
         Tets mesh = start;
         Tinker tinker(random, mesh, 5);
         for (int step = 1; step <= 6000; ++step) {
-            switch (random.below(6)) {
+            switch (random.below(7)) {
             case 0: tinker.swapEdge(); break;
             case 1: tinker.swapFace(); break;
             case 2: tinker.addPoint(); break;
             case 3: tinker.removePoint(); break;
             case 4: tinker.lock(); break;
             case 5: tinker.look(); break;
+            case 6: tinker.clear(); break;
             }
             if (step % 1000 == 0) tinker.check();
             if (testing::Test::HasFatalFailure()) return;
         }
         EXPECT_GT(tinker.done, 1000);
         EXPECT_GT(tinker.looks, 5);
+        EXPECT_GT(tinker.vanished, 5);
     });
 }
 

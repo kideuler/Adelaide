@@ -43,8 +43,6 @@ Point3 scaled(Point3 a)
     return largest > 0 ? Point3{a.x / largest, a.y / largest, a.z / largest} : a;
 }
 
-bool before(Point3 a, Point3 b) { return std::tie(a.x, a.y, a.z) < std::tie(b.x, b.y, b.z); }
-
 /// A plane. u and v are unit vectors, u x v is the normal, and o is the point closest to the
 /// origin. In a coordinate plane such as z = 5 the projection only drops one coordinate, so nothing
 /// is rounded: what holds for the flat mesh holds for the result.
@@ -199,9 +197,32 @@ Domain enclose(const Mesh1D& boundary, const Sizes& sizes, const Options& option
     return {boundary.points, frame, std::move(first), std::move(mesh)};
 }
 
-/// Cuts the segments into pieces that are as long as they are to be. Adds the places to `surprises`
-/// from which h grows much faster than it seemed.
-Mesh1D split(const Mesh1D& boundary, const Sizes& sizes, std::vector<Sample>& surprises)
+/// Triangles that fill the domain. None if something is wrong with its boundary: that will show
+/// when it is to be triangulated.
+std::vector<std::array<Point3, 3>> trianglesIfPossible(const Mesh1D& boundary, const Sizes& sizes,
+                                                       const Options& options)
+{
+    try {
+        return trianglesIn(boundary, sizes, options);
+    } catch (const Error& e) {
+        if (e.code() == ErrorCode::InvalidInput) throw;
+        return {};
+    }
+}
+
+/// h as it can be used in this domain, see Sizes.
+Sizes limitSizes(const Mesh1D& boundary, const SizeField& h, const Options& options)
+{
+    const Sizes wanted(h);
+    if (wanted.isUniform()) return wanted;
+    const auto triangles = trianglesIfPossible(boundary, wanted, options);
+    return triangles.empty() ? wanted : Sizes(h, triangles);
+}
+
+} // namespace
+
+Mesh1D detail::cutSegments(const Mesh1D& boundary, const Sizes& sizes,
+                           std::vector<Sample>& surprises)
 {
     Mesh1D out{boundary.points, {}};
     double expected = 0; // pieces
@@ -244,30 +265,6 @@ Mesh1D split(const Mesh1D& boundary, const Sizes& sizes, std::vector<Sample>& su
     }
     return out;
 }
-
-/// Triangles that fill the domain. None if something is wrong with its boundary: that will show
-/// when it is to be triangulated.
-std::vector<std::array<Point3, 3>> trianglesIfPossible(const Mesh1D& boundary, const Sizes& sizes,
-                                                       const Options& options)
-{
-    try {
-        return trianglesIn(boundary, sizes, options);
-    } catch (const Error& e) {
-        if (e.code() == ErrorCode::InvalidInput) throw;
-        return {};
-    }
-}
-
-/// h as it can be used in this domain, see Sizes.
-Sizes limitSizes(const Mesh1D& boundary, const SizeField& h, const Options& options)
-{
-    const Sizes wanted(h);
-    if (wanted.isUniform()) return wanted;
-    const auto triangles = trianglesIfPossible(boundary, wanted, options);
-    return triangles.empty() ? wanted : Sizes(h, triangles);
-}
-
-} // namespace
 
 void detail::validate(const Mesh1D& mesh)
 {
@@ -359,15 +356,15 @@ std::vector<std::array<Point3, 3>> detail::trianglesIn(const Mesh1D& boundary, c
 }
 
 TriMesh detail::triangulate(const Mesh1D& boundary, const Sizes& sizes, const Options& options,
-                            std::optional<double> cadTolerance)
+                            std::optional<double> cadTolerance, std::optional<double> count)
 {
     Domain domain = enclose(boundary, sizes, options, cadTolerance);
     const Frame& frame = domain.frame;
     Cdt& mesh = domain.mesh;
     const auto sizeAt = [&](Vec2 p) { return sizes(frame.lift(p)); };
 
-    double expected = double(mesh.T.size()) + sizes.expected();
-    if (sizes.isUniform()) {
+    double expected = double(mesh.T.size()) + count.value_or(sizes.expected());
+    if (sizes.isUniform() && !count) {
         double area = 0;
         for (const Triangle& t : mesh.T)
             area += 0.5 * cross(mesh.P[t.v[1]] - mesh.P[t.v[0]], mesh.P[t.v[2]] - mesh.P[t.v[0]]);
@@ -439,7 +436,7 @@ Mesh1D splitLongSegments(const Mesh1D& boundary, const SizeField& h)
     Sizes sizes = limitSizes(boundary, h, options);
     for (int round = 0;; ++round) {
         std::vector<Sample> surprises;
-        Mesh1D fine = split(boundary, sizes, surprises);
+        Mesh1D fine = cutSegments(boundary, sizes, surprises);
         if (surprises.empty() || round == MOST_ROUNDS) return fine;
         sizes.lookAgain(trianglesIfPossible(fine, sizes, options), std::move(surprises));
     }

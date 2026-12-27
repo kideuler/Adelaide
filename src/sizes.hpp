@@ -91,8 +91,9 @@ public:
     Sizes(const SizeField& h, Volume solid, const std::vector<Sample>& surface);
 
     /// Lowers them more, after another look at the same domain: other triangles that fill it can
-    /// show more of h. So can places from which h grows too fast, if these are known.
-    void lookAgain(const std::vector<std::array<Point3, 3>>& domain,
+    /// show more of h. So can places from which h grows too fast, if these are known. Returns
+    /// whether the triangles have shown something.
+    bool lookAgain(const std::vector<std::array<Point3, 3>>& domain,
                    std::vector<Sample> sources = {});
     /// The same for a solid. The mesh tells the sizes that the front has used so far. Returns
     /// whether there are places from which they grow too fast.
@@ -116,7 +117,7 @@ private:
     template <class Shape>
     class Look; // in sizes.cpp
 
-    void look(const std::vector<std::array<Sample, 3>>& domain, bool isLinear);
+    bool look(const std::vector<std::array<Sample, 3>>& domain, bool isLinear);
     void lookAtMesh();
     void findSteep(const Sample& a, const Sample& b, double tolerance,
                    std::vector<Sample>& found) const;

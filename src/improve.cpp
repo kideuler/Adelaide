@@ -14,10 +14,16 @@ constexpr double squared(double x) { return x * x; }
 
 constexpr double GOOD = squared(0.573576436351046); // the quality with an angle of 35 degrees
 
+constexpr double FLAT = squared(1e-3);
+
+constexpr double BAD = squared(0.173648177666930); // with an angle of 10 degrees
+
 constexpr double SWAP = squared(0.7); // swaps can make those better that are below this
 
+constexpr int MOST_ROUNDS = 100; // after 20 or 30 hardly anything gets better
 constexpr int LOCAL_ROUNDS = 8;  // around bad ones
-constexpr int MOST_FAILURES = 3; // so often one can fail to get better before it is given up
+/// So often one can fail to get better before it is given up.
+constexpr int mostFailures(double quality) { return quality < squared(0.25) ? 12 : 3; }
 
 /// If more faces are around a point, the time that a bad shape there takes is not worth it.
 constexpr std::size_t MOST_FACES = 100;
@@ -117,7 +123,7 @@ double Umbrella::cost(const std::vector<double>& qualities, Goal goal)
     return goal == Goal::Mean ? sum : worst;
 }
 
-Improver::Improver(Tets& mesh, const std::vector<Region>& regions, std::vector<double>& h)
+Improver::Improver(Tets& mesh, const std::vector<Region3>& regions, std::vector<double>& h)
     : mesh_(mesh), regions_(regions), h_(h)
 {
     std::vector<double> sizes;
@@ -284,43 +290,84 @@ bool Improver::deleteVertex(int v, double slack)
 /// Puts a vertex into the middle of a tetrahedron, and then to the best place near it.
 bool Improver::addVertex(int t)
 {
+    const auto middleOf = [&](int u) {
+        const auto& c = mesh_.T[u].v;
+        return 0.25 * (mesh_.at(c[0]) + mesh_.at(c[1]) + mesh_.at(c[2]) + mesh_.at(c[3]));
+    };
     const auto& c = mesh_.T[t].v;
-    const Point3 start = 0.25 * (mesh_.at(c[0]) + mesh_.at(c[1]) + mesh_.at(c[2]) + mesh_.at(c[3]));
     const double h = 0.25 * (h_[c[0]] + h_[c[1]] + h_[c[2]] + h_[c[3]]);
-    const int v = mesh_.addVertex(start, Kind::Volume);
+    const Point3 middle = middleOf(t);
+    const int v = mesh_.addVertex(middle, Kind::Volume);
+    const auto finish = [&] {
+        noteCreated();
+        h_.resize(mesh_.V.size());
+        smoothed_.resize(mesh_.V.size(), NONE);
+        h_[v] = h;
+        return true;
+    };
     if (mesh_.dig(v, t, {}, MOST_FACES)) {
-        std::vector<Tets::Face> faces;
-        for (const auto& [u, i] : mesh_.rim()) faces.push_back(mesh_.T[u].face(i));
-        double now = 1, nearest = INFINITE;
-        for (const int u : mesh_.cavity()) now = std::min(now, quality_[u]);
-        for (const Tets::Face& f : faces)
-            for (const int w : f) nearest = std::min(nearest, norm(mesh_.at(w) - start));
-        const double unit = 1 / nearest;
-        const auto local = [&](int w) { return unit * (mesh_.at(w) - start); };
-        umbrella_.clear();
-        for (const Tets::Face& f : faces) umbrella_.add(local(f[0]), local(f[1]), local(f[2]));
-        Point3 best;
-        double low = umbrella_.cost(best, Goal::Worst, 0, INFINITE), step = 0.85;
-        for (int k = 0; k < 60 && step > 0.005; ++k) {
-            const Point3 p = best + stepOf(mesh_.dice, step);
-            const double x = umbrella_.cost(p, Goal::Worst, 0, low);
-            step *= x < low ? 1.2 : 0.88;
-            if (!(x < low)) continue;
-            low = x;
-            best = p;
+        if (settle(v)) return finish();
+    } else if (quality_[t] < FLAT) {
+        // Its middle is on the surface, or so close to it that a vertex there makes no sense.
+        for (const Link link : mesh_.T[t].n) {
+            if (link.isLocked()) continue;
+            mesh_.move(v, middleOf(link.tet()));
+            if (mesh_.dig(v, link.tet(), {t}, MOST_FACES) && settle(v)) return finish();
         }
-        mesh_.move(v, start + nearest * best);
-        if (1 / low > 1.1 * now + 1e-6 && seesAll(mesh_, faces, v)) {
-            mesh_.fill(v);
-            noteCreated();
-            h_.resize(mesh_.V.size());
-            smoothed_.resize(mesh_.V.size(), NONE);
-            h_[v] = h;
-            return true;
+        // Perhaps there are several flat ones on top of each other.
+        Point3 normal;
+        double reach = 0;
+        for (int i = 0; i < 4; ++i) {
+            const auto [x, y, z] = mesh_.T[t].face(i);
+            const Point3 a = mesh_.at(x), n = cross(mesh_.at(y) - a, mesh_.at(z) - a);
+            if (norm(n) > norm(normal)) normal = n;
+            reach = std::max(reach, norm(a - middle));
         }
+        normal = 1 / norm(normal) * normal;
+        const auto canJoin = [&](const Tets::Face& f) {
+            return quality(mesh_.at(f[0]), mesh_.at(f[1]), mesh_.at(f[2]), mesh_.at(v)) > FLAT;
+        };
+        for (double height = 0.5 * reach; height > 1e-4 * reach; height *= 0.4)
+            for (const double side : {height, -height}) {
+                mesh_.move(v, middle + side * normal);
+                if (mesh_.clear({t}, canJoin, MOST_FACES) && settle(v)) return finish();
+            }
     }
     mesh_.popVertex();
     return false;
+}
+
+/// Moves a new vertex to the best place in the cavity that has been made for it, and fills that if
+/// this is worth it.
+bool Improver::settle(int v)
+{
+    const Point3 start = mesh_.at(v);
+    std::vector<Tets::Face> faces;
+    for (const auto& [u, i] : mesh_.rim()) faces.push_back(mesh_.T[u].face(i));
+    double now = 1, nearest = INFINITE;
+    for (const int u : mesh_.cavity()) now = std::min(now, quality_[u]);
+    for (const Tets::Face& f : faces)
+        for (const int w : f) nearest = std::min(nearest, norm(mesh_.at(w) - start));
+    const double unit = 1 / nearest;
+    const auto local = [&](int w) { return unit * (mesh_.at(w) - start); };
+    umbrella_.clear();
+    for (const Tets::Face& f : faces) umbrella_.add(local(f[0]), local(f[1]), local(f[2]));
+    Point3 best;
+    double low = umbrella_.cost(best, Goal::Worst, 0, INFINITE), step = 0.85;
+    for (int k = 0; k < 60 && step > 0.005; ++k) {
+        const Point3 p = best + stepOf(mesh_.dice, step);
+        const double x = umbrella_.cost(p, Goal::Worst, 0, low);
+        step *= x < low ? 1.2 : 0.88;
+        if (!(x < low)) continue;
+        low = x;
+        best = p;
+    }
+    mesh_.move(v, start + nearest * best);
+    // In a thin solid there would soon be many more, but not better ones.
+    const bool isWorthIt = 1 / low > 1.1 * now + 1e-6 && (1 / low > 1e-3 || now < 1e-6);
+    if (!isWorthIt || !seesAll(mesh_, faces, v)) return false;
+    mesh_.fill(v);
+    return true;
 }
 
 double Improver::nearest(int v)
@@ -362,10 +409,20 @@ void Improver::swapAll()
     }
 }
 
-/// Tries everything that could make a tetrahedron better.
+/// Tries everything that could make some bad tetrahedra better.
+void Improver::repair(const std::vector<int>& bad, bool canAdd)
+{
+    // If a solid is thin compared to the triangles of its surface, most are bad and stay so. Then
+    // only the worst are worth another vertex.
+    const double limit = 3 * bad.size() < mesh_.count() ? GOOD : BAD;
+    for (const int t : bad)
+        if (mesh_.isUsed(t) && quality_[t] < GOOD) repair(t, canAdd && quality_[t] < limit);
+}
+
 void Improver::repair(int t, bool canAdd)
 {
-    if (failures_[t].count >= MOST_FAILURES || isUnchanged(t, failures_[t].clock)) return;
+    if (failures_[t].count >= mostFailures(quality_[t]) || isUnchanged(t, failures_[t].clock))
+        return;
     std::vector<int> free;
     for (const int v : mesh_.T[t].v)
         if (mesh_.V[v].isMovable()) free.push_back(v);
@@ -381,7 +438,7 @@ void Improver::repair(int t, bool canAdd)
 void Improver::run(int rounds)
 {
     std::vector<int> bad;
-    for (int round = 0; round < rounds; ++round) {
+    for (int round = 0; round < std::min(rounds, MOST_ROUNDS); ++round) {
         for (int v = 0; v < int(mesh_.V.size()); ++v)
             if (mesh_.V[v].isMovable()) smooth(v, 6, Goal::Mean);
         swapAll();
@@ -389,13 +446,16 @@ void Improver::run(int rounds)
             for (int v = 0; v < int(mesh_.V.size()); ++v)
                 if (mesh_.V[v].isMovable() && nearest(v) < 0.6 * h_[v]) deleteVertex(v, 0.05);
         bad = worstFirst(GOOD);
-        for (const int t : bad)
-            if (mesh_.isUsed(t) && quality_[t] < GOOD) repair(t, round > 0);
+        repair(bad, round > 0);
     }
     if (rounds <= 0) return;
     // From here on only the places around bad ones matter.
     for (int round = 0; round < LOCAL_ROUNDS && !bad.empty(); ++round) {
+        const double before = double(bad.size());
         bad = worstFirst(GOOD);
+        // If a solid is thin compared to the triangles of its surface, most stay bad.
+        const double many = std::max(1000.0, 0.05 * double(mesh_.count()));
+        if (double(bad.size()) > std::max(0.95 * before, many)) break;
         const std::vector<int> vertices = verticesAround(bad);
         for (const int v : vertices) smooth(v, 6, Goal::Mean);
         for (const int v : vertices) {
@@ -403,8 +463,7 @@ void Improver::run(int rounds)
             for (const int t : around)
                 if (quality_[t] < SWAP && mesh_.isUsed(t)) swap(t);
         }
-        for (const int t : bad)
-            if (mesh_.isUsed(t) && quality_[t] < GOOD) repair(t, true);
+        repair(bad, true);
     }
 }
 

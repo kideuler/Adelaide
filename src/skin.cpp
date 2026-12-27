@@ -127,64 +127,6 @@ void removeFlat(Skin& skin)
     skin.given.resize(kept);
 }
 
-/// Cuts all edges in two that are too long, and their pieces, and the edges that this adds. Whether
-/// an edge is cut depends on nothing but the edge, so the facets still fit together.
-void cutLongEdges(Skin& skin, const Sizes& sizes)
-{
-    std::vector<double> h;
-    for (const Point3& p : skin.points) h.push_back(sizes(p));
-    constexpr int SHORT = -2; // the edge stays as it is
-    Table<2> middles;
-    middles.reserve(2 * skin.facets.size());
-    const auto middleOf = [&](int a, int b) {
-        if (const int known = middles[sorted(a, b)]; known != NONE) return known;
-        const Point3 p = 0.5 * skin.points[a] + 0.5 * skin.points[b];
-        const double length = norm(skin.points[b] - skin.points[a]), most = std::min(h[a], h[b]);
-        const double here = length > most ? most : sizes(p);
-        int& middle = middles.add(sorted(a, b), SHORT);
-        if (!(length > std::min(most, here))) return middle;
-        middle = int(skin.points.size());
-        skin.points.push_back(p);
-        skin.source.push_back(NONE);
-        h.push_back(sizes(p));
-        return middle;
-    };
-    std::vector<Facet> cut, todo;
-    std::vector<int> given;
-    for (std::size_t g = 0; g < skin.facets.size(); ++g) {
-        todo.push_back(skin.facets[g]);
-        while (!todo.empty()) {
-            const Facet f = todo.back();
-            todo.pop_back();
-            // The longest edge first: then no angle gets much smaller than those that are there.
-            double longest = 0;
-            int first = NONE, middle = NONE;
-            for (const auto& [a, b] : edgesOf(f)) {
-                const double length = norm(skin.points[b] - skin.points[a]);
-                if (!(length > longest)) continue;
-                const int m = middleOf(a, b);
-                if (m == SHORT) continue;
-                longest = length;
-                first = a;
-                middle = m;
-            }
-            if (first == NONE) {
-                cut.push_back(f);
-                given.push_back(skin.given[g]);
-                continue;
-            }
-            if (cut.size() > MOST_FACETS) failTooMany(double(cut.size()), sizes.cause());
-            Facet one = turned(f, first), two = one;
-            one.b = middle;
-            two.a = middle;
-            todo.push_back(two);
-            todo.push_back(one);
-        }
-    }
-    skin.facets = std::move(cut);
-    skin.given = std::move(given);
-}
-
 /// What two facets with the same corners say together.
 Facet merged(const Skin& skin, int g, int k, Interior rule)
 {
@@ -311,6 +253,9 @@ Skin tidied(const Mesh2D& surface)
 Skin skinOf(const Mesh2D& surface, Interior rule)
 {
     Skin skin = tidied(surface);
+    const auto isPoint = [&](Point3 p) { return norm(p - skin.points[0]) < 1 / HUGE_LENGTH; };
+    if (std::all_of(skin.points.begin(), skin.points.end(), isPoint))
+        throw Error(ErrorCode::WrongLoops, "the surface encloses no volume: it is a point");
     mergeCopies(skin, rule);
     if (skin.facets.empty())
         throw Error(ErrorCode::WrongLoops, "the facets do not enclose a solid");
@@ -373,46 +318,5 @@ void requireNoCrossings(const Skin& skin)
 }
 
 } // namespace detail
-
-Mesh2D splitLongEdges(const Mesh2D& surface, const SizeField& h)
-{
-    using namespace detail;
-    const PlainArithmetic plain;
-    validate(surface);
-    Skin skin = tidied(surface);
-    const auto triangles = [&] {
-        std::vector<std::array<Point3, 3>> all;
-        for (const Facet& f : skin.facets)
-            all.push_back({skin.points[f.a], skin.points[f.b], skin.points[f.c]});
-        return all;
-    };
-    Sizes sizes(h, triangles());
-    double largest = 0, area = 0;
-    for (const Point3& p : skin.points)
-        largest = std::max({largest, std::abs(p.x), std::abs(p.y), std::abs(p.z)});
-    if (sizes.isUniform()) requireExact(largest, sizes({}));
-    for (const auto& [a, b, c] : triangles()) area += 0.5 * norm(cross(b - a, c - a));
-    for (int round = 0; round <= MOST_ROUNDS; ++round) {
-        requireFew(sizes.isUniform() ? countTriangles(area, sizes({})) : sizes.expected());
-        const std::size_t before = skin.facets.size();
-        cutLongEdges(skin, sizes);
-        if (sizes.isUniform() || skin.facets.size() == before) break;
-        sizes.lookAgain(triangles()); // now h may turn out to be smaller somewhere
-    }
-
-    Mesh2D fine{surface.points, {}};
-    std::vector<int> index;
-    for (std::size_t v = 0; v < skin.points.size(); ++v) {
-        index.push_back(skin.source[v] == NONE ? int(fine.points.size()) : skin.source[v]);
-        if (skin.source[v] == NONE) fine.points.push_back(skin.points[v]);
-    }
-    for (Facet f : skin.facets) {
-        f.a = index[f.a];
-        f.b = index[f.b];
-        f.c = index[f.c];
-        fine.facets.push_back(f);
-    }
-    return fine;
-}
 
 } // namespace adelaide

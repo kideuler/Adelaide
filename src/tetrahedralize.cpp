@@ -62,7 +62,7 @@ Spacing spacingOf(const Skin& skin)
 
 /// The part of a mesh that is inside, with the sizes there. The first vertices are the points of
 /// the surface.
-Volume inside(const Tets& mesh, const std::vector<Region>& regions, const std::vector<double>& h,
+Volume inside(const Tets& mesh, const std::vector<Region3>& regions, const std::vector<double>& h,
               std::size_t points)
 {
     Volume volume;
@@ -89,7 +89,7 @@ Volume inside(const Tets& mesh, const std::vector<Region>& regions, const std::v
 
 /// Checks a mesh without using anything that was needed to make it, apart from the tetrahedra and
 /// their regions. Returns what is wrong, or nullptr.
-const char* audit(const Skin& skin, const Tets& mesh, const std::vector<Region>& regions)
+const char* audit(const Skin& skin, const Tets& mesh, const std::vector<Region3>& regions)
 {
     Table<3> facetAt, open;
     facetAt.reserve(skin.facets.size());
@@ -128,8 +128,8 @@ const char* audit(const Skin& skin, const Tets& mesh, const std::vector<Region>&
     for (std::size_t g = 0; g < uses.size(); ++g) {
         const Facet& f = skin.facets[g];
         const auto [behind, front] = uses[g];
-        const bool isWall = (behind != NONE) != (front != NONE);
-        if (f.w == 0 ? isWall : !isWall || (behind != NONE) != (f.w > 0))
+        const bool isSolidBehind = f.w >= 0, isSolidInFront = f.w <= 0;
+        if ((behind != NONE) != isSolidBehind || (front != NONE) != isSolidInFront)
             return "a triangle of the surface is missing";
         if ((behind != NONE && regions[behind].matID != f.matBehind) ||
             (front != NONE && regions[front].matID != f.matFront))
@@ -138,7 +138,7 @@ const char* audit(const Skin& skin, const Tets& mesh, const std::vector<Region>&
     return nullptr;
 }
 
-TetMesh output(const Skin& skin, const Tets& mesh, const std::vector<Region>& regions,
+TetMesh output(const Skin& skin, const Tets& mesh, const std::vector<Region3>& regions,
                const std::vector<double>& h)
 {
     TetMesh out;
@@ -185,7 +185,6 @@ TetMesh output(const Skin& skin, const Tets& mesh, const std::vector<Region>& re
         out.matID.push_back(regions[mesh.T[t].region].matID);
     }
     for (Facet f : skin.facets) {
-        if (index[f.a] == NONE || index[f.b] == NONE || index[f.c] == NONE) continue;
         f.a = index[f.a];
         f.b = index[f.b];
         f.c = index[f.c];
@@ -213,7 +212,7 @@ TetMesh tetrahedralize(const Mesh2D& surface, const SizeField& h, const Options&
         try {
             Tets mesh = enclose(skin, seed);
             Skin result = skin;
-            const std::vector<Region> regions = findRegions(mesh, result, options.interior);
+            const std::vector<Region3> regions = findRegions(mesh, result, options.interior);
             for (Vertex& v : mesh.V) // nothing outside needs a better place
                 if (v.kind == Kind::Helper && v.tet != NONE &&
                     !regions[mesh.T[v.tet].region].isInside)

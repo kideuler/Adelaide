@@ -32,6 +32,8 @@ add_executable(adelaide_tests
     surface_random_test.cpp
     surface_robustness_test.cpp
     surface_test.cpp
+    tetrahedralize_random_test.cpp
+    tetrahedralize_test.cpp
     tets_test.cpp
     triangulate_test.cpp)
 target_include_directories(adelaide_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)

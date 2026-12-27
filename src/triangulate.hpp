@@ -39,6 +39,10 @@ void requireFew(double triangles, const std::string& cause = "h");
 /// For each point the first one in the same place, which may be the point itself.
 std::vector<int> weld(const std::vector<Point3>& points, double tolerance);
 
+/// Cuts the segments into pieces that are as long as they are to be. Adds the places to `surprises`
+/// from which h grows much faster than it seemed.
+Mesh1D cutSegments(const Mesh1D& boundary, const Sizes& sizes, std::vector<Sample>& surprises);
+
 /// Throws OpenBoundary if the segments do not form closed loops.
 void requireClosedLoops(const Mesh1D& mesh, Interior rule);
 
@@ -50,7 +54,8 @@ std::vector<std::array<Point3, 3>> trianglesIn(const Mesh1D& boundary, const Siz
                                                std::optional<double> cadTolerance = {});
 
 /// adelaide::triangulate with sizes that need no more changes. `cadTolerance` as in trianglesIn.
+/// `count` is about how many triangles there will be, if the sizes are for more than this domain.
 TriMesh triangulate(const Mesh1D& boundary, const Sizes& sizes, const Options& options,
-                    std::optional<double> cadTolerance = {});
+                    std::optional<double> cadTolerance = {}, std::optional<double> count = {});
 
 } // namespace adelaide::detail

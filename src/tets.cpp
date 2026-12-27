@@ -373,6 +373,7 @@ bool Tets::replace(const std::vector<int>& old, const std::vector<Corners>& fres
 bool Tets::dig(int p, int t, const std::vector<int>& force, std::size_t most)
 {
     const int in = newStamp(), out = in + 1;
+    vanishing_.clear();
     cavity_.assign(1, t);
     T[t].mark = in;
     for (const int u : force)
@@ -505,6 +506,39 @@ bool Tets::dropHidden(std::vector<int>& beside, std::size_t base)
     return true;
 }
 
+bool Tets::clear(const std::vector<int>& tets, const std::function<bool(const Face&)>& canJoin,
+                 std::size_t most)
+{
+    const int in = newStamp();
+    cavity_ = tets;
+    for (const int t : tets) T[t].mark = in;
+    const auto isInside = [&](Link link) { return !link.isLocked() && T[link.tet()].mark == in; };
+    for (std::size_t k = 0; k < cavity_.size(); ++k)
+        for (int i = 0; i < 4; ++i) {
+            const Link link = T[cavity_[k]].n[i];
+            if (isInside(link) || canJoin(T[cavity_[k]].face(i))) continue;
+            if (link.isLocked() || cavity_.size() >= most) return false;
+            T[link.tet()].mark = in;
+            cavity_.push_back(link.tet());
+        }
+    rim_.clear();
+    for (const int t : cavity_)
+        for (int i = 0; i < 4; ++i) {
+            if (isInside(T[t].n[i])) continue;
+            rim_.push_back({t, i});
+            for (const int v : T[t].face(i)) vertexMark_[v] = in;
+        }
+    vanishing_.clear();
+    for (const int t : cavity_)
+        for (const int v : T[t].v) {
+            if (vertexMark_[v] == in) continue;
+            if (!V[v].isMovable()) return false;
+            vertexMark_[v] = in;
+            vanishing_.push_back(v);
+        }
+    return true;
+}
+
 void Tets::fill(int p)
 {
     // Until all is joined, the old link of a face at the rim tells which new one is there.
@@ -547,6 +581,10 @@ void Tets::fill(int p)
     }
     ++clock;
     for (const int t : cavity_) release(t);
+    for (const int v : vanishing_) {
+        V[v].tet = NONE;
+        move(v, V[v].p); // the exact position does not matter any more
+    }
     for (const int t : created_)
         for (int j = 0; j < 3; ++j) touch(T[t].v[j]);
     touch(p);

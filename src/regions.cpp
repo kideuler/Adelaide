@@ -15,7 +15,7 @@ bool isAlike(const Tets::Face& f, const Facet& facet)
 
 } // namespace
 
-std::vector<Region> findRegions(Tets& mesh, Skin& skin, Interior rule)
+std::vector<Region3> findRegions(Tets& mesh, Skin& skin, Interior rule)
 {
     std::vector<Facet>& facets = skin.facets;
     constexpr int UNSEEN = -1;
@@ -33,7 +33,7 @@ std::vector<Region> findRegions(Tets& mesh, Skin& skin, Interior rule)
     int corner = 0;
     while (mesh.V[corner].kind != Kind::Box) ++corner;
     std::vector<Start> starts{{mesh.V[corner].tet, 0}};
-    std::vector<Region> regions;
+    std::vector<Region3> regions;
     std::vector<std::array<int, 2>> sides(facets.size(), {NONE, NONE}); // regions behind, in front
     std::vector<int> todo;
     for (std::size_t s = 0; s < starts.size(); ++s) {
@@ -98,11 +98,15 @@ std::vector<Region> findRegions(Tets& mesh, Skin& skin, Interior rule)
     }
 
     bool isEmpty = true;
-    for (const Region& r : regions) isEmpty = isEmpty && !r.isInside;
+    for (const Region3& r : regions) isEmpty = isEmpty && !r.isInside;
     if (isEmpty) throw Error(ErrorCode::WrongLoops, "the facets do not enclose a solid");
+    std::size_t kept = 0;
     for (std::size_t g = 0; g < facets.size(); ++g) {
-        const Region &behind = regions[sides[g][0]], &front = regions[sides[g][1]];
-        Facet& f = facets[g];
+        const Region3 &behind = regions[sides[g][0]], &front = regions[sides[g][1]];
+        if (!behind.isInside && !front.isInside) continue; // a wall outside
+        Facet& f = facets[kept];
+        f = facets[g];
+        skin.given[kept++] = skin.given[g];
         f.matBehind = behind.matID;
         f.matFront = front.matID;
         if (rule == Interior::Left) continue;
@@ -112,6 +116,8 @@ std::vector<Region> findRegions(Tets& mesh, Skin& skin, Interior rule)
             std::swap(f.matBehind, f.matFront);
         }
     }
+    facets.resize(kept);
+    skin.given.resize(kept);
     return regions;
 }
 

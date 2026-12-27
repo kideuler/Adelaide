@@ -584,7 +584,10 @@ void Sizes::lookAtMesh()
     const MeshFunction& mesh = *h_->mesh_;
     raiseSmallest(mesh.triangles());
     raiseSmallest(mesh.tets());
-    if (mesh.tets().empty()) return look(mesh.triangles(), true);
+    if (mesh.tets().empty()) {
+        look(mesh.triangles(), true);
+        return;
+    }
     std::vector<Sample> found;
     for (const MeshFunction::Tetrahedron& t : mesh.tets()) {
         for (const Sample& s : t)
@@ -608,31 +611,36 @@ Sizes::Sizes(const SizeField& h, Volume solid, const std::vector<Sample>& surfac
     fixed_ = surface;
     fixedTree_ = BoxTree(fixed_, [&](const Sample& s) { return Box{s.p, s.p, -s.value / fall()}; });
     addSources(surface);
+    raiseSmallest(solid);
     if (!h.function_) {
+        if (h.number_ < smallest_)
+            throw Error(ErrorCode::InvalidInput,
+                        "h is too small for coordinates as large as these");
         // No size is below these. So if there is room for so many tetrahedra, that is all to know.
         double size = h.number_, volume = 0;
         for (const Sample& s : fixed_) size = std::min(size, s.value);
         for (std::size_t k = 0; k < solid.size(); ++k) volume += Tetrahedra::contentOf(solid[k]);
         expected_ = countTets(volume, size);
         if (expected_ < 0.1 * MOST_TETS) return;
-    } else {
-        raiseSmallest(solid);
-        if (h.mesh_) lookAtMesh();
+    } else if (h.mesh_) {
+        lookAtMesh();
     }
     for (std::size_t v = solid.fixed; v < solid.vertices.size(); ++v)
         solid.vertices[v].value = (*this)(solid.vertices[v].p);
     expected_ = Look<Tetrahedra>(*this, solid, false).guess();
 }
 
-void Sizes::lookAgain(const std::vector<std::array<Point3, 3>>& domain, std::vector<Sample> sources)
+bool Sizes::lookAgain(const std::vector<std::array<Point3, 3>>& domain, std::vector<Sample> sources)
 {
     if (!sources.empty()) addSources(std::move(sources));
-    if (domain.empty()) return;
+    if (domain.empty()) return false;
+    bool hasFound = false;
     if (h_->function_)
-        look(samples(domain), false);
+        hasFound = look(samples(domain), false);
     else if (!isUniform())
         expected_ = Look<Triangles>(*this, samples(domain), true).guess();
     expected_ = std::max(expected_, double(domain.size()));
+    return hasFound;
 }
 
 bool Sizes::lookAgain(Volume mesh)
@@ -671,8 +679,9 @@ Sizes::samples(const std::vector<std::array<Point3, 3>>& domain) const
     return corners;
 }
 
-/// Lowers the sizes where h grows too fast in these triangles.
-void Sizes::look(const std::vector<std::array<Sample, 3>>& domain, bool isLinear)
+/// Lowers the sizes where h grows too fast in these triangles. Returns whether there was such a
+/// place.
+bool Sizes::look(const std::vector<std::array<Sample, 3>>& domain, bool isLinear)
 {
     // What a look finds makes the sizes smaller around it. So the next one takes smaller steps
     // there and can find more, for example the rest of a thin line. Mostly the third finds nothing.
@@ -680,9 +689,10 @@ void Sizes::look(const std::vector<std::array<Sample, 3>>& domain, bool isLinear
         Look<Triangles> look(*this, domain, isLinear);
         look.run();
         expected_ = look.count;
-        if (look.found.empty()) return;
+        if (look.found.empty()) return pass > 0;
         addSources(std::move(look.found));
     }
+    return true;
 }
 
 void Sizes::addSources(std::vector<Sample> found)

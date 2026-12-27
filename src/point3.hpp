@@ -4,6 +4,7 @@
 #include "adelaide/adelaide.hpp"
 
 #include <cmath>
+#include <tuple>
 
 namespace adelaide::detail {
 
@@ -21,5 +22,8 @@ inline Point3 cross(Point3 a, Point3 b)
 {
     return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
 }
+
+/// An order that does not depend on how the points are numbered.
+inline bool before(Point3 a, Point3 b) { return std::tie(a.x, a.y, a.z) < std::tie(b.x, b.y, b.z); }
 
 } // namespace adelaide::detail

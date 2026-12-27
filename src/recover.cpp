@@ -308,17 +308,42 @@ bool Recovery::swapEdgeOff(int a, int b, int t, int x, int y, int slack)
 {
     mesh_.ring(x, y, t, ring_, LARGEST_RING);
     if (!ring_.isClosed || ring_.isLocked) return false;
-    int now = cutsEdge(a, b, x, y, ring_.v.data(), 3);
-    for (const int v : ring_.v) now += facesCut(a, b, x, y, v) == 1;
-    const auto triangle = [&](int p, int q, int s) {
-        if (side(p, q, s, y) <= 0 || side(p, s, q, x) <= 0) return NEVER;
-        return double(facesCut(a, b, p, q, s) == 1);
+    // The same signs are needed again and again: on which side the line passes an edge.
+    constexpr int UNKNOWN = 2;
+    std::array<std::array<signed char, LARGEST_RING + 2>, LARGEST_RING + 2> known;
+    for (auto& row : known) row.fill(UNKNOWN);
+    slot_.resize(mesh_.V.size());
+    slot_[x] = LARGEST_RING;
+    slot_[y] = LARGEST_RING + 1;
+    for (std::size_t k = 0; k < ring_.v.size(); ++k) slot_[ring_.v[k]] = int(k);
+    const auto passes = [&](int p, int q) {
+        const int i = slot_[p], j = slot_[q];
+        if (known[i][j] == UNKNOWN) {
+            const bool isJoined = p == a || p == b || q == a || q == b;
+            known[i][j] = (signed char)(isJoined ? 0 : side(a, b, p, q));
+            known[j][i] = (signed char)(-known[i][j]);
+        }
+        return int(known[i][j]);
+    };
+    const auto cutsFace = [&](int p, int q, int s) { // through the inside
+        const int u = passes(p, q);
+        return u != 0 && passes(q, s) == u && passes(s, p) == u &&
+               side(p, q, s, a) * side(p, q, s, b) < 0;
     };
     // At most two vertices of the ring are in one plane with xy.
-    const int others[] = {x, y, ring_.v[0], ring_.v[1], ring_.v[2]};
+    const std::array<int, 5> others{ring_.v[0], ring_.v[1], ring_.v[2], x, y};
+    const auto cutsLine = [&](int p, int q, int number) {
+        return passes(p, q) == 0 && cutsEdge(a, b, p, q, others.data(), number);
+    };
+
+    int now = cutsLine(x, y, 3);
+    for (const int v : ring_.v) now += cutsFace(x, y, v);
+    const auto triangle = [&](int p, int q, int s) {
+        if (side(p, q, s, y) <= 0 || side(p, s, q, x) <= 0) return NEVER;
+        return double(cutsFace(p, q, s));
+    };
     const auto diagonal = [&](int p, int q) {
-        return double((facesCut(a, b, p, q, x) == 1) + (facesCut(a, b, p, q, y) == 1) +
-                      cutsEdge(a, b, p, q, others, 5));
+        return double(cutsFace(p, q, x) + cutsFace(p, q, y) + cutsLine(p, q, 5));
     };
     return removeEdge(mesh_, x, y, t, now + slack, triangle, diagonal, sum);
 }

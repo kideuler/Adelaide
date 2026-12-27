@@ -32,6 +32,7 @@ add_library(adelaide
     src/predicates.cpp
     src/predicates3.cpp
     src/recover.cpp
+    src/refine.cpp
     src/regions.cpp
     src/sheet.cpp
     src/sizes.cpp

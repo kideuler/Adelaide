@@ -1,8 +1,9 @@
-// Adelaide: triangle meshes of planar domains and of surfaces by an advancing-front Delaunay
-// method.
+// Adelaide: triangle meshes of planar domains and of surfaces, and tetrahedra for solids, by an
+// advancing-front Delaunay method.
 //
-// Start from a 1D mesh, from a surface that is given as a function of two parameters, or from CAD
-// faces with adelaide/occt.hpp.
+// Triangles start from a 1D mesh, from a surface that is given as a function of two parameters, or
+// from CAD faces. Tetrahedra start from the triangles of the surface, or from CAD solids. For CAD
+// see adelaide/occt.hpp.
 // The method is described in docs/algorithm.md.
 #pragma once
 
@@ -160,10 +161,11 @@ Interpolation interpolate(const TetMesh& mesh, const std::vector<double>& values
 ///     triangulate(boundary, interpolate(mesh, sizes)); // sizes at the points of another mesh
 ///
 /// The function must be positive in the domain, and may be infinite where any length will do. It is
-/// called some 10 times per triangle, and never for a place outside the domain. (If a surface is
-/// curved, some places are a little beside it.) The places that it is asked for are up to h apart,
-/// but no more than a tenth of the domain. So a spot in which h is much smaller than around it can
-/// be missed if it is tiny: let h grow with the distance from there instead of jumping.
+/// called some 10 times per triangle or tetrahedron, and never for a place outside the domain. (If
+/// a surface is curved, some places are a little beside it.) The places that it is asked for are up
+/// to h apart, but no more than a tenth of the domain. So a spot in which h is much smaller than
+/// around it can be missed if it is tiny: let h grow with the distance from there instead of
+/// jumping.
 class SizeField {
 public:
     SizeField(double h) : number_(h) {}
@@ -175,8 +177,8 @@ public:
     {}
 
     /// How much longer than its neighbours an edge may be, about. Where the function grows faster,
-    /// the edges are shorter than it says. This keeps the triangles in good shape. Infinity turns
-    /// it off.
+    /// the edges are shorter than it says. This keeps the elements in good shape. Infinity turns it
+    /// off.
     double maxGrowth = 1.3;
 
 private:
@@ -241,13 +243,13 @@ struct Patch {
 /// 3 for v = v1 and 4 for u = u0.
 Mesh1D rectangle(double u0, double u1, double v0, double v1);
 
-/// How the domain follows from the segments of a 1D mesh.
+/// How the domain follows from the segments of a 1D mesh, or a solid from the facets of a 2D mesh.
 enum class Interior {
-    /// From the direction of the segments, see Segment::w. The normal follows from it too.
+    /// From their directions, see Segment::w and Facet::w. The normal of a 1D mesh follows too.
     Left,
-    /// Directions are ignored: a region is inside if an odd number of loops encloses it. Without
-    /// Options::normal the normal points up (+z), or for a vertical plane towards +y, or +x if
-    /// the plane is x = const.
+    /// Directions are ignored: a region is inside if an odd number of loops encloses it, or of
+    /// closed surfaces. Without Options::normal the normal of a 1D mesh points up (+z), or for a
+    /// vertical plane towards +y, or +x if the plane is x = const.
     EvenOdd,
 };
 
@@ -282,12 +284,12 @@ struct Options {
 
 enum class ErrorCode {
     InvalidInput,   ///< h is not positive or far too small, or an index or another number is wrong.
-    OpenBoundary,   ///< The segments do not form closed loops, or change direction on the way.
+    OpenBoundary,   ///< The segments or facets are not closed, or change direction on the way.
     NotPlanar,      ///< A point of a 1D mesh is too far from the plane.
-    Crossing,       ///< Segments cross or overlap, or CAD faces touch without a common edge.
-    WrongLoops,     ///< The loops do not enclose a domain, for example if one runs the wrong way.
+    Crossing,       ///< Segments or facets cross, or CAD faces touch without a common edge.
+    WrongLoops,     ///< They do not enclose anything, for example if some face the wrong way.
     SamplingFailed, ///< A surface jumps or folds back on itself, or a CAD edge is broken.
-    WrongMaterials, ///< No segments separate two materials, or one is given for the outside.
+    WrongMaterials, ///< Nothing separates two materials, or one is given for the outside.
     TooCoarse,      ///< The triangles are too large for the bends of a surface.
     NoRoom,         ///< Parts of the surface of a solid are too close to each other.
 };
@@ -341,17 +343,20 @@ TriMesh triangulate(const Patch& patch, const SizeField& h, const Options& optio
 TriMesh triangulate(const std::vector<Patch>& patches, const SizeField& h,
                     const Options& options = {});
 
-/// Cuts every edge that is longer than h into pieces, and with them the triangles. The old points
-/// keep their indices, and the pieces of a triangle have its face number and its materials.
+/// Cuts every edge that is longer than h into pieces of at most h, and replaces the triangles that
+/// have such edges by smaller ones with edges of about h. The old points keep their indices, and
+/// the new triangles have the face number and the materials of the one that they are in.
 ///
-/// This does not make bad triangles better. Triangles that are flat are left out, and those beside
-/// them are cut to fit.
+/// Thin triangles stay as thin as they are. Flat ones are left out, and those beside them are cut
+/// to fit.
 Mesh2D splitLongEdges(const Mesh2D& surface, const SizeField& h);
 
 /// Fills a solid with tetrahedra whose edges are about h long.
 ///
 /// The triangles of its surface are kept as they are. Beside them the edges are as long as theirs,
-/// and farther inside they become h. How fast that may be is up to SizeField::maxGrowth.
+/// and farther inside they become h. How fast that may be is up to SizeField::maxGrowth. So for
+/// good tetrahedra the triangles should have good shapes and edges of about h. A surface that is
+/// only too coarse can be refined with splitLongEdges.
 TetMesh tetrahedralize(const Mesh2D& surface, const SizeField& h, const Options& options = {});
 
 } // namespace adelaide

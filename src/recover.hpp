@@ -119,7 +119,9 @@ private:
     void sweep();
     void makeRoom();
     bool peel(int v);
-    void unflatten();
+    bool replant(int v);
+    void unflatten(const std::vector<int>& vertices);
+    std::vector<int> around(std::vector<int> vertices, int edges) const;
     bool swapFlat(int t);
     void shake(int v);
     void snap();
@@ -138,11 +140,13 @@ private:
     std::unordered_map<int, std::vector<int>> chains_; // vertices along edges that are in pieces
     Tets::Face wing_{NONE, NONE, NONE}; // the plane of a facet that is there for a moment only
     std::vector<int> helpers_;
-    std::vector<int> tried_; // for each vertex the time at which refill has failed
+    std::vector<int> placed_; // for each vertex the time at which place was tried last
+    std::vector<int> tried_;  // for each vertex the time at which refill has failed
 
     // Work space
     Crossed crossed_;
     Tets::Ring ring_;
+    std::vector<int> slot_; // for the vertices of a ring their place in it
     std::vector<int> visited_, todo_;
     int visit_ = 0;
     Shell shell_;
