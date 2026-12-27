@@ -85,6 +85,7 @@ const char* nameOf(ErrorCode code)
     case ErrorCode::SamplingFailed: return "SamplingFailed";
     case ErrorCode::WrongMaterials: return "WrongMaterials";
     case ErrorCode::TooCoarse: return "TooCoarse";
+    case ErrorCode::NoRoom: return "NoRoom";
     }
     return "";
 }
@@ -93,11 +94,14 @@ const char* nameOf(ErrorCode code)
 {
     const Object error = check(PyObject_CallFunction(errorType, "s", e.what()));
     const Object code = check(PyUnicode_FromString(nameOf(e.code())));
-    const Object edges = check(PyList_New(0));
-    for (const int edge : e.edges())
-        check(PyList_Append(edges.get(), check(PyLong_FromLong(edge)).get()));
     check(PyObject_SetAttrString(error.get(), "code", code.get()));
-    check(PyObject_SetAttrString(error.get(), "edges", edges.get()));
+    for (const auto& [name, numbers] :
+         {std::pair("edges", &e.edges()), std::pair("facets", &e.facets())}) {
+        const Object list = check(PyList_New(0));
+        for (const int k : *numbers)
+            check(PyList_Append(list.get(), check(PyLong_FromLong(k)).get()));
+        check(PyObject_SetAttrString(error.get(), name, list.get()));
+    }
     PyErr_SetObject(errorType, error.get());
     throw Raised();
 }
@@ -130,7 +134,8 @@ struct Box {
     T value;
 };
 
-/// The type of Box<T> in Python. For Point3 and Segment it is that of a tuple with names instead.
+/// The type of Box<T> in Python. For Point3, Segment and Facet it is that of a tuple with names
+/// instead.
 template <class T>
 PyTypeObject* typeOf = nullptr;
 
@@ -325,6 +330,17 @@ Segment segmentFrom(PyObject* object, const std::string& name)
     return s;
 }
 
+Facet facetFrom(PyObject* object, const std::string& name)
+{
+    Facet f;
+    const Object row(PySequence_Tuple(object));
+    if (!row || !PyArg_ParseTuple(row.get(), "iii|iiii", &f.a, &f.b, &f.c, &f.face, &f.w,
+                                  &f.matBehind, &f.matFront))
+        explain(name + " must have three to seven integers: (a, b, c, face, w, matBehind, "
+                       "matFront)");
+    return f;
+}
+
 double numberFrom(PyObject* object, const std::string& rule)
 {
     const double number = PyFloat_AsDouble(object);
@@ -490,23 +506,44 @@ auto compute(bool usesPython, const Run& run)
 
 const double MAX_GROWTH = SizeField(1).maxGrowth;
 
+Interior interiorFrom(const std::string& name)
+{
+    if (name == "EvenOdd") return Interior::EvenOdd;
+    if (name != "Left")
+        fail(PyExc_ValueError, "interior must be 'Left' or 'EvenOdd', not '%s'", name.c_str());
+    return Interior::Left;
+}
+
 // ---- Functions ----
 
-PyObject* newMesh1D(PyTypeObject*, PyObject* arguments, PyObject* named)
+/// Reads two lists: the points of a mesh, and what joins them.
+template <class Mesh, class Part>
+PyObject* newMesh(PyObject* arguments, PyObject* named, const char* format, const char* parts,
+                  std::vector<Part> Mesh::*member, Part (*partFrom)(PyObject*, const std::string&))
 {
     return guarded([&] {
-        PyObject *points, *segments;
-        parse(arguments, named, "OO:Mesh1D", {"points", "segments"}, &points, &segments);
+        PyObject *points, *others;
+        parse(arguments, named, format, {"points", parts}, &points, &others);
         const char kind[] = "a list or an array";
-        Mesh1D mesh;
+        Mesh mesh;
         forEach(points, "points", kind, [&](PyObject* point, const std::string& name) {
             mesh.points.push_back(pointFrom(point, name));
         });
-        forEach(segments, "segments", kind, [&](PyObject* segment, const std::string& name) {
-            mesh.segments.push_back(segmentFrom(segment, name));
+        forEach(others, parts, kind, [&](PyObject* part, const std::string& name) {
+            (mesh.*member).push_back(partFrom(part, name));
         });
         return box(std::move(mesh));
     });
+}
+
+PyObject* newMesh1D(PyTypeObject*, PyObject* arguments, PyObject* named)
+{
+    return newMesh(arguments, named, "OO:Mesh1D", "segments", &Mesh1D::segments, segmentFrom);
+}
+
+PyObject* newMesh2D(PyTypeObject*, PyObject* arguments, PyObject* named)
+{
+    return newMesh(arguments, named, "OO:Mesh2D", "facets", &Mesh2D::facets, facetFrom);
 }
 
 PyObject* splitLongSegments(PyObject*, PyObject* arguments, PyObject* named)
@@ -642,10 +679,7 @@ PyObject* triangulate(PyObject*, PyObject* arguments, PyObject* named)
               &domain, &h, &maxGrowth, &interior, &normal, &options.smoothingSweeps,
               &options.planeTolerance, &options.maxHalvings, &options.maxTurn, &keepSegments);
         options.keepSegments = keepSegments != 0;
-        if (interior == std::string("EvenOdd"))
-            options.interior = Interior::EvenOdd;
-        else if (interior != std::string("Left"))
-            fail(PyExc_ValueError, "interior must be 'Left' or 'EvenOdd', not '%s'", interior);
+        options.interior = interiorFrom(interior);
         if (normal != Py_None) options.normal = pointFrom(normal, "normal");
 
         const Size size = sizeFrom(h, maxGrowth);
@@ -689,19 +723,67 @@ PyObject* triangulate(PyObject*, PyObject* arguments, PyObject* named)
     });
 }
 
+/// Calls run(surface) for a Mesh2D or a TriMesh.
+template <class Run>
+PyObject* withSurface(PyObject* surface, const Run& run)
+{
+    if (is<Mesh2D>(surface)) return run(valueOf<Mesh2D>(surface));
+    if (is<TriMesh>(surface)) return run(Mesh2D(valueOf<TriMesh>(surface)));
+    fail(PyExc_TypeError, "surface must be a Mesh2D or a TriMesh, not %s",
+         Py_TYPE(surface)->tp_name);
+}
+
+PyObject* splitLongEdges(PyObject*, PyObject* arguments, PyObject* named)
+{
+    return guarded([&] {
+        PyObject *object, *h;
+        double maxGrowth = MAX_GROWTH;
+        parse(arguments, named, "OO|$d:splitLongEdges", {"surface", "h", "maxGrowth"}, &object, &h,
+              &maxGrowth);
+        const Size size = sizeFrom(h, maxGrowth);
+        return withSurface(object, [&](const Mesh2D& surface) {
+            return box(compute(size.usesPython,
+                               [&] { return adelaide::splitLongEdges(surface, size.h); }));
+        });
+    });
+}
+
+PyObject* tetrahedralize(PyObject*, PyObject* arguments, PyObject* named)
+{
+    return guarded([&] {
+        PyObject *object, *h;
+        double maxGrowth = MAX_GROWTH;
+        const char* interior = "Left";
+        Options options;
+        parse(arguments, named, "OO|$dsi:tetrahedralize",
+              {"surface", "h", "maxGrowth", "interior", "improvementRounds"}, &object, &h,
+              &maxGrowth, &interior, &options.improvementRounds);
+        options.interior = interiorFrom(interior);
+        const Size size = sizeFrom(h, maxGrowth);
+        return withSurface(object, [&](const Mesh2D& surface) {
+            return box(compute(size.usesPython,
+                               [&] { return adelaide::tetrahedralize(surface, size.h, options); }));
+        });
+    });
+}
+
 PyObject* interpolate(PyObject*, PyObject* arguments, PyObject* named)
 {
     return guarded([&] {
         PyObject *mesh, *object;
-        parse(arguments, named, "O!O:interpolate", {"mesh", "values"}, typeOf<TriMesh>, &mesh,
-              &object);
+        parse(arguments, named, "OO:interpolate", {"mesh", "values"}, &mesh, &object);
+        if (!is<TriMesh>(mesh) && !is<TetMesh>(mesh))
+            fail(PyExc_TypeError, "mesh must be a TriMesh or a TetMesh, not %s",
+                 Py_TYPE(mesh)->tp_name);
         std::vector<double> values;
         forEach(object, "values", "a list or an array",
                 [&](PyObject* value, const std::string& name) {
                     values.push_back(numberFrom(value, name + " must be a number"));
                 });
-        return box(
-            compute(false, [&] { return adelaide::interpolate(valueOf<TriMesh>(mesh), values); }));
+        return box(compute(false, [&] {
+            return is<TetMesh>(mesh) ? adelaide::interpolate(valueOf<TetMesh>(mesh), values)
+                                     : adelaide::interpolate(valueOf<TriMesh>(mesh), values);
+        }));
     });
 }
 
@@ -718,7 +800,8 @@ PyObject* evaluate(PyObject* self, PyObject* arguments, PyObject* named)
 // ---- The module ----
 
 const char MODULE[] =
-    R"(Triangle meshes of planar domains and of surfaces, by an advancing-front Delaunay method.
+    R"(Triangle meshes of planar domains and of surfaces, and tetrahedra for solids, by an
+advancing-front Delaunay method.
 
     import adelaide
     import numpy as np
@@ -732,6 +815,11 @@ const char MODULE[] =
     pipe = adelaide.Patch(lambda u, v: (np.cos(u), np.sin(u), v),
                           adelaide.rectangle(0, 2 * np.pi, 0, 5))
     mesh = adelaide.triangulate(pipe, 0.1)
+
+    corners = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    surface = adelaide.Mesh2D(corners, facets=[(0, 2, 1), (0, 1, 3), (1, 2, 3), (2, 0, 3)])
+    mesh = adelaide.tetrahedralize(adelaide.splitLongEdges(surface, 0.1), 0.1)
+    tets = np.array(mesh.tets)
 
 h is the wanted length of the edges: a number, a function of the position, or what interpolate
 returns. A function gets as many arguments as it needs: x and y, or x, y and z, or a point p with
@@ -750,6 +838,18 @@ integers can follow: edge, w, matLeft and matRight. w is 1, or -1 if the domain 
 0 for a line inside the domain. The others are 0 where you do not give them: a number of yours for
 the segment, and the materials on its left and on its right.)";
 
+const char MESH_2D[] = R"(Mesh2D(points, facets)
+--
+
+The surface of a solid, and walls in it. Lists or arrays will do.
+
+points: (x, y, z).
+facets: (a, b, c), the indices of three points. Seen from outside of the solid they run
+counter-clockwise. Up to four more integers can follow: face, w, matBehind and matFront. w is 1, or
+-1 if the solid is in front of the triangle, or 0 for a wall inside the solid. The others are 0
+where you do not give them: a number of yours for the triangle, and the materials behind it and in
+front of it.)";
+
 const char PATCH[] = R"(Patch(surface, boundary, matID=0)
 --
 
@@ -767,6 +867,11 @@ The boundary of a rectangle in the (u, v) plane, for a Patch. The number `edge` 
 for v = v0, 2 for u = u1, 3 for v = v1 and 4 for u = u0.)";
 
 const char TRI_MESH[] = R"(A triangle mesh, made by triangulate.
+
+Its arrays are read-only. numpy.array copies them, numpy.asarray does not. They also work like a
+list, of numbers or of tuples.)";
+
+const char TET_MESH[] = R"(A mesh of tetrahedra, made by tetrahedralize.
 
 Its arrays are read-only. numpy.array copies them, numpy.asarray does not. They also work like a
 list, of numbers or of tuples.)";
@@ -796,11 +901,31 @@ const char SPLIT[] = R"(splitLongSegments($module, boundary, h, *, maxGrowth=1.3
 Cuts every segment that is longer than h into pieces of at most h. Returns a Mesh1D, in which the
 old points keep their indices.)";
 
+const char TETRAHEDRALIZE[] =
+    R"(tetrahedralize($module, surface, h, *, maxGrowth=1.3, interior='Left', improvementRounds=4)
+--
+
+Fills a solid with tetrahedra whose edges are about h long. Returns a TetMesh.
+
+surface: a Mesh2D, or a closed TriMesh. Its triangles are kept as they are, so their edges should be
+about h long, too.
+h: a number, a function of the position, or what interpolate returns.
+maxGrowth: how much longer than its neighbours an edge may be, about.
+interior: 'EvenOdd' ignores the direction of the triangles.
+improvementRounds: how often all tetrahedra get better shapes. 0 turns that off.)";
+
+const char SPLIT_EDGES[] = R"(splitLongEdges($module, surface, h, *, maxGrowth=1.3)
+--
+
+Cuts every edge of a Mesh2D or a TriMesh that is longer than h, and the triangles beside it. Returns
+a Mesh2D, in which the old points keep their indices.)";
+
 const char INTERPOLATE[] = R"(interpolate($module, mesh, values)
 --
 
-The function that has these values at the points of the mesh and is linear in its triangles. Use it
-as h for the next mesh, or call it to carry your results over: f(x, y).)";
+The function that has these values at the points of a TriMesh or TetMesh and is linear in its
+triangles or tetrahedra. Use it as h for the next mesh, or call it to carry your results over:
+f(x, y, z=0).)";
 
 const char READ_FACES[] = R"(readFaces($module, path)
 --
@@ -816,12 +941,18 @@ segments are at most h long.)";
 const char ERROR[] = R"(Why there is no mesh.
 
 code: one of 'InvalidInput', 'OpenBoundary', 'NotPlanar', 'Crossing', 'WrongLoops',
-'SamplingFailed', 'WrongMaterials' and 'TooCoarse'.
-edges: the number `edge` of the segments that the message is about.)";
+'SamplingFailed', 'WrongMaterials', 'TooCoarse' and 'NoRoom'.
+edges: the number `edge` of the segments that the message is about.
+facets: the indices of the facets that the message is about.)";
 
 PyGetSetDef mesh1DArrays[] = {{"points", get<Mesh1D, &Mesh1D::points>, nullptr, "x, y, z", nullptr},
                               {"segments", get<Mesh1D, &Mesh1D::segments>, nullptr,
                                "a, b, edge, w, matLeft, matRight", nullptr},
+                              {}};
+
+PyGetSetDef mesh2DArrays[] = {{"points", get<Mesh2D, &Mesh2D::points>, nullptr, "x, y, z", nullptr},
+                              {"facets", get<Mesh2D, &Mesh2D::facets>, nullptr,
+                               "a, b, c, face, w, matBehind, matFront", nullptr},
                               {}};
 
 PyGetSetDef patchMembers[] = {
@@ -857,6 +988,22 @@ PyGetSetDef triMeshArrays[] = {
      "The edge length that was wanted at every point. Change it and see interpolate", nullptr},
     {}};
 
+PyGetSetDef tetMeshArrays[] = {
+    {"points", get<TetMesh, &TetMesh::points>, nullptr,
+     "x, y, z: first the points of the surface in their old order, then the new ones", nullptr},
+    {"tets", get<TetMesh, &TetMesh::tets>, nullptr,
+     "Four indices of points for each. The first three run counter-clockwise if seen from the last",
+     nullptr},
+    {"matID", get<TetMesh, &TetMesh::matID>, nullptr,
+     "The material of every tetrahedron, 0 if none is given", nullptr},
+    {"facets", get<TetMesh, &TetMesh::facets>, nullptr,
+     "The triangles of the surface in the mesh: a, b, c, face, w, matBehind, matFront", nullptr},
+    {"source", get<TetMesh, &TetMesh::source>, nullptr,
+     "For every point its index in the surface, or -1 if it is new", nullptr},
+    {"h", get<TetMesh, &TetMesh::h>, nullptr,
+     "The edge length that was wanted at every point. Change it and see interpolate", nullptr},
+    {}};
+
 PyCFunction withNames(PyCFunctionWithKeywords function)
 {
     return reinterpret_cast<PyCFunction>(reinterpret_cast<void (*)()>(function));
@@ -865,6 +1012,8 @@ PyCFunction withNames(PyCFunctionWithKeywords function)
 PyMethodDef functions[] = {
     {"triangulate", withNames(triangulate), METH_VARARGS | METH_KEYWORDS, TRIANGULATE},
     {"splitLongSegments", withNames(splitLongSegments), METH_VARARGS | METH_KEYWORDS, SPLIT},
+    {"tetrahedralize", withNames(tetrahedralize), METH_VARARGS | METH_KEYWORDS, TETRAHEDRALIZE},
+    {"splitLongEdges", withNames(splitLongEdges), METH_VARARGS | METH_KEYWORDS, SPLIT_EDGES},
     {"interpolate", withNames(interpolate), METH_VARARGS | METH_KEYWORDS, INTERPOLATE},
     {"rectangle", withNames(rectangle), METH_VARARGS | METH_KEYWORDS, RECTANGLE},
 #ifdef ADELAIDE_WITH_OCCT
@@ -921,6 +1070,8 @@ PyMODINIT_FUNC PyInit_adelaide()
         addRow<Point3>(module.get(), "adelaide.Point3", {"x", "y", "z"});
         addRow<Segment>(module.get(), "adelaide.Segment",
                         {"a", "b", "edge", "w", "matLeft", "matRight"});
+        addRow<Facet>(module.get(), "adelaide.Facet",
+                      {"a", "b", "c", "face", "w", "matBehind", "matFront"});
         addType<Array>(module.get(), "adelaide.Array", ARRAY,
                        {noNew,
                         {Py_sq_length, slot(lengthOf)},
@@ -930,6 +1081,8 @@ PyMODINIT_FUNC PyInit_adelaide()
                         {Py_bf_getbuffer, slot(lend)}});
         addType<Mesh1D>(module.get(), "adelaide.Mesh1D", MESH_1D,
                         {{Py_tp_new, slot(newMesh1D)}, {Py_tp_getset, mesh1DArrays}});
+        addType<Mesh2D>(module.get(), "adelaide.Mesh2D", MESH_2D,
+                        {{Py_tp_new, slot(newMesh2D)}, {Py_tp_getset, mesh2DArrays}});
         addType<PythonPatch>(module.get(), "adelaide.Patch", PATCH,
                              {{Py_tp_new, slot(newPatch)},
                               {Py_tp_getset, patchMembers},
@@ -937,6 +1090,8 @@ PyMODINIT_FUNC PyInit_adelaide()
                              Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC);
         addType<TriMesh>(module.get(), "adelaide.TriMesh", TRI_MESH,
                          {noNew, {Py_tp_getset, triMeshArrays}});
+        addType<TetMesh>(module.get(), "adelaide.TetMesh", TET_MESH,
+                         {noNew, {Py_tp_getset, tetMeshArrays}});
         addType<Interpolation>(module.get(), "adelaide.Interpolation", INTERPOLATION,
                                {noNew, {Py_tp_call, slot(evaluate)}});
 #ifdef ADELAIDE_WITH_OCCT

@@ -57,6 +57,29 @@ def isClosed(mesh):
     return len(edges) == len(set(edges)) and {(b, a) for a, b in edges} == set(edges)
 
 
+def cube(*more):
+    """The surface of a cube with sides of 1, and more facets."""
+    points = [(x, y, z) for z in (0, 1) for x, y in [(0, 0), (1, 0), (1, 1), (0, 1)]]
+    sides = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+    facets = [t for a, b, c, d in sides for t in [(a, b, c), (a, c, d)]]
+    return adelaide.Mesh2D(points, [*facets, *more])
+
+
+def volumeOfTets(mesh, matID=None):
+    """Of all tetrahedra, or of those with this matID."""
+    points = list(mesh.points)
+    total = 0
+    for tet, material in zip(mesh.tets, mesh.matID):
+        if matID in (None, material):
+            a, b, c, d = (points[v] for v in tet)
+            (ax, ay, az), (bx, by, bz), (cx, cy, cz) = (
+                (p.x - d.x, p.y - d.y, p.z - d.z) for p in (a, b, c))
+            part = (ax * (cy * bz - cz * by) + ay * (cz * bx - cx * bz) + az * (cx * by - cy * bx)) / 6
+            assert part > 0
+            total += part
+    return total
+
+
 class Triangulate(unittest.TestCase):
     def test_number(self):
         mesh = adelaide.triangulate(square(0.1), 0.1)
@@ -235,6 +258,99 @@ class Surfaces(unittest.TestCase):
     def test_arrays(self):
         patch = adelaide.Patch(lambda u, v: np.array(sphere(u, v)), self.WHOLE)
         self.assertTrue(isClosed(adelaide.triangulate(patch, 0.3)))
+
+
+class Solids(unittest.TestCase):
+    def test_number(self):
+        surface = adelaide.splitLongEdges(cube(), 0.2)
+        self.assertGreater(len(surface.facets), 300)
+        mesh = adelaide.tetrahedralize(surface, 0.2)
+        self.assertAlmostEqual(volumeOfTets(mesh), 1)
+        self.assertGreater(len(mesh.tets), 1000)
+        self.assertLess(len(mesh.tets), 2500)
+        self.assertEqual(len(mesh.matID), len(mesh.tets))
+        self.assertEqual(len(mesh.h), len(mesh.points))
+        self.assertEqual(list(mesh.points)[:len(surface.points)], list(surface.points))
+        self.assertEqual(list(mesh.facets), list(surface.facets))
+        self.assertEqual(mesh.source[0], 0)
+        self.assertEqual(mesh.source[-1], -1)
+
+    def test_lambda(self):
+        def h(x, y, z):
+            return 0.05 + 0.3 * z
+
+        mesh = adelaide.tetrahedralize(adelaide.splitLongEdges(cube(), h), h)
+        self.assertAlmostEqual(volumeOfTets(mesh), 1)
+        low = sum(p.z < 0.2 for p in mesh.points)
+        self.assertGreater(low, 5 * sum(p.z > 0.8 for p in mesh.points))
+        with self.assertRaises(ZeroDivisionError):
+            adelaide.tetrahedralize(cube(), lambda p: 1 / 0)
+
+    def test_surface_of_a_patch(self):
+        surface = adelaide.triangulate(adelaide.Patch(sphere, Surfaces.WHOLE, 7), 0.25)
+        mesh = adelaide.tetrahedralize(surface, 0.25)
+        self.assertAlmostEqual(volumeOfTets(mesh), volume(surface))
+        self.assertEqual({f.face for f in mesh.facets}, {7})
+        self.assertEqual(len(mesh.facets), len(surface.triangles))
+
+    def test_materials(self):
+        # A diagonal wall: a, b, c, face, w, matBehind, matFront
+        surface = cube((0, 2, 6, 5, 0, 1, 2), (0, 6, 4, 5, 0, 1, 2))
+        mesh = adelaide.tetrahedralize(surface, 0.3)
+        self.assertAlmostEqual(volumeOfTets(mesh, 1), 0.5)
+        self.assertAlmostEqual(volumeOfTets(mesh, 2), 0.5)
+        walls = [f for f in mesh.facets if f.w == 0]
+        self.assertEqual({f.face for f in walls}, {5})
+
+    def test_interpolate(self):
+        mesh = adelaide.tetrahedralize(cube(), 0.3)
+        f = adelaide.interpolate(mesh, [p.x + 2 * p.y - p.z for p in mesh.points])
+        self.assertAlmostEqual(f(0.3, 0.4, 0.2), 0.9)
+        h = adelaide.interpolate(mesh, [0.1 + 0.2 * p.x for p in mesh.points])
+        finer = adelaide.tetrahedralize(adelaide.splitLongEdges(cube(), h), h)
+        self.assertGreater(len(finer.tets), 3 * len(mesh.tets))
+
+    def test_options(self):
+        facets = [(b, a, c) if k % 3 else (a, b, c)
+                  for k, (a, b, c, *_) in enumerate(cube().facets)]
+        with self.assertRaises(adelaide.Error):
+            adelaide.tetrahedralize(adelaide.Mesh2D(cube().points, facets), 0.5)
+        mesh = adelaide.tetrahedralize(adelaide.Mesh2D(cube().points, facets), 0.5,
+                                       interior="EvenOdd", improvementRounds=0, maxGrowth=1.5)
+        self.assertAlmostEqual(volumeOfTets(mesh), 1)
+
+    def test_error(self):
+        with self.assertRaises(adelaide.Error) as caught:
+            adelaide.tetrahedralize(cube((0, 2, 6, 0, 0), (1, 2, 7, 0, 0)), 1)
+        self.assertEqual(caught.exception.code, "Crossing")
+        self.assertEqual(sorted(caught.exception.facets), [12, 13])
+        with self.assertRaises(adelaide.Error) as caught:
+            adelaide.tetrahedralize(adelaide.Mesh2D(cube().points, list(cube().facets)[1:]), 1)
+        self.assertEqual(caught.exception.code, "OpenBoundary")
+        for surface, h in [(square(1), 1), (cube(), "1"), (None, 1)]:
+            with self.assertRaises(TypeError):
+                adelaide.tetrahedralize(surface, h)
+        with self.assertRaises(TypeError):
+            adelaide.Mesh2D([(0, 0, 0)], [(0, 1)])
+
+    @unittest.skipUnless(hasattr(adelaide, "readFaces"), "built without Open CASCADE")
+    def test_surface_of_faces(self):
+        rod = [(face, k) for k, face in enumerate(adelaide.readFaces(HERE / "rod.brep"), 1)]
+        mesh = adelaide.tetrahedralize(adelaide.triangulate(rod, 0.2), 0.2)
+        self.assertAlmostEqual(volumeOfTets(mesh), 2 * math.pi, delta=0.05)
+        self.assertEqual({f.face for f in mesh.facets}, {1, 2, 3})
+
+    @unittest.skipUnless(np, "needs NumPy")
+    def test_numpy(self):
+        mesh = adelaide.tetrahedralize(cube(), 0.3)
+        points, tets, facets = (np.array(a) for a in (mesh.points, mesh.tets, mesh.facets))
+        self.assertEqual((tets.shape, tets.dtype), ((len(mesh.tets), 4), np.int32))
+        self.assertEqual(facets.shape, (12, 7))
+        a, b, c, d = (points[tets[:, i]] for i in range(4))
+        volumes = np.einsum("ij,ij->i", a - d, np.cross(c - d, b - d)) / 6
+        self.assertAlmostEqual(volumes.sum(), 1)
+        same = adelaide.tetrahedralize(adelaide.Mesh2D(np.array(cube().points), facets), 0.3)
+        self.assertTrue((np.array(same.tets) == tets).all())
 
 
 class Arrays(unittest.TestCase):

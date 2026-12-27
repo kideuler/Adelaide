@@ -2,8 +2,7 @@
 // advancing-front Delaunay method.
 //
 // Triangles start from a 1D mesh, from a surface that is given as a function of two parameters, or
-// from CAD faces. Tetrahedra start from the triangles of the surface, or from CAD solids. For CAD
-// see adelaide/occt.hpp.
+// from CAD faces, see adelaide/occt.hpp. Tetrahedra start from the triangles of the surface.
 // The method is described in docs/algorithm.md.
 #pragma once
 
