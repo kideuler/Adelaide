@@ -240,7 +240,8 @@ TetMesh tetrahedralize(const Mesh2D& surface, const SizeField& h, const Options&
                 if (isFull && !hasLearned) break;
                 mesh = empty;
             }
-            Improver(mesh, regions, at).run(options.improvementRounds);
+            if (options.improvementRounds > 0)
+                Improver(mesh, regions, at).run(options.improvementRounds);
             if (const char* const fault = audit(result, mesh, regions)) throw Stuck(fault);
             return output(result, mesh, regions, at);
         } catch (const Stuck& e) {

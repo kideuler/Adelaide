@@ -137,14 +137,15 @@ bool Recovery::replant(int v)
     }
     const int fresh = mesh_.addVertex(start, Kind::Helper);
     const auto isSeen = [&](const Tets::Face& f) { return mesh_.orient(f, fresh) > 0; };
-    const double least = 1e-17 * norm(mesh_.at(v));
+    const Point3 near = mesh_.at(v);
+    const double least = 1e-17 * norm(near);
     for (int k = walls.empty() ? 1 : 0; k < 30; ++k) {
         // First away from these, then towards any place around
         const Point3 way = k == 0 ? Point3{} : 1 / reach * somewhere(star, start);
         for (double height = reach; height > least; height *= 0.4) {
             Point3 step = height * way;
             if (k == 0 && !climb(walls, height, step)) continue;
-            mesh_.move(fresh, rounded(start + step));
+            mesh_.move(fresh, near + step);
             if (!mesh_.clear(star, isSeen, 1000)) continue;
             mesh_.fill(fresh);
             helpers_.push_back(fresh);

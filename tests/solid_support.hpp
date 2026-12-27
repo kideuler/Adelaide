@@ -498,7 +498,7 @@ inline void checkSolid(const Mesh2D& surface, const TetMesh& mesh, double volume
 }
 
 /// mesh.h must not grow much faster than this, apart from what the surface dictates.
-inline void checkGrowth(const TetMesh& mesh, double slope)
+inline void checkGrowth(const TetMesh& mesh, double slope, double exceptions = 0.01)
 {
     SCOPED_TRACE("checkGrowth");
     std::size_t steep = 0, all = 0;
@@ -511,7 +511,7 @@ inline void checkGrowth(const TetMesh& mesh, double slope)
             steep += std::max(mesh.h[a], mesh.h[b]) >
                      1.3 * std::min(mesh.h[a], mesh.h[b]) + slope * edge;
         }
-    EXPECT_LE(double(steep), 0.01 * double(all) + 15);
+    EXPECT_LE(double(steep), exceptions * double(all) + 15);
 }
 
 /// Whether the meshes are the same up to the last bit.

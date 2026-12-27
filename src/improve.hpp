@@ -66,6 +66,7 @@ private:
     bool settle(int v);
     double nearest(int v);
     void swapAll();
+    bool areTooMany(const std::vector<int>& bad) const;
     void repair(const std::vector<int>& bad, bool canAdd);
     void repair(int t, bool canAdd);
 

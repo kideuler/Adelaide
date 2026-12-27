@@ -229,8 +229,9 @@ TEST(RandomTetrahedra, ThinLayers)
 }
 
 /// Functions of all kinds. The solid has about the size 1 and is around the origin.
-std::function<double(Point3)> anySize(Random& random)
+std::function<double(Point3)> anySize(Random& random, bool& isNoise)
 {
+    isNoise = false;
     const auto x = [&] { return random.number(-1, 1); };
     const Point3 c{x(), x(), x()}, d{x(), x(), x()}, n = 1 / norm(d) * d;
     const double slope = random.size(0.05, 1), h = random.size(0.1, 1),
@@ -245,7 +246,8 @@ std::function<double(Point3)> anySize(Random& random)
             return h * std::pow(low / h, 0.5 + 0.5 * std::sin(6 * dot(p, n) / h));
         };
     default:
-        return [=](Point3 p) { // nothing but noise
+        isNoise = true;
+        return [=](Point3 p) {
             return h * std::pow(low / h, 0.5 + 0.5 * std::sin(1e5 * dot(p, n) / h));
         };
     }
@@ -256,12 +258,14 @@ TEST(RandomTetrahedra, Sizes)
     runCases(24, [](Random& random) {
         double low = 0;
         const Mesh2D shape = anyShape(random, low);
-        SizeField h = anySize(random);
+        bool isNoise = false;
+        SizeField h = anySize(random, isNoise);
         h.maxGrowth = random.oneOf<double>({1.15, 1.3, 1.6});
         const Mesh2D surface = random.oneIn(4) ? shape : splitLongEdges(shape, h);
         const TetMesh mesh = tetrahedralize(surface, h);
         checkSolid(surface, mesh, volumeOf(surface));
-        checkGrowth(mesh, std::max(h.maxGrowth - 1, 0.3));
+        // Between the places where it was asked for, nobody knows the size.
+        checkGrowth(mesh, std::max(h.maxGrowth - 1, 0.3), isNoise ? 0.05 : 0.01);
     });
 }
 

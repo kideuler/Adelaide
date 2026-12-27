@@ -409,12 +409,17 @@ void Improver::swapAll()
     }
 }
 
+/// If a solid is thin compared to the triangles of its surface, or if these are thin, many are bad
+/// and stay so.
+bool Improver::areTooMany(const std::vector<int>& bad) const
+{
+    return bad.size() > std::max<std::size_t>(1000, mesh_.count() / 20);
+}
+
 /// Tries everything that could make some bad tetrahedra better.
 void Improver::repair(const std::vector<int>& bad, bool canAdd)
 {
-    // If a solid is thin compared to the triangles of its surface, most are bad and stay so. Then
-    // only the worst are worth another vertex.
-    const double limit = 3 * bad.size() < mesh_.count() ? GOOD : BAD;
+    const double limit = areTooMany(bad) ? BAD : GOOD; // for what is worth another vertex
     for (const int t : bad)
         if (mesh_.isUsed(t) && quality_[t] < GOOD) repair(t, canAdd && quality_[t] < limit);
 }
@@ -448,14 +453,11 @@ void Improver::run(int rounds)
         bad = worstFirst(GOOD);
         repair(bad, round > 0);
     }
-    if (rounds <= 0) return;
     // From here on only the places around bad ones matter.
     for (int round = 0; round < LOCAL_ROUNDS && !bad.empty(); ++round) {
         const double before = double(bad.size());
         bad = worstFirst(GOOD);
-        // If a solid is thin compared to the triangles of its surface, most stay bad.
-        const double many = std::max(1000.0, 0.05 * double(mesh_.count()));
-        if (double(bad.size()) > std::max(0.95 * before, many)) break;
+        const bool isLast = areTooMany(bad) && double(bad.size()) > 0.95 * before;
         const std::vector<int> vertices = verticesAround(bad);
         for (const int v : vertices) smooth(v, 6, Goal::Mean);
         for (const int v : vertices) {
@@ -463,6 +465,7 @@ void Improver::run(int rounds)
             for (const int t : around)
                 if (quality_[t] < SWAP && mesh_.isUsed(t)) swap(t);
         }
+        if (isLast) break;
         repair(bad, true);
     }
 }

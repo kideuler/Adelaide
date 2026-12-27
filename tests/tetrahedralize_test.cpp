@@ -121,6 +121,27 @@ TEST(Tetrahedralize, TwistedPrisms)
         }
 }
 
+// The same if the ends are so close to each other that there is only one number between them for z,
+// or none.
+TEST(Tetrahedralize, NoRoom)
+{
+    const auto after = [](double x) { return std::nextafter(x, 1e300); };
+    const auto between = [](double low, double high) {
+        return mapped(prism(3, 0.5 * PI / 3),
+                      [&](Point3 p) { return Point3{p.x, p.y, p.z == 0 ? low : high}; });
+    };
+    for (const double low : {1.0, 1e-3, -1000.0}) {
+        SCOPED_TRACE(low);
+        const Mesh2D surface = between(low, after(after(low)));
+        const TetMesh mesh = tetrahedralize(surface, 10);
+        checkSolid(surface, mesh, volumeOf(surface));
+        ASSERT_EQ(mesh.points.size(), 7u);
+        EXPECT_EQ(mesh.points[6].z, after(low));
+    }
+    expectError(ErrorCode::NoRoom, "too close to each other",
+                [&] { tetrahedralize(between(1, after(1)), 10); });
+}
+
 TEST(Tetrahedralize, SidesInAnyDirection)
 {
     // The points of a side that is turned are in one plane only up to rounding errors. Tetrahedra
