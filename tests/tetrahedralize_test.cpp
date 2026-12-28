@@ -3,6 +3,7 @@
 #include "solid_support.hpp"
 
 #include <limits>
+#include <utility>
 
 using namespace adelaide;
 
@@ -236,8 +237,49 @@ TEST(Tetrahedralize, NewPointsKeepTheirDistance)
             for (const auto& t : mesh.tets)
                 for (const auto& [i, j] : detail::EDGE)
                     if (mesh.source[t[i]] == -1 || mesh.source[t[j]] == -1) {
-                        EXPECT_GT(length(mesh.points[t[i]], mesh.points[t[j]]), 0.05 * h);
+                        EXPECT_GT(length(mesh.points[t[i]], mesh.points[t[j]]), 0.015 * h);
                     }
+        }
+}
+
+/// The edge from corner i of facet f to the next one gets a point, at a share of its length.
+Mesh2D splitEdge(Mesh2D surface, int f, int i, double share)
+{
+    const Facet of = surface.facets[f];
+    const std::array corners{of.a, of.b, of.c};
+    const int a = corners[i], b = corners[(i + 1) % 3], v = int(surface.points.size());
+    surface.points.push_back(surface.points[a] + share * (surface.points[b] - surface.points[a]));
+    const std::vector<Facet> old = std::exchange(surface.facets, {});
+    for (const Facet& q : old) {
+        const auto has = [&](int k) { return q.a == k || q.b == k || q.c == k; };
+        const auto addWithout = [&](int k) {
+            surface.facets.push_back(q);
+            Facet& r = surface.facets.back();
+            (r.a == k ? r.a : r.b == k ? r.b : r.c) = v;
+        };
+        if (has(a) && has(b))
+            addWithout(a), addWithout(b);
+        else
+            surface.facets.push_back(q);
+    }
+    return surface;
+}
+
+// At some of these needles there were once angles 20 times smaller than at the others. A new point
+// was only looked for around the middle of a bad tetrahedron, not close to the short edge.
+TEST(Tetrahedralize, NeedlesOnTheSurface)
+{
+    for (const double h : {0.5, 0.3})
+        for (const double share : {1e-2, 3e-3, 1e-3, 3e-4}) {
+            const Mesh2D smooth = fineBlock(h);
+            Random random(1);
+            for (int k = 0; k < 20; ++k) {
+                const int f = random.below(int(smooth.facets.size()));
+                const Mesh2D surface = splitEdge(smooth, f, random.below(3), share);
+                const TetMesh mesh = tetrahedralize(surface, h);
+                checkSolid(surface, mesh, 1);
+                EXPECT_GT(measure(mesh).minAngle, std::min(2.0, 350 * share));
+            }
         }
 }
 
@@ -720,8 +762,6 @@ TEST(SolidSizes, LargeTrianglesOnThinShapes)
         }
 }
 
-// The larger sizes beside large triangles were once taken for a growth of h. Then this gave other
-// tetrahedra than the number, and worse ones.
 // Their size was once 0. So the tetrahedra around them became smaller and smaller, and the mesh
 // could not tell the next h.
 TEST(SolidSizes, PointsWithoutTriangles)
@@ -745,6 +785,8 @@ TEST(SolidSizes, PointsWithoutTriangles)
     }
 }
 
+// The larger sizes beside large triangles were once taken for a growth of h. Then this gave other
+// tetrahedra than the number, and worse ones.
 TEST(SolidSizes, FunctionThatIsTheSameEverywhere)
 {
     for (const double coarse : {2.0, 0.5, 0.2}) {

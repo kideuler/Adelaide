@@ -5,6 +5,7 @@
 #include "swaps.hpp"
 #include "tets.hpp"
 
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -63,6 +64,7 @@ private:
     bool swap(int t);
     bool hasManyFaces(int v) const;
     bool deleteVertex(int v, double slack);
+    std::optional<Point3> besideNeedle(int t, Point3 middle, double h);
     bool addVertex(int t);
     bool settle(int v, double h);
     double nearest(int v);

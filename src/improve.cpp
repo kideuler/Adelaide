@@ -30,8 +30,9 @@ constexpr std::size_t MOST_FACES = 100;
 
 /// The share of h that a vertex keeps as its distance to all others. Without it, where a point of
 /// the input nearly touches a wall, one after the other would end up on the way into the gap
-/// between the two, closer and closer to each other.
-constexpr double APART = 0.1;
+/// between the two, closer and closer to each other. With 0.1 some flat tetrahedra in narrow places
+/// of coarse solids could not be repaired.
+constexpr double APART = 0.05;
 
 /// Whether no corner of these faces is so close to p.
 bool hasNoneWithin(double distance, const Tets& mesh, const std::vector<Tets::Face>& faces,
@@ -307,6 +308,25 @@ bool Improver::deleteVertex(int v, double slack)
     return true;
 }
 
+/// Where to put a vertex into tetrahedron t if its shortest edge belongs to a needle of the
+/// surface: only if it is close to this edge, the angles at the needle are not tiny.
+std::optional<Point3> Improver::besideNeedle(int t, Point3 middle, double h)
+{
+    const auto& c = mesh_.T[t].v;
+    int a = NONE, b = NONE;
+    double length = INFINITE;
+    for (const auto& [i, j] : EDGE) {
+        const double x = norm(mesh_.at(c[i]) - mesh_.at(c[j]));
+        if (x < length) length = x, a = c[i], b = c[j];
+    }
+    const Point3 start = 0.5 * (mesh_.at(a) + mesh_.at(b));
+    const double away = 2 * std::max(APART * h, length), whole = norm(middle - start);
+    if (!(away < 0.5 * whole)) return {};
+    mesh_.ring(a, b, t, ring_, LARGEST_RING);
+    if (!ring_.isLocked) return {}; // not on the surface
+    return start + away / whole * (middle - start);
+}
+
 /// Puts a vertex into the middle of a tetrahedron, and then to the best place near it.
 bool Improver::addVertex(int t)
 {
@@ -327,6 +347,10 @@ bool Improver::addVertex(int t)
     };
     if (mesh_.dig(v, t, {{}, MOST_FACES})) {
         if (settle(v, h)) return finish();
+        if (const std::optional<Point3> place = besideNeedle(t, middle, h)) {
+            mesh_.move(v, *place);
+            if (mesh_.dig(v, t, {{}, MOST_FACES}) && settle(v, h)) return finish();
+        }
     } else if (quality_[t] < FLAT) {
         // Its middle is on the surface, or so close to it that a vertex there makes no sense.
         for (const Link link : mesh_.T[t].n) {
@@ -377,14 +401,16 @@ bool Improver::settle(int v, double h)
     for (int k = 0; k < 60 && step > 0.005; ++k) {
         const Point3 p = best + stepOf(mesh_.dice, step);
         const double x = umbrella_.cost(p, Goal::Worst, 0, low);
-        step *= x < low ? 1.2 : 0.88;
-        if (!(x < low)) continue;
+        const bool isBetter =
+            x < low && hasNoneWithin(APART * h, mesh_, faces, start + nearest * p);
+        step *= isBetter ? 1.2 : 0.88;
+        if (!isBetter) continue;
         low = x;
         best = p;
     }
     mesh_.move(v, start + nearest * best);
-    // In a thin solid there would soon be many more, but not better ones.
-    const bool isWorthIt = 1 / low > 1.1 * now + 1e-6 && (1 / low > 1e-3 || now < 1e-6);
+    // In a thin solid there would soon be many more, but hardly better ones.
+    const bool isWorthIt = 1 / low > 1.1 * now + 1e-6 && 1 / low > std::min(1e-3, 10 * now);
     if (!isWorthIt || !seesAll(mesh_, faces, v)) return false;
     if (!hasNoneWithin(APART * h, mesh_, faces, mesh_.at(v))) return false;
     mesh_.fill(v);
