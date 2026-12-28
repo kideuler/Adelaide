@@ -171,8 +171,8 @@ double secondsOf(const Run& run)
 }
 
 /// The limit in seconds for shapes that once took minutes. They take about one second at most, but
-/// a debug build with sanitizers is much slower.
-#ifdef NDEBUG
+/// debug builds and sanitizers are much slower.
+#if defined(NDEBUG) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
 constexpr double PATIENCE = 10;
 #else
 constexpr double PATIENCE = 200;

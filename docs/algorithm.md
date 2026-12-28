@@ -637,8 +637,9 @@ lift(O, U, V):
 | Planes full of needles: exact ones, turned ones, and with only a few digits | flips, rough planes (§12.3) |
 | The same without swaps, without helpers, and if points find no place | exact points (§12.3) |
 | Cavities, solids in each other and beside each other, walls outside, contradictions | regions and materials (§12.4) |
-| Coarse surfaces with a small `h` inside, spots with a small `h` | sizes in a solid (§12.5) |
+| Coarse surfaces with a small `h` inside, spots with a small `h`, loops of refinement | sizes in a solid (§12.5) |
 | Layers of 1/1000 of the width | shapes that cannot get better (§12.7) |
+| Points that nearly touch the surface, short edges on it | places for new points (§12.7) |
 
 **Limits.** `robustness_test.cpp`, `occt_robustness_test.cpp`, `surface_robustness_test.cpp` and `tetrahedralize_test.cpp` have a test for each problem that was found by going to the limits: the largest and smallest numbers, an `h` that is far too small, curves that Open CASCADE cannot evaluate, and shapes that took quadratic time. `environment_test.cpp` has the same few meshes made with other rounding modes, floating-point traps, little memory, a small stack and several threads. `fast_math` builds the library within a project that is compiled with `-ffast-math`.
 
