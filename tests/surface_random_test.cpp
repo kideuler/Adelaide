@@ -295,8 +295,9 @@ TEST(RandomSurfaces, HolesIslandsAndLines)
         for (const auto& [mat, area] : expected) {
             SCOPED_TRACE(mat);
             sum += area;
-            // Straight lines of the square are bent in space, most of all near a pole.
-            EXPECT_NEAR(found.at(mat) / area, 1, 0.3);
+            // Straight lines of the square are bent in space, most of all near a pole. So the area
+            // between a line and its chords can be larger than that of a thin strip.
+            EXPECT_NEAR(found.at(mat), area, 0.3 * area + 0.1 * h * h);
         }
         EXPECT_NEAR(areaOf(mesh) / sum, 1, 0.02 + 0.5 * share * share);
     });

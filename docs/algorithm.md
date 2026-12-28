@@ -1039,7 +1039,7 @@ repair(t):                                          // until one of these helps
 
 `audit` checks the mesh once more, with nothing but the points and the corners of the tetrahedra: no point of the surface has moved, every tetrahedron is positive, every face has two sides or belongs to the surface, and every triangle of the surface has the right materials beside it. If something is wrong, the next seed is tried, as if a step had failed.
 
-This is rare: none of 80,000 random solids needed another seed, among them some that are 10¹⁴ times as wide as high. If 20 of them fail, the error is `NoRoom`. That happens if a point is needed where there is no `double` number between two walls. A twisted prism between 1 and the next number is such a solid. If a single number is between its ends, that is enough.
+This is rare: none of 100,000 random solids needed another seed, among them some that are 10¹⁴ times as wide as high. If 20 of them fail, the error is `NoRoom`. That happens if a point is needed where there is no `double` number between two walls. A twisted prism between 1 and the next number is such a solid. If a single number is between its ends, that is enough.
 
 The points of the surface come first in the result, in their old order. The new points and the tetrahedra follow each other along a Hilbert curve.
 

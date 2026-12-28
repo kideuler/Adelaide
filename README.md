@@ -151,7 +151,7 @@ for (int step = 0; step < 10; ++step) {
 
 [adaptive.cpp](examples/adaptive.cpp) also makes triangles larger where the error is small. `interpolate` takes any values at the points of a mesh, so it can carry your results over to the next mesh as well.
 
-For a solid, use `mesh.tets` instead of `mesh.triangles`. The next mesh is `tetrahedralize(splitLongEdges(surface, h), h)` with the new `h`.
+For a solid, use `mesh.tets` instead of `mesh.triangles`. The next mesh is `tetrahedralize(splitLongEdges(surface, h), h)` with the new `h` and the same coarse `surface` as before.
 
 In the same way, a mesh becomes fine at the interfaces between materials only:
 

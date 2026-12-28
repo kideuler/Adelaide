@@ -140,14 +140,6 @@ const char* audit(const Skin& skin, const Tets& mesh, const std::vector<Region3>
 TetMesh output(const Skin& skin, const Tets& mesh, const std::vector<Region3>& regions,
                const Sizes& sizes, const EdgeLengths& edges)
 {
-    // The edges that splitLongEdges makes are a little shorter than h. If this were the h of the
-    // next mesh, it would split them again, and in a loop they would get shorter and shorter.
-    const auto sizeAt = [&](int v) {
-        const Point3 p = mesh.at(v);
-        if (v >= int(edges.mean.size()) || edges.mean[v] == 0) return sizes(p);
-        const double h = sizes.wanted(p);
-        return edges.mean[v] > 0.45 * h && edges.mean[v] < 1.3 * h ? h : edges.longest[v];
-    };
     TetMesh out;
     std::vector<int> index(mesh.V.size(), NONE);
     std::vector<bool> isUsed(mesh.V.size(), false);
@@ -157,6 +149,14 @@ TetMesh output(const Skin& skin, const Tets& mesh, const std::vector<Region3>& r
         tets.push_back(t);
         for (const int v : mesh.T[t].v) isUsed[v] = true;
     }
+    // The edges that splitLongEdges makes are a little shorter than h. If this were the h of the
+    // next mesh, it would split them again, and in a loop they would get shorter and shorter.
+    const auto sizeAt = [&](int v) {
+        const Point3 p = mesh.at(v);
+        if (v >= int(edges.mean.size()) || edges.mean[v] == 0) return sizes(p);
+        const double h = sizes.wanted(p);
+        return edges.mean[v] > 0.45 * h && edges.mean[v] < 1.3 * h ? h : edges.longest[v];
+    };
     const auto add = [&](int v, int source) {
         index[v] = int(out.points.size());
         out.points.push_back(mesh.at(v));

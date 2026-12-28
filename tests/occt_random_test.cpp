@@ -72,8 +72,9 @@ struct Outline {
     double area = 0;
     double curves = 0; ///< the length of the curved edges
     int holes = -1;
-    int tips = 0;               ///< vertices that two wires have in common
-    double gap = 0;             ///< the largest distance between an end of an edge and its vertex
+    int tips = 0; ///< vertices that two wires have in common
+    /// The largest distance between a vertex and the end of its edge, or the plane if it has none.
+    double gap = 0;
     std::vector<gp_Pnt> inside; ///< places on the lines in the face
 
     explicit Outline(const TopoDS_Face& face)
@@ -112,6 +113,8 @@ struct Outline {
                 a = b;
             }
         }
+        for (TopExp_Explorer it(face, TopAbs_VERTEX, TopAbs_EDGE); it.More(); it.Next())
+            gap = std::max(gap, std::abs(BRep_Tool::Pnt(TopoDS::Vertex(it.Current())).Z()));
         for (const auto& [a, b] : lines) area += 0.5 * (a.X() * b.Y() - a.Y() * b.X());
         if (area < 0)
             for (auto& [a, b] : lines) std::swap(a, b);
@@ -232,11 +235,11 @@ void checkFaces(Random& random, const std::vector<TopoDS_Face>& shapes, double f
         if (!haveCusps && outline.tips == 0) {
             EXPECT_EQ(euler, 1 - outline.holes);
         }
-        // Between a curve and a chord there is no more than if the curve were half a circle.
-        const double area = found[mat] / scale / scale,
-                     error = 0.16 * h / scale * outline.curves + 1e-6;
-        EXPECT_NEAR(area, outline.area, error);
-        EXPECT_LE(area, 1.35 * outline.area + 1e-6);
+        // Between a curve and a chord there is no more than if the curve were half a circle. And
+        // Open CASCADE once made a vertex far outside of the plane, with a tolerance of 2.
+        const double area = found[mat] / scale / scale, loose = 1e-6 + 10 * outline.gap;
+        EXPECT_NEAR(area, outline.area, 0.16 * h / scale * outline.curves + loose);
+        EXPECT_LE(area, 1.35 * outline.area + loose);
     }
     // The edges that Open CASCADE finds may leave the plane by their tolerance.
     const Point3 n = normalOf(faces[0].face), o = mesh.points[0];
