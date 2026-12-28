@@ -683,6 +683,9 @@ Sizes::Sizes(const SizeField& h, Volume solid, const std::vector<std::array<int,
         if (expected_ < 0.1 * MOST_TETS) return;
     } else if (h.mesh_) {
         lookAtMesh();
+    } else {
+        // In the end h is needed on the surface, too. If it is wrong there, that is an error now.
+        for (const Sample& s : corners) wanted(s.p);
     }
     for (std::size_t v = solid.fixed; v < solid.vertices.size(); ++v)
         solid.vertices[v].value = (*this)(solid.vertices[v].p);
@@ -820,6 +823,8 @@ double Sources::lower(Point3 p, double size) const
 
 double Sizes::operator()(Point3 p) const { return isUniform() ? h_->number_ : adapt(ask(p)); }
 
+double Sizes::wanted(Point3 p) const { return isUniform() ? h_->number_ : limit(ask(p)); }
+
 /// What h is at p.
 Sample Sizes::ask(Point3 p) const
 {
@@ -827,11 +832,11 @@ Sample Sizes::ask(Point3 p) const
     if (!h_->mesh_) return {p, h_->function_(p)};
     // Outside another mesh its sizes go on as they are at the edge of it, lowered ones too.
     const Sample s = h_->mesh_->nearest(p);
-    return norm(s.p - p) > 0 ? Sample{p, adapt(s)} : s;
+    return norm(s.p - p) > 0 ? Sample{p, limit(s)} : s;
 }
 
-/// Checks a size that is wanted, and changes it as much as necessary.
-double Sizes::adapt(const Sample& wanted) const
+/// Checks a size that is wanted, and lowers it where the sizes around it are smaller.
+double Sizes::limit(const Sample& wanted) const
 {
     const Point3 p = wanted.p;
     if (!(wanted.value >= smallest_)) {
@@ -841,7 +846,13 @@ double Sizes::adapt(const Sample& wanted) const
                       wanted.value, p.x, p.y, p.z);
         throw Error(ErrorCode::InvalidInput, text);
     }
-    return besideFixed_.lower(p, raise(p, lower(p, std::min(wanted.value, HUGE_LENGTH))));
+    return lower(p, std::min(wanted.value, HUGE_LENGTH));
+}
+
+/// The same, and adapts it to the surface of a solid.
+double Sizes::adapt(const Sample& wanted) const
+{
+    return besideFixed_.lower(wanted.p, raise(wanted.p, limit(wanted)));
 }
 
 /// Going away from a large triangle that is fixed, the size may only fall with this slope.

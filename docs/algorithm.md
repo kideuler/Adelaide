@@ -682,18 +682,18 @@ The same for a cube (§12) with `h` = 1/50 of its side, which has 35,172 triangl
 
 | Quantity | Value |
 | --- | --- |
-| Time for 1.08 M tetrahedra | surface 0.2 s, first mesh with all its triangles 0.1 s, front 1.7 s, better shapes 7.4 s, the rest 0.6 s |
+| Time for 1.08 M tetrahedra | checks of the surface 0.1 s, first mesh with all its triangles 0.1 s, front 1.7 s, better shapes 7.1 s, the rest 0.6 s |
 | Memory | 190 bytes per tetrahedron |
 | Edge length | mean 1.05 `h`, standard deviation 0.15 `h` |
-| Angles between two faces | 34° to 127° |
+| Angles between two faces | 34° to 134° |
 
 More rounds of §12.7 cost time and make most shapes a little better, but not the worst one. For `h` = 0.03 of the side, with 1 being the fullness (volume divided by the cube of the root mean square of the edges) of a regular tetrahedron:
 
 | `improvementRounds` | 0 | 1 | 2 | 4 | 8 |
 | --- | --- | --- | --- | --- | --- |
-| Time | 0.7 s | 1.9 s | 2.1 s | 2.8 s | 4.2 s |
-| Smallest angle | 0° | 32° | 32° | 32° | 32° |
-| Mean fullness | 0.797 | 0.819 | 0.836 | 0.851 | 0.855 |
+| Time | 0.8 s | 1.9 s | 2.1 s | 2.8 s | 4.0 s |
+| Smallest angle | 0° | 30° | 30° | 30° | 30° |
+| Mean fullness | 0.798 | 0.819 | 0.837 | 0.852 | 0.856 |
 
 ## 11. Curved surfaces
 
@@ -962,7 +962,7 @@ What is outside stays in the mesh until the end. It gets no more points.
 
 ### 12.5 Sizes
 
-On the surface the size is given: at each point it is the mean length of the edges there, and in the triangles it is linear between the corners. Going inside, it becomes `h`:
+On the surface the size is given: at each point it is the mean length of the edges there, and in the triangles it is linear between the corners. Going inside, it becomes `h`. A point without triangles has the size of its place.
 
 ```
 size(x):
@@ -976,6 +976,7 @@ size(x):
 - **Sources** are places from which `h` grows too fast (§3.3). A first look divides the tetrahedra of the empty mesh across their longest edges, until these are not much longer than `h`. It takes about a thousand of the parts, chosen as in §3.3, and tells how many tetrahedra there will be. If there would be more than 250 million, the error is `InvalidInput`.
 - **The front looks at all of `h`** on its way. So after each round, all edges of the mesh are checked, and the middle of each tetrahedron. If a size is more than 1.2 times as large as the one beside it allows, that is a source, and the front starts again from the empty mesh. It does so three times at most, if the number of tetrahedra stays as expected.
 - **Another mesh** as `h` (`interpolate`) tells all of its sources at once, so mostly one round is enough.
+- **Loops.** `mesh.h` becomes the `h` of the next mesh. The edges that `splitLongEdges` makes are a little shorter than `h`. With their lengths in `mesh.h`, the surface would get finer in each round, even if nobody asks for that. So `mesh.h` has `h` itself on the surface, too. Only where the mean length of the edges is less than 0.45 or more than 1.3 times `h`, it has that of the longest one. Then the next `splitLongEdges` leaves them alone.
 
 ### 12.6 The front
 
@@ -1031,6 +1032,7 @@ repair(t):                                          // until one of these helps
 
 - **Places.** The first four are the mean of the centres of the spheres around the point, weighted by volume, the mean of the middles of the faces around it, and halfway to both. The others are random steps, which get shorter if they do not help. Four tetrahedra are measured at the same time, if the processor can do that.
 - **Nothing gets worse.** A point only moves, and connections only change, if the worst tetrahedron that takes part is no worse than before, or if it is above 35° anyway. Only where two points are too close to each other, the shapes may get a little worse so that one of them can go.
+- **Distances.** No point is put closer than 0.1·`h` to another one, and none moves so close. Beside a point of the input that nearly touches the surface, the next one would otherwise go into the narrow gap between them, then one into the gap beside that, and so on.
 - **What stays.** A tetrahedron between two triangles of the surface has their angle, whatever is done. If a solid is thin compared to its triangles, or if these are thin, many of them stay below 35°. If that is more than 1 in 20 and more than 1000, only those below 10° get new points, because more points would not help the others. And if a round then leaves nearly as many as the one before, it was the last.
 
 ### 12.8 The end

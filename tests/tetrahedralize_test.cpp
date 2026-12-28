@@ -205,6 +205,42 @@ TEST(Tetrahedralize, PointsInside)
     EXPECT_EQ(found.count(int(old) + 3), 0u);
 }
 
+// It was once a matter of luck which one stays. Corners of the surface could vanish.
+TEST(Tetrahedralize, TheFirstOfPointsInTheSamePlaceStays)
+{
+    Mesh2D surface = fineBlock(0.3);
+    const std::size_t old = surface.points.size();
+    for (std::size_t k = 0; k < old; ++k) {
+        const Point3 p = surface.points[k];
+        surface.points.push_back({p.x + 1e-14, p.y, p.z});
+    }
+    const TetMesh mesh = tetrahedralize(surface, 0.3);
+    checkSolid(surface, mesh, 1);
+    for (std::size_t v = 0; v < old; ++v) EXPECT_EQ(mesh.source[v], int(v));
+}
+
+// On the way into the narrow gap beside such a point there were once new points one after the
+// other, down to a millionth of h from each other.
+TEST(Tetrahedralize, NewPointsKeepTheirDistance)
+{
+    const double h = 0.3;
+    Random random(1);
+    for (const double away : {1e-2, 1e-3, 1e-4, 1e-6})
+        for (int k = 0; k < 12; ++k) {
+            Mesh2D surface = fineBlock(h);
+            const Point3 corner = random.oneOf(surface.points);
+            const auto beside = [&](double x) { return x + away * (random.number(0, 1) - x); };
+            surface.points.push_back({beside(corner.x), beside(corner.y), beside(corner.z)});
+            const TetMesh mesh = tetrahedralize(surface, h);
+            checkSolid(surface, mesh, 1);
+            for (const auto& t : mesh.tets)
+                for (const auto& [i, j] : detail::EDGE)
+                    if (mesh.source[t[i]] == -1 || mesh.source[t[j]] == -1) {
+                        EXPECT_GT(length(mesh.points[t[i]], mesh.points[t[j]]), 0.05 * h);
+                    }
+        }
+}
+
 TEST(Tetrahedralize, SameInputGivesTheSameMesh)
 {
     const Mesh2D surface = splitLongEdges(prism(5, 0.3), 0.2);
@@ -686,6 +722,29 @@ TEST(SolidSizes, LargeTrianglesOnThinShapes)
 
 // The larger sizes beside large triangles were once taken for a growth of h. Then this gave other
 // tetrahedra than the number, and worse ones.
+// Their size was once 0. So the tetrahedra around them became smaller and smaller, and the mesh
+// could not tell the next h.
+TEST(SolidSizes, PointsWithoutTriangles)
+{
+    Mesh2D surface = fineBlock(0.2);
+    const std::size_t alone = tetrahedralize(surface, 0.2).tets.size();
+    const Point3 p{0.5, 0.5, 0.5}, q{0.3, 0.6, 0.4};
+    surface.points.push_back(p);
+    surface.points.push_back(q);
+    const auto f = [](Point3 x) { return 0.15 + 0.1 * x.x; };
+    for (const bool isNumber : {true, false}) {
+        const TetMesh mesh = tetrahedralize(surface, isNumber ? SizeField(0.2) : SizeField(f));
+        EXPECT_NEAR(double(mesh.tets.size()), double(alone), 0.3 * double(alone));
+        for (std::size_t v = 0; v < mesh.points.size(); ++v) {
+            EXPECT_GT(mesh.h[v], 0);
+            if (length(mesh.points[v], p) == 0 || length(mesh.points[v], q) == 0) {
+                EXPECT_NEAR(mesh.h[v], isNumber ? 0.2 : f(mesh.points[v]), 1e-12);
+            }
+        }
+        checkSolid(surface, tetrahedralize(surface, interpolate(mesh, mesh.h)), 1);
+    }
+}
+
 TEST(SolidSizes, FunctionThatIsTheSameEverywhere)
 {
     for (const double coarse : {2.0, 0.5, 0.2}) {
@@ -789,6 +848,19 @@ TEST(SolidSizes, WrongValues)
     }
     struct Mine {};
     EXPECT_THROW(tetrahedralize(surface, [](Point3) -> double { throw Mine{}; }), Mine);
+}
+
+// The sizes on the surface are only needed at the end. But nobody should wait for this error.
+TEST(SolidSizes, WrongOnTheSurface)
+{
+    int calls = 0;
+    const SizeField h = [&](Point3 p) {
+        ++calls;
+        return p.x + p.y + p.z > 0 ? 0.05 : 0; // it is only wrong in a corner
+    };
+    expectError(ErrorCode::InvalidInput, "h must be positive, but is 0 at (0, 0, 0)",
+                [&] { tetrahedralize(fineBlock(0.1), h); });
+    EXPECT_LT(calls, 1000);
 }
 
 // ---- Cutting the edges of a surface ----
@@ -1070,6 +1142,30 @@ TEST(InterpolateSolid, AsTheNextH)
         EXPECT_GT(mesh.tets.size(), last);
         last = mesh.tets.size();
     }
+}
+
+// If h does not change in a loop, the number of tetrahedra should not change either. It once grew
+// in each round, because the edges that splitLongEdges makes are shorter than h.
+TEST(InterpolateSolid, NothingChangesInALoop)
+{
+    const auto test = [](const Mesh2D& coarse, SizeField h) {
+        std::size_t facets = 0, tets = 0;
+        for (int round = 0; round < 5; ++round) {
+            const Mesh2D surface = splitLongEdges(coarse, h);
+            const TetMesh mesh = tetrahedralize(surface, h);
+            if (round == 0) {
+                facets = surface.facets.size();
+                tets = mesh.tets.size();
+            }
+            EXPECT_NEAR(double(surface.facets.size()), double(facets), 0.02 * double(facets));
+            EXPECT_NEAR(double(mesh.tets.size()), double(tets), 0.1 * double(tets));
+            h = interpolate(mesh, mesh.h);
+        }
+    };
+    test(block(), 0.15);
+    test(block(), [](Point3 p) { return 0.1 + 0.2 * p.x; });
+    test(sphere(2), 0.2);
+    test(sphere(3), 0.5); // the triangles are smaller than h
 }
 
 TEST(InterpolateSolid, OldAndNewKindsOfMeshes)

@@ -114,6 +114,8 @@ public:
     bool lookAgain(Volume mesh);
 
     double operator()(Point3 p) const;
+    /// The same, but only lowered where h grows too fast, whatever the surface of a solid is like.
+    double wanted(Point3 p) const;
     /// Whether they are the same everywhere.
     bool isUniform() const
     {
@@ -148,6 +150,7 @@ private:
     void raiseSmallest(const Elements& elements);
     Sample ask(Point3 p) const;
     double adapt(const Sample& wanted) const;
+    double limit(const Sample& wanted) const;
     double raise(Point3 p, double size) const;
     double lower(Point3 p, double size) const;
     double bendSlope() const;

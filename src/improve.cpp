@@ -28,6 +28,21 @@ constexpr int mostFailures(double quality) { return quality < squared(0.25) ? 12
 /// If more faces are around a point, the time that a bad shape there takes is not worth it.
 constexpr std::size_t MOST_FACES = 100;
 
+/// The share of h that a vertex keeps as its distance to all others. Without it, where a point of
+/// the input nearly touches a wall, one after the other would end up on the way into the gap
+/// between the two, closer and closer to each other.
+constexpr double APART = 0.1;
+
+/// Whether no corner of these faces is so close to p.
+bool hasNoneWithin(double distance, const Tets& mesh, const std::vector<Tets::Face>& faces,
+                   Point3 p)
+{
+    return std::none_of(faces.begin(), faces.end(), [&](const Tets::Face& f) {
+        return std::any_of(f.begin(), f.end(),
+                           [&](int w) { return norm(mesh.at(w) - p) < distance; });
+    });
+}
+
 /// A random step in any direction.
 Point3 stepOf(Dice& dice, double length)
 {
@@ -204,9 +219,10 @@ bool Improver::smooth(int v, int tries, Goal goal)
     const double least = goal == Goal::Mean ? std::min(order_[0].first, GOOD) : 0;
     Point3 best;
     double low = first;
+    const double apart = std::min(APART * h_[v], nearest);
     const auto test = [&](Point3 p) {
         const double x = umbrella_.cost(p, goal, least, low);
-        if (!(x < low)) return false;
+        if (!(x < low) || !hasNoneWithin(apart, mesh_, F, start + nearest * p)) return false;
         low = x;
         best = p;
         return true;
@@ -310,13 +326,14 @@ bool Improver::addVertex(int t)
         return true;
     };
     if (mesh_.dig(v, t, {{}, MOST_FACES})) {
-        if (settle(v)) return finish();
+        if (settle(v, APART * h)) return finish();
     } else if (quality_[t] < FLAT) {
         // Its middle is on the surface, or so close to it that a vertex there makes no sense.
         for (const Link link : mesh_.T[t].n) {
             if (link.isLocked()) continue;
             mesh_.move(v, middleOf(link.tet()));
-            if (mesh_.dig(v, link.tet(), {{t}, MOST_FACES}) && settle(v)) return finish();
+            if (mesh_.dig(v, link.tet(), {{t}, MOST_FACES}) && settle(v, APART * h))
+                return finish();
         }
         // Perhaps there are several flat ones on top of each other.
         Point3 normal;
@@ -334,7 +351,7 @@ bool Improver::addVertex(int t)
         for (double height = 0.5 * reach; height > 1e-4 * reach; height *= 0.4)
             for (const double side : {height, -height}) {
                 mesh_.move(v, middle + side * normal);
-                if (mesh_.clear({t}, canJoin, MOST_FACES) && settle(v)) return finish();
+                if (mesh_.clear({t}, canJoin, MOST_FACES) && settle(v, APART * h)) return finish();
             }
     }
     mesh_.popVertex();
@@ -342,8 +359,8 @@ bool Improver::addVertex(int t)
 }
 
 /// Moves a new vertex to the best place in the cavity that has been made for it, and fills that if
-/// this is worth it.
-bool Improver::settle(int v)
+/// this is worth it, and if no other one is closer than `apart`.
+bool Improver::settle(int v, double apart)
 {
     const Point3 start = mesh_.at(v);
     std::vector<Tets::Face> faces;
@@ -370,6 +387,7 @@ bool Improver::settle(int v)
     // In a thin solid there would soon be many more, but not better ones.
     const bool isWorthIt = 1 / low > 1.1 * now + 1e-6 && (1 / low > 1e-3 || now < 1e-6);
     if (!isWorthIt || !seesAll(mesh_, faces, v)) return false;
+    if (!hasNoneWithin(apart, mesh_, faces, mesh_.at(v))) return false;
     mesh_.fill(v);
     return true;
 }

@@ -35,34 +35,42 @@ Tets enclose(const Skin& skin, int seed)
     return mesh;
 }
 
-/// The sizes at the points of the surface: how long the edges of the triangles there are. 0 where
-/// there are none.
-std::vector<double> sizesOf(const Skin& skin)
+/// How long the edges at the points of the surface are. 0 at a point without triangles.
+struct EdgeLengths {
+    std::vector<double> mean, longest;
+};
+
+EdgeLengths edgeLengthsOf(const Skin& skin)
 {
-    std::vector<double> sum(skin.points.size(), 0), count(skin.points.size(), 0);
+    const std::vector<double> none(skin.points.size(), 0);
+    EdgeLengths edges{none, none};
+    std::vector<double> count = none;
     for (const Facet& f : skin.facets)
-        for (const auto& [a, b] : {std::pair(f.a, f.b), std::pair(f.b, f.c), std::pair(f.c, f.a)})
+        for (const auto& [a, b] : {std::pair(f.a, f.b), std::pair(f.b, f.c), std::pair(f.c, f.a)}) {
+            const double length = norm(skin.points[b] - skin.points[a]);
             for (const int v : {a, b}) {
-                sum[v] += norm(skin.points[b] - skin.points[a]);
+                edges.mean[v] += length;
+                edges.longest[v] = std::max(edges.longest[v], length);
                 ++count[v];
             }
-    for (std::size_t v = 0; v < sum.size(); ++v)
-        if (count[v] > 0) sum[v] /= count[v];
-    return sum;
+        }
+    for (std::size_t v = 0; v < count.size(); ++v)
+        if (count[v] > 0) edges.mean[v] /= count[v];
+    return edges;
 }
 
 /// The part of a mesh that is inside, with the sizes there. The first vertices are the points of
-/// the surface.
-Volume inside(const Tets& mesh, const std::vector<Region3>& regions, const std::vector<double>& h,
-              std::size_t points)
+/// the surface. Those without triangles come again later, like the others inside.
+Volume inside(const Tets& mesh, const std::vector<Region3>& regions,
+              const std::vector<double>& atSurface, const std::vector<double>& h)
 {
     Volume volume;
     std::vector<int> index(mesh.V.size(), NONE);
-    for (std::size_t v = 0; v < points; ++v) {
-        index[v] = int(v);
-        volume.vertices.push_back({mesh.at(int(v)), h[v]});
+    for (std::size_t v = 0; v < atSurface.size(); ++v) {
+        if (atSurface[v] > 0) index[v] = int(v);
+        volume.vertices.push_back({mesh.at(int(v)), atSurface[v]});
     }
-    volume.fixed = points;
+    volume.fixed = atSurface.size();
     for (int t = 0; t < int(mesh.T.size()); ++t) {
         if (!mesh.isUsed(t) || !regions[mesh.T[t].region].isInside) continue;
         Tets::Corners corners = mesh.T[t].v;
@@ -130,8 +138,16 @@ const char* audit(const Skin& skin, const Tets& mesh, const std::vector<Region3>
 }
 
 TetMesh output(const Skin& skin, const Tets& mesh, const std::vector<Region3>& regions,
-               const std::vector<double>& h)
+               const Sizes& sizes, const EdgeLengths& edges)
 {
+    // The edges that splitLongEdges makes are a little shorter than h. If this were the h of the
+    // next mesh, it would split them again, and in a loop they would get shorter and shorter.
+    const auto sizeAt = [&](int v) {
+        const Point3 p = mesh.at(v);
+        if (v >= int(edges.mean.size()) || edges.mean[v] == 0) return sizes(p);
+        const double h = sizes.wanted(p);
+        return edges.mean[v] > 0.45 * h && edges.mean[v] < 1.3 * h ? h : edges.longest[v];
+    };
     TetMesh out;
     std::vector<int> index(mesh.V.size(), NONE);
     std::vector<bool> isUsed(mesh.V.size(), false);
@@ -145,7 +161,7 @@ TetMesh output(const Skin& skin, const Tets& mesh, const std::vector<Region3>& r
         index[v] = int(out.points.size());
         out.points.push_back(mesh.at(v));
         out.source.push_back(source);
-        out.h.push_back(h[v]);
+        out.h.push_back(sizeAt(v));
     };
     const int old = int(skin.points.size());
     for (int v = 0; v < old; ++v)
@@ -195,7 +211,7 @@ TetMesh tetrahedralize(const Mesh2D& surface, const SizeField& h, const Options&
     const Skin skin = skinOf(surface, options.interior);
     requireClosed(skin, options.interior);
     requireNoCrossings(skin);
-    const std::vector<double> atSurface = sizesOf(skin);
+    const EdgeLengths edges = edgeLengthsOf(skin);
     const bool isNumber = wanted.isUniform();
 
     std::string why;
@@ -209,16 +225,17 @@ TetMesh tetrahedralize(const Mesh2D& surface, const SizeField& h, const Options&
                     !regions[mesh.T[v.tet].region].isInside)
                     v.kind = Kind::Box;
 
-            std::vector<double> at = atSurface; // the sizes at all vertices
-            Sizes sizes(h, inside(mesh, regions, at, skin.points.size()), skin.triangles());
+            std::vector<double> at; // the sizes at all vertices
+            Sizes sizes(h, inside(mesh, regions, edges.mean, at), skin.triangles());
             const Tets empty = mesh;
             for (int round = 0;; ++round) {
                 if (sizes.expected() > MOST_TETS || round > MOST_ROUNDS)
                     failTooMany(sizes.expected(), sizes.cause(), "tetrahedra");
-                at = atSurface;
+                at = edges.mean;
                 at.resize(mesh.V.size(), 0);
-                for (int v = int(skin.points.size()); v < int(mesh.V.size()); ++v)
-                    if (mesh.V[v].tet != NONE && regions[mesh.T[mesh.V[v].tet].region].isInside)
+                for (int v = 0; v < int(mesh.V.size()); ++v)
+                    if (at[v] == 0 && mesh.V[v].tet != NONE &&
+                        regions[mesh.T[mesh.V[v].tet].region].isInside)
                         at[v] = sizes(mesh.at(v));
                 const double most = round < MOST_ROUNDS
                                         ? 3 * sizes.expected() + 10 * double(empty.count()) + 1e4
@@ -226,15 +243,14 @@ TetMesh tetrahedralize(const Mesh2D& surface, const SizeField& h, const Options&
                 const bool isFull = Front3(mesh, regions, sizes, at).run(most);
                 if (isFull && (isNumber || round >= ENOUGH_ROUNDS)) break;
                 // The front has met h all over the solid, or at least where there were too many.
-                const bool hasLearned =
-                    sizes.lookAgain(inside(mesh, regions, at, skin.points.size()));
+                const bool hasLearned = sizes.lookAgain(inside(mesh, regions, edges.mean, at));
                 if (isFull && !hasLearned) break;
                 mesh = empty;
             }
             if (options.improvementRounds > 0)
                 Improver(mesh, regions, at).run(options.improvementRounds);
             if (const char* const fault = audit(result, mesh, regions)) throw Stuck(fault);
-            return output(result, mesh, regions, at);
+            return output(result, mesh, regions, sizes, edges);
         } catch (const Stuck& e) {
             why = e.what();
         }

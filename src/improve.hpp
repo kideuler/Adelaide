@@ -64,7 +64,7 @@ private:
     bool hasManyFaces(int v) const;
     bool deleteVertex(int v, double slack);
     bool addVertex(int t);
-    bool settle(int v);
+    bool settle(int v, double apart);
     double nearest(int v);
     void swapAll();
     bool areTooMany(const std::vector<int>& bad) const;

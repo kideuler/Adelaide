@@ -1,4 +1,5 @@
 // Solids made of random numbers, see random_support.hpp.
+#include "predicates3.hpp"
 #include "random_support.hpp"
 #include "solid_support.hpp"
 
@@ -60,6 +61,39 @@ double sizeFor(const Mesh2D& surface, double tets)
         {std::cbrt(8.5 * volumeOf(surface) / tets), std::sqrt(area / 1000), edges / 1500});
 }
 
+/// Sometimes adds points that belong to no facet: anywhere, or close to the surface.
+void addPoints(Random& random, Mesh2D& surface)
+{
+    if (!random.oneIn(3) || surface.facets.empty()) return;
+    Point3 low{INF, INF, INF}, high = -1.0 * low;
+    for (const Point3 p : surface.points) {
+        low = {std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z)};
+        high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
+    }
+    const std::vector<Point3> old = surface.points;
+    const auto cornersOf = [&](const Facet& f) {
+        return std::array<Point3, 3>{old[f.a], old[f.b], old[f.c]};
+    };
+    for (int k = random.below(random.oneIn(2) ? 4 : 50); k >= 0; --k) {
+        const double x = random.number(0, 1), y = random.number(0, 1), z = random.number(0, 1);
+        const Point3 size = high - low;
+        Point3 p = low + Point3{x * size.x, y * size.y, z * size.z};
+        if (random.oneIn(2)) { // beside a facet, one of its edges or a corner
+            const auto [a, b, c] = cornersOf(random.oneOf(surface.facets));
+            const double s = random.oneIn(3) ? 0 : random.number(0, 1),
+                         t = random.oneIn(3) ? 0 : random.number(0, 1 - s);
+            const Point3 on = a + s * (b - a) + t * (c - a);
+            p = on + random.size(1e-14, 0.1) * (p - on);
+        }
+        // On a facet it would be an error.
+        if (std::none_of(surface.facets.begin(), surface.facets.end(), [&](const Facet& f) {
+                const auto [a, b, c] = cornersOf(f);
+                return detail::orient(a, b, c, p) == 0;
+            }))
+            surface.points.push_back(p);
+    }
+}
+
 /// The volume of every material is that inside of its facets.
 void checkVolumes(const Mesh2D& surface, const TetMesh& mesh)
 {
@@ -81,6 +115,7 @@ TEST(RandomTetrahedra, SolidsThatShareWalls)
         random.shuffle(surface.facets);
         const double h = sizeFor(surface, random.size(1, 10000));
         if (random.oneIn(3)) surface = splitLongEdges(surface, h);
+        addPoints(random, surface);
         const TetMesh mesh = tetrahedralize(surface, h);
         checkSolid(surface, mesh, volumeOf(surface));
         checkVolumes(surface, mesh);
@@ -231,7 +266,8 @@ TEST(RandomTetrahedra, ThinLayers)
 TEST(RandomTetrahedra, Sheets)
 {
     runCases(100, [](Random& random) {
-        const Mesh2D surface = anySheet(random, 15);
+        Mesh2D surface = anySheet(random, 15);
+        addPoints(random, surface);
         const TetMesh mesh = tetrahedralize(surface, random.size(0.05, 1));
         checkSource(surface, mesh);
         checkSolid(mesh, volumeOf(mesh));
@@ -273,12 +309,15 @@ TEST(RandomTetrahedra, Sizes)
         SizeField h = anySize(random, isNoise);
         h.maxGrowth = random.oneOf<double>({1.15, 1.3, 1.6});
         const bool isCoarse = random.oneIn(4);
-        const Mesh2D surface = isCoarse ? shape : splitLongEdges(shape, h);
+        Mesh2D surface = isCoarse ? shape : splitLongEdges(shape, h);
+        const std::size_t old = surface.points.size();
+        addPoints(random, surface);
         const TetMesh mesh = tetrahedralize(surface, h);
         checkSolid(surface, mesh, volumeOf(surface));
         // Between the places where it was asked for, nobody knows the size. And beside large
-        // triangles it falls faster.
-        checkGrowth(mesh, std::max(h.maxGrowth - 1, 0.3), isNoise || isCoarse ? 0.05 : 0.01);
+        // triangles it falls faster. With points there, many edges can be in such places.
+        if (!isCoarse || surface.points.size() == old)
+            checkGrowth(mesh, std::max(h.maxGrowth - 1, 0.3), isNoise || isCoarse ? 0.05 : 0.01);
     });
 }
 
@@ -303,7 +342,8 @@ TEST(RandomTetrahedra, AdaptiveLoops)
             }
             SizeField sizes = interpolate(mesh, h);
             sizes.maxGrowth = random.oneOf<double>({1.15, 1.3, 1.6});
-            const Mesh2D surface = splitLongEdges(shape, sizes);
+            Mesh2D surface = splitLongEdges(shape, sizes);
+            addPoints(random, surface);
             mesh = tetrahedralize(surface, sizes);
             checkSolid(surface, mesh, volumeOf(surface));
         }

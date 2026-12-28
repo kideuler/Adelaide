@@ -329,6 +329,11 @@ std::vector<int> detail::weld(const std::vector<Point3>& points, double toleranc
             reach = 0;            // this one will do
         });
     }
+    // The one with the lowest index stands for all.
+    std::vector<int> lowest(points.size(), NONE);
+    for (int k = 0; k < int(points.size()); ++k)
+        if (lowest[first[k]] == NONE) lowest[first[k]] = k;
+    for (int& k : first) k = lowest[k];
     return first;
 }
 

@@ -89,8 +89,8 @@ struct Facet {
 ///
 /// Points and facets can be in any order. The normals point out of the solid, so around a cavity
 /// they point into it. If your triangles have no such direction, use Interior::EvenOdd. Points in
-/// the same place count as one; rounding errors do not matter. A point without facets becomes a
-/// vertex if it is inside the solid.
+/// the same place count as one, the first of them; rounding errors do not matter. A point without
+/// facets becomes a vertex if it is inside the solid.
 ///
 /// Facets divide the solid into regions. To mesh several materials, let the facets between them
 /// name the matID on either side. Two ways to do that:
@@ -122,8 +122,9 @@ struct TetMesh {
     /// For every point its index in the surface, or -1 if it is new. Points of the surface that no
     /// tetrahedron uses (duplicates, points outside) are left out of `points`.
     std::vector<int> source;
-    /// The edge length that was wanted at every point. To refine the mesh, make this smaller where
-    /// you need it and see `interpolate`.
+    /// The edge length that was wanted at every point: h, lowered where it grows too fast. Where
+    /// the triangles of the surface are much smaller or larger, it is the length of their edges. To
+    /// refine the mesh, make this smaller where you need it and see `interpolate`.
     std::vector<double> h;
 };
 

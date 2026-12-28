@@ -194,6 +194,18 @@ TEST(Triangulate, LinesAndPointsInside)
     EXPECT_EQ(std::count(mesh.source.begin(), mesh.source.end(), p + 3), 1); // the single point
 }
 
+// It was once a matter of luck which one stays. Points of the outline could vanish.
+TEST(Triangulate, TheFirstOfPointsInTheSamePlaceStays)
+{
+    Mesh1D boundary = loops({box(0, 0, 1, 1)}, 0.1);
+    const std::size_t old = boundary.points.size();
+    for (std::size_t k = 0; k < old; ++k)
+        boundary.points.push_back({boundary.points[k].x + 1e-14, boundary.points[k].y});
+    const TriMesh mesh = triangulate(boundary, 0.1);
+    checkMesh(boundary, mesh, 1, 1);
+    for (std::size_t v = 0; v < old; ++v) EXPECT_EQ(mesh.source[v], int(v));
+}
+
 TEST(Triangulate, HoleTiedToTheOutlineByASlit)
 {
     // One loop that runs along the slit twice, as a polygon with a bridge does.
