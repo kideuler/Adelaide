@@ -4,27 +4,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
+#include <queue>
 #include <set>
 #include <utility>
 
 namespace adelaide::detail {
-namespace {
-
-/// p + t * d. A direction is a point, too: the one that it leads to from the origin.
-ExactPoint sum(const ExactPoint& p, double t, const ExactPoint& d)
-{
-    const Big w = Big(t) * p.w;
-    return {p.x * d.w + w * d.x, p.y * d.w + w * d.y, p.z * d.w + w * d.z, p.w * d.w};
-}
-
-ExactPoint halfway(const ExactPoint& p, const ExactPoint& q)
-{
-    return {p.x * q.w + q.x * p.w, p.y * q.w + q.y * p.w, p.z * q.w + q.z * p.w,
-            Big(2) * p.w * q.w};
-}
-
-} // namespace
 
 std::vector<int> Recovery::chainOf(int e) const
 {
@@ -33,13 +19,20 @@ std::vector<int> Recovery::chainOf(int e) const
     return {edges_[e].ends[0], edges_[e].ends[1]};
 }
 
-/// A corner of the box from which a facet looks counter-clockwise.
+/// The corner of the box that is most above a facet. From there it looks counter-clockwise.
 int Recovery::above(int g)
 {
-    if (above_[g] == NONE) {
-        const Tets::Face& f = facet(g);
-        for (int v = mesh_.box; above_[g] == NONE; ++v)
-            if (side(f[0], f[1], f[2], v) > 0) above_[g] = v;
+    if (above_[g] != NONE) return above_[g];
+    const auto [a, b, c] = facet(g);
+    const Point3 A = mesh_.at(a), n = cross(mesh_.at(b) - A, mesh_.at(c) - A);
+    double highest = 0;
+    for (int v = mesh_.box; v < mesh_.box + 8; ++v) {
+        if (side(a, b, c, v) <= 0) continue;
+        const Point3 way = mesh_.at(v) - A;
+        const double height = dot(n, way) / norm(way);
+        if (above_[g] != NONE && !(height > highest)) continue;
+        highest = height;
+        above_[g] = v;
     }
     return above_[g];
 }
@@ -73,9 +66,67 @@ void Recovery::splitEdge(int x, int y, int p)
         throw Stuck("an edge cannot be split");
 }
 
-/// Brings an edge into the mesh in pieces, with new points where it goes through faces and edges.
+/// Whether an edge of a facet is in the mesh in pieces.
+bool Recovery::isInPieces(int g) const
+{
+    const std::array<int, 3>& edges = edgesOf_[g];
+    return std::any_of(edges.begin(), edges.end(), [&](int e) { return chains_.count(e) > 0; });
+}
+
+/// Adds the pieces of an edge to a border, in their order from this end of it.
+void Recovery::addPieces(int e, int from, Border& border) const
+{
+    std::vector<int> chain = chainOf(e);
+    if (chain[0] != from) std::reverse(chain.begin(), chain.end());
+    for (std::size_t k = 0; k + 1 < chain.size(); ++k) border.push_back({chain[k], chain[k + 1]});
+}
+
+/// Whether an edge has two facets, both in one plane.
+bool Recovery::isInPlane(int e) const
+{
+    if (numberOfFacets(e) != 2) return false;
+    const auto [a, b] = edges_[e].ends;
+    const auto corner = [&, others = a + b](int k) {
+        const Tets::Face& f = facets_[facetsAt_[firstAt_[e] + k]];
+        return f[0] + f[1] + f[2] - others;
+    };
+    return side(a, b, corner(0), corner(1)) == 0;
+}
+
+/// Adds points in the middle of an edge, in the middle of its halves and so on, wherever a piece
+/// is not in the mesh yet. Among well shaped tetrahedra not many are needed.
+void Recovery::addPoints(int e)
+{
+    struct Piece {
+        double from, to;
+        std::array<int, 2> ends;
+    };
+    const std::array<int, 2>& ends = edges_[e].ends;
+    const ExactPoint start = mesh_.exact(ends[0]), along = pointAt(mesh_.exact(ends[1]), -1, start);
+    std::vector<Piece> todo{{0, 1, ends}};
+    for (int left = 2000; !todo.empty() && left > 0;) {
+        const Piece piece = todo.back();
+        todo.pop_back();
+        const auto [a, b] = piece.ends;
+        if (mesh_.findEdge(a, b) != NONE) continue;
+        const double middle = 0.5 * (piece.from + piece.to);
+        const int p = mesh_.addVertex(pointAt(start, middle, along), Kind::Temp);
+        if (!mesh_.dig(p, mesh_.locate(p, mesh_.V[a].tet, false))) {
+            mesh_.popVertex();
+            continue;
+        }
+        mesh_.fill(p);
+        --left;
+        todo.push_back({middle, piece.to, {p, b}});
+        todo.push_back({piece.from, middle, {a, p}});
+    }
+}
+
+/// Brings an edge into the mesh in pieces: with some points at good places, and one wherever it
+/// still goes through a face or an edge.
 void Recovery::edgeExactly(int e)
 {
+    addPoints(e);
     const auto [a, b] = edges_[e].ends;
     std::vector<int> chain{a};
     for (;;) {
@@ -105,7 +156,8 @@ void Recovery::edgeExactly(int e)
         } else {
             const int v = pass[0] == 0 && pass[2] == 0 ? f[0] : pass[0] == 0 ? f[1] : f[2];
             if (mesh_.V[v].kind == Kind::Helper && nudge(v)) continue;
-            throw Stuck("a point lies on an edge");
+            if (mesh_.V[v].kind != Kind::Temp) throw Stuck("a point lies on an edge");
+            p = v; // one of those from before
         }
         chain.push_back(p);
     }
@@ -116,100 +168,90 @@ void Recovery::edgeExactly(int e)
     if (chain.size() > 2) chains_[e] = std::move(chain);
 }
 
-/// Covers a facet with faces in its plane. Its edges must be in the mesh, maybe in pieces. Returns
-/// the new points inside of it.
-std::vector<int> Recovery::facetExactly(int g)
+/// Brings an edge into the mesh, in pieces if there is no other way.
+void Recovery::edgeAnyway(int e)
 {
-    const auto [a, b, c] = facets_[g];
-    const int up = above(g);
-    std::vector<int> added;
-    std::set<std::pair<int, int>> open; // they need a face on their left
-    std::vector<std::pair<int, int>> todo;
-    for (int i = 0; i < 3; ++i) {
-        std::vector<int> chain = chainOf(edgesOf_[g][i]);
-        if (chain[0] != facets_[g][i]) std::reverse(chain.begin(), chain.end());
-        for (std::size_t k = 0; k + 1 < chain.size(); ++k) {
-            open.emplace(chain[k], chain[k + 1]);
-            todo.emplace_back(chain[k], chain[k + 1]);
-        }
-    }
-    while (!todo.empty()) {
-        const auto [u, v] = todo.back();
-        todo.pop_back();
-        if (open.count({u, v}) == 0) continue;
-        const auto isLeft = [&, from = u, to = v](int w) { return side(from, to, w, up) > 0; };
-        mesh_.ring(u, v, mesh_.findEdge(u, v), ring_);
-        int w = NONE;
-        for (const int x : ring_.v)
-            if (side(a, b, c, x) == 0 && isLeft(x)) w = x;
-        if (w == NONE) {
-            // Cut the edge of the ring that goes through the plane there.
-            const std::vector<int> around = ring_.v;
-            for (std::size_t k = 0; k < around.size() && w == NONE; ++k) {
-                const int p = around[k], q = around[(k + 1) % around.size()];
-                if (side(a, b, c, p) * side(a, b, c, q) >= 0) continue;
-                w = mesh_.addVertex(meet(mesh_.exact(p), mesh_.exact(q), mesh_.exact(a),
-                                         mesh_.exact(b), mesh_.exact(c)),
-                                    Kind::Temp);
-                if (!isLeft(w)) { // the plane on the other side
-                    mesh_.popVertex();
-                    w = NONE;
-                    continue;
-                }
-                if (mesh_.lockedEdges[sorted(p, q)] != NONE)
-                    throw Stuck("an edge goes through a triangle");
-                splitEdge(p, q, w);
-                added.push_back(w);
-            }
-            if (w == NONE) throw Stuck("a triangle cannot be covered");
-        } else if (mesh_.V[w].kind == Kind::Helper) { // exactly in the plane, by chance
-            mesh_.V[w].kind = Kind::Temp;
-            helpers_.erase(std::find(helpers_.begin(), helpers_.end(), w));
-            added.push_back(w);
-        }
-        const int t = mesh_.findFace(u, v, w);
-        int i = 0;
-        while (mesh_.T[t].v[i] == u || mesh_.T[t].v[i] == v || mesh_.T[t].v[i] == w) ++i;
-        mesh_.setLock(t, i, true);
-        facetAt_.add(sorted({u, v, w}), g) = g;
-        for (const auto& [p, q] : {std::pair(u, v), std::pair(v, w), std::pair(w, u)}) {
-            if (open.erase({p, q}) > 0) continue;
-            open.emplace(q, p);
-            todo.emplace_back(q, p);
-        }
-    }
-    isDone_[g] = true;
-    return added;
+    if (edgeByFlips(e))
+        edgeDone(e);
+    else
+        edgeExactly(e);
 }
 
-/// Covers a facet, and takes all new points off the surface that no missing facet needs any more.
-/// The helpers that this leaves have to get away from the surface each time. Otherwise the next
-/// ones are even closer to it, and soon there are no numbers left for that.
-void Recovery::finish(int g)
+/// Brings the edges that are still missing into the mesh, one at a time, the one that crosses least
+/// first. The points of each vanish as soon as possible. So there is never much in the way, and
+/// swaps are enough for many of the others.
+void Recovery::edgesExactly(const std::vector<int>& edges)
 {
-    ++count.facetsExactly;
-    if (facetBySwaps(g))
-        facetDone(g);
-    else {
-        const std::vector<int> added = facetExactly(g);
-        for (std::size_t k = added.size(); k-- > 0;) {
-            removeTemp(added[k], NONE);
-            makeRoom();
+    using Job = std::pair<std::size_t, int>;
+    std::priority_queue<Job, std::vector<Job>, std::greater<Job>> jobs;
+    const auto effort = [&](int e) {
+        findCrossed(edges_[e].ends[0], edges_[e].ends[1], crossed_);
+        return crossed_.count();
+    };
+    for (const int e : edges)
+        if (!edges_[e].isDone) jobs.emplace(effort(e), e);
+    while (!jobs.empty()) {
+        const int e = jobs.top().second;
+        jobs.pop();
+        // The mesh has changed in the meantime.
+        if (const std::size_t now = effort(e); !jobs.empty() && now > jobs.top().first) {
+            jobs.emplace(now, e);
+            continue;
         }
-    }
-    for (const int e : edgesOf_[g]) {
-        bool isDone = true;
-        for (int k = firstAt_[e]; k < firstAt_[e + 1]; ++k)
-            isDone = isDone && isDone_[facetsAt_[k]];
-        if (!isDone) continue;
-        for (;;) {
-            const std::vector<int> chain = chainOf(e);
-            if (chain.size() <= 2) break;
-            removeTemp(chain[chain.size() / 2], e);
-            makeRoom();
+        if (edgeBySwaps(e)) {
+            edgeDone(e);
+            continue;
         }
-        chains_.erase(e);
+        edgeExactly(e);
+        finish(e);
+        makeRoom();
     }
+}
+
+/// Covers the facets at an edge, if all their edges are in the mesh now. After that no points are
+/// left on those edges whose facets are all covered.
+void Recovery::finish(int e)
+{
+    for (int k = firstAt_[e]; k < firstAt_[e + 1]; ++k)
+        if (const int g = facetsAt_[k]; !isDone_[g] && isReady(g)) facetExactly(g);
+    for (int k = firstAt_[e]; k < firstAt_[e + 1]; ++k)
+        for (const int f : edgesOf_[facetsAt_[k]]) takeOffEdge(f);
+}
+
+/// Takes points inside of facets off the surface again, the last one first. The helpers that this
+/// leaves have to get away from the surface each time. Otherwise the next ones are even closer to
+/// it, and soon there are no numbers left for that.
+void Recovery::takeOff(const std::vector<int>& points)
+{
+    for (auto it = points.rbegin(); it != points.rend(); ++it) {
+        removeTemp(*it, NONE);
+        makeRoom();
+    }
+}
+
+/// The same for the points on an edge, if there are some and all facets there are covered.
+void Recovery::takeOffEdge(int e)
+{
+    const auto first = facetsAt_.begin();
+    if (chains_.count(e) == 0 || !std::all_of(first + firstAt_[e], first + firstAt_[e + 1],
+                                              [&](int g) { return isDone_[g]; }))
+        return;
+    for (;;) {
+        const std::vector<int> chain = chainOf(e);
+        if (chain.size() <= 2) break;
+        // The one that leaves the shortest piece. Around long ones there is too much.
+        std::size_t best = 0;
+        double shortest = std::numeric_limits<double>::infinity();
+        for (std::size_t k = 1; k + 1 < chain.size(); ++k) {
+            const double length = norm(mesh_.at(chain[k + 1]) - mesh_.at(chain[k - 1]));
+            if (!(length < shortest)) continue;
+            shortest = length;
+            best = k;
+        }
+        removeTemp(chain[best], e);
+        makeRoom();
+    }
+    chains_.erase(e);
 }
 
 /// If an edge has only one facet, that does not divide what is around the edge. Point q on it could
@@ -262,7 +304,8 @@ void Recovery::addWing(int e, int q)
         const Link link = mesh_.T[t].n[mesh_.T[t].indexOf(top)];
         if (link.isLocked()) throw Stuck("a triangle is in the way beside an edge");
         const int next = mesh_.T[link.tet()].v[link.face()];
-        const ExactPoint p = halfway(Q, meet(mesh_.exact(u), mesh_.exact(v), A, B, z));
+        const ExactPoint across = meet(mesh_.exact(u), mesh_.exact(v), A, B, z);
+        const ExactPoint p = pointAt(Q, 0.5, pointAt(across, -1, Q));
         const int w = mesh_.addVertex(p, Kind::Helper);
         helpers_.push_back(w);
         splitFace(t, mesh_.T[t].indexOf(top), w);
@@ -396,23 +439,23 @@ ExactPoint Recovery::wayInto(const std::map<int, int>& walls, int e) const
     // errors. The facets are close to each other then. What is halfway between two directions in
     // them is exactly between them, and the opposite of that is in the other part.
     const std::array<int, 2>& ends = edges_[e].ends;
-    const ExactPoint start = mesh_.exact(ends[0]), along = sum(mesh_.exact(ends[1]), -1, start);
+    const ExactPoint start = mesh_.exact(ends[0]), along = pointAt(mesh_.exact(ends[1]), -1, start);
     const Point3 u = rounded(along);
     const auto isBeside = [&](int v) { return v != ends[0] && v != ends[1]; };
     ExactPoint between;
     for (const auto& [g, s] : walls) {
         const Tets::Face& f = facet(g);
         const int c = *std::find_if(f.begin(), f.end(), isBeside);
-        const ExactPoint d = sum(mesh_.exact(c), -1, start);
-        const ExactPoint across = sum(d, -dot(rounded(d), u) / dot(u, u), along);
+        const ExactPoint d = pointAt(mesh_.exact(c), -1, start);
+        const ExactPoint across = pointAt(d, -dot(rounded(d), u) / dot(u, u), along);
         const Point3 v = rounded(across);
-        between = sum(between, 1 / std::max(std::hypot(v.x, v.y, v.z), 1e-300), across);
+        between = pointAt(between, 1 / std::max(std::hypot(v.x, v.y, v.z), 1e-300), across);
     }
     const auto& [g, s] = *walls.begin();
     const auto& [x, y, z] = facet(g);
-    const bool isInside =
-        s == orientExact(mesh_.exact(x), mesh_.exact(y), mesh_.exact(z), sum(start, 1, between));
-    return isInside ? between : sum({}, -1, between);
+    const bool isInside = s == orientExact(mesh_.exact(x), mesh_.exact(y), mesh_.exact(z),
+                                           pointAt(start, 1, between));
+    return isInside ? between : pointAt({}, -1, between);
 }
 
 /// What is around point q on the surface: the parts between its facets, and what is left of these
@@ -442,13 +485,12 @@ Recovery::Around Recovery::lookAround(int q)
                     continue;
                 }
                 const int g = facetAt_[sorted(f)];
-                const auto& [a, b, c] = facet(g);
-                const int s = side(a, b, c, tet.v[i]);
-                if (part.walls.emplace(g, s).first->second != s)
-                    throw Stuck("something is on both sides of a triangle");
                 const int k = f[0] == q ? 0 : f[1] == q ? 1 : 2;
                 int x = f[(k + 1) % 3], y = f[(k + 2) % 3];
                 if (side(q, x, y, above(g)) < 0) std::swap(x, y);
+                const int s = side(q, x, y, tet.v[i]);
+                if (part.walls.emplace(g, s).first->second != s)
+                    throw Stuck("something is on both sides of a triangle");
                 after[g][x] = y;
                 around.faces.push_back(sorted(f));
             }
@@ -465,7 +507,7 @@ Recovery::Around Recovery::lookAround(int q)
              it = next.find(it->second))
             p.v.push_back(it->second);
         p.sides.assign(p.v.size(), 0);
-        for (int i = 0; i < 3 && g < int(facets_.size()); ++i)
+        for (int i = 0; i < 3 && g < int(facets_.size()) && g != plane_; ++i)
             for (const int v : chainOf(edgesOf_[g][i]))
                 if (const auto it = std::find(p.v.begin(), p.v.end(), v); it != p.v.end())
                     p.sides[std::size_t(it - p.v.begin())] |= 1 << i;
@@ -564,7 +606,7 @@ int Recovery::newApex(const std::vector<Tets::Face>& faces, int q, const ExactPo
         const auto findPlace = [&] {
             for (int digits = 60; digits < 6000; digits = digits * 5 / 4)
                 for (int k = 1; k < digits; k += std::max(1, digits / 24)) {
-                    const ExactPoint p = sum(start, std::ldexp(reach, -k), direction);
+                    const ExactPoint p = pointAt(start, std::ldexp(reach, -k), direction);
                     mesh_.move(v, shortened(p, std::ldexp(reach, -digits)));
                     if (seesAll(mesh_, faces, v)) return true;
                 }

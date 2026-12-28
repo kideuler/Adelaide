@@ -1,6 +1,7 @@
 // Makes the triangles of a surface faces of a mesh of tetrahedra (docs/algorithm.md, section 12).
 #pragma once
 
+#include "boxtree.hpp"
 #include "swaps.hpp"
 #include "tets.hpp"
 
@@ -13,7 +14,7 @@ namespace adelaide::detail {
 
 /// For tests of the steps that are hardly ever needed: turns off the others.
 struct RecoveryLimits {
-    bool swaps = true, helpers = true;
+    bool swaps = true, helpers = true, planes = true;
     int placeFails = 0; ///< how many times in 100 `place` must fail
 };
 
@@ -93,6 +94,7 @@ private:
     void edgeDone(int e);
     void facetDone(int g);
     bool isReady(int g) const;
+    void sortByLength(std::vector<int>& edges) const;
     int facesCut(int a, int b, int x, int y, int z) const;
     bool cutsEdge(int a, int b, int x, int y, const int* others, int count) const;
     void findCrossed(int a, int b, Crossed& found);
@@ -116,14 +118,24 @@ private:
     struct Patch {
         std::vector<int> facets;
         Tets::Plane plane;
-        double length = 0, width = 0; // width: roughly, where it is shortest
+        double area = 0, length = 0, width = 0; // width: roughly, where it is shortest
     };
     template <class Visit>
     void visitBeside(int g, const Visit& visit) const;
     Point3 normalOf(int g) const;
     void fit(Patch& patch) const;
-    Patch patchAround(int first, int number, std::vector<int>& patchOf) const;
+    Patch grow(int first, double limit, std::vector<int>& patchOf) const;
+    void addPatches(const std::vector<int>& facets, int round, std::vector<int>& patchOf,
+                    std::vector<Patch>& patches) const;
+    struct Cloud {
+        std::vector<int> points;
+        BoxTree tree;
+    };
+    void adjust(Tets::Plane& plane, const std::vector<int>& points) const;
+    Tets::Plane planeOf(const Patch& patch, double off, const Cloud& cloud,
+                        std::vector<int>& points) const;
     static bool isRough(const Patch& patch);
+    static bool isBent(const Patch& patch);
     bool isHidden(const Patch& patch, const std::vector<int>& patchOf) const;
     Tets::RoughPlanes findRoughPlanes() const;
     struct Arc {
@@ -135,16 +147,41 @@ private:
     std::vector<std::array<int, 2>> barsBetween(const Tets::Plane& plane, int eye, int a, int b);
     bool flipAway(const Tets::Plane& plane, int a, int b, bool mayHelp);
 
+    // cover.cpp
+    /// Edges on whose left there is a polygon.
+    using Border = std::vector<std::array<int, 2>>;
+    /// Facets in one plane that are covered all at once.
+    struct Area {
+        std::vector<int> facets;  ///< the first one stands for all
+        Border border;            ///< seen from above the first facet, with the area on the left
+        std::vector<int> missing; ///< edges inside
+    };
+    void addPoints(const Area& area, std::vector<int>& added);
+    void cover(const Area& area, std::vector<int>& added);
+    void uncover(const Area& area);
+    void facetExactly(int g);
+    std::vector<int> planeAround(int g) const;
+    void survey(Area& area);
+    void fillArea(const Area& area);
+    void planesExactly(const std::vector<int>& edges);
+
     // exactpoints.cpp
     std::vector<int> chainOf(int e) const;
+    bool isInPieces(int g) const;
+    void addPieces(int e, int from, Border& border) const;
     int numberOfFacets(int e) const { return firstAt_[e + 1] - firstAt_[e]; }
+    bool isInPlane(int e) const;
     const Tets::Face& facet(int g) const { return g < int(facets_.size()) ? facets_[g] : wing_; }
     int above(int g);
     void splitFace(int t, int i, int p);
     void splitEdge(int x, int y, int p);
+    void addPoints(int e);
     void edgeExactly(int e);
-    std::vector<int> facetExactly(int g);
-    void finish(int g);
+    void edgeAnyway(int e);
+    void edgesExactly(const std::vector<int>& edges);
+    void takeOff(const std::vector<int>& points);
+    void takeOffEdge(int e);
+    void finish(int e);
     void addWing(int e, int q);
     Around lookAround(int q);
     Filling fillingOf(const Around& around, bool isOnEdge) const;
@@ -184,9 +221,14 @@ private:
     Table<3> facetAt_;                    // the numbers of the facets, for all locked faces
     std::unordered_map<int, std::vector<int>> chains_; // vertices along edges that are in pieces
     Tets::Face wing_{NONE, NONE, NONE}; // the plane of a facet that is there for a moment only
+    int plane_ = NONE;                  // a facet that stands for all of its plane at the moment
     std::vector<int> helpers_;
-    std::vector<int> placed_; // for each vertex the time at which place was tried last
-    std::vector<int> tried_;  // for each vertex the time from which on refill may work again
+    struct Trial {
+        int at = -1;      ///< the time at which `place` was tried last
+        double faces = 0; ///< how many there were around it when everything else was tried
+    };
+    std::vector<Trial> placed_; // for each vertex
+    std::vector<int> tried_;    // for each vertex the time from which on refill may work again
 
     // Work space
     Crossed crossed_;

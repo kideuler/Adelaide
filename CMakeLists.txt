@@ -23,6 +23,7 @@ add_library(adelaide
     src/cdt.cpp
     src/crossings.cpp
     src/exact.cpp
+    src/cover.cpp
     src/exactpoints.cpp
     src/front.cpp
     src/front3.cpp

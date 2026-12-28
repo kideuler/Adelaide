@@ -28,6 +28,8 @@ RecoveryCount recover(const Mesh2D& surface, RecoveryLimits limits = {}, std::ui
     }
     EXPECT_EQ(defects(mesh), "");
     EXPECT_FALSE(mesh.hasExact()) << "a point has no position";
+    for (const Vertex& v : mesh.V)
+        EXPECT_TRUE(v.tet == NONE || v.kind != Kind::Temp) << "a point is left on the surface";
     std::size_t locks = 0;
     for (const Tet& t : mesh.T)
         if (t.v[0] != NONE)
@@ -50,7 +52,9 @@ RecoveryCount recover(const Mesh2D& surface, RecoveryLimits limits = {}, std::ui
 }
 
 /// All that is not needed for most surfaces is turned off, apart from the last resort.
-constexpr RecoveryLimits EXACT_ONLY{false, false, 0};
+constexpr RecoveryLimits EXACT_ONLY{false, false, false};
+/// The same, but the triangles in one plane may be covered all at once.
+constexpr RecoveryLimits WITH_PLANES{false, false, true};
 
 // Without points inside, no tetrahedra fit into those that lean inwards. Close to the limit of 60
 // degrees for three sides the diagonals almost meet.
@@ -70,16 +74,20 @@ TEST(Recovery, TwistedPrisms)
 
 TEST(Recovery, LastResortAlone)
 {
-    int exactly = 0;
-    for (int n = 3; n <= 8; ++n)
-        for (int k = -6; k <= 6; k += 2)
-            exactly += recover(prism(n, 0.999 * k / 6 * PI / n), EXACT_ONLY).exactly;
-    exactly += recover(sphere(1), EXACT_ONLY).exactly;
-    exactly += recover(torus(8, 5), EXACT_ONLY).exactly;
-    runCases(25,
-             [&](Random& random) { exactly += recover(cells(random, 25, 3), EXACT_ONLY).exactly; });
-    if (!std::getenv("ADELAIDE_TEST_CASE")) {
-        EXPECT_GT(exactly, 300);
+    for (const RecoveryLimits& limits : {EXACT_ONLY, WITH_PLANES}) {
+        SCOPED_TRACE(limits.planes);
+        int exactly = 0;
+        for (int n = 3; n <= 8; ++n)
+            for (int k = -6; k <= 6; k += 2)
+                exactly += recover(prism(n, 0.999 * k / 6 * PI / n), limits).exactly;
+        exactly += recover(sphere(1), limits).exactly;
+        exactly += recover(torus(8, 5), limits).exactly;
+        exactly += recover(stripBox(10), limits).exactly;
+        runCases(25,
+                 [&](Random& random) { exactly += recover(cells(random, 25, 3), limits).exactly; });
+        if (!std::getenv("ADELAIDE_TEST_CASE")) {
+            EXPECT_GT(exactly, 300);
+        }
     }
 }
 
@@ -262,6 +270,32 @@ TEST(Recovery, FansInRoughPlanes)
     EXPECT_LT(time, PATIENCE);
     EXPECT_LT(exactly, count);
     EXPECT_LT(helpers, 5 * count);
+}
+
+// Long edges without points cross hundreds of others here. Covering the fans around their ends one
+// triangle at a time made ever more points, closer and closer to the surface.
+TEST(Recovery, Forks)
+{
+    const double time = secondsOf([&] {
+        for (const double gap : {0.125, 0.015625}) {
+            const RecoveryCount count = recover(fork(128, 0.0625, gap, 0.125, 0.0078125));
+            EXPECT_LT(count.helpers, 60);
+        }
+        // The angle between the two bars is so small that they were taken for one plane.
+        int exactly = 0, helpers = 0, count = 0;
+        for (const double slope : {0.01, 0.001, 0.0})
+            for (const double step : {-1.0, 1e-16, 0.0, 1e-7}) {
+                Random random(++count);
+                const Mesh2D level = fork(100, 0.05, 0.1, 0.1, slope);
+                const RecoveryCount c =
+                    recover(step < 0 ? level : turned(level, random, step), {}, count);
+                exactly += c.exactly + c.facetsExactly;
+                helpers += c.helpers;
+            }
+        EXPECT_LT(exactly, 15 * count);
+        EXPECT_LT(helpers, 30 * count);
+    });
+    EXPECT_LT(time, PATIENCE);
 }
 
 // Here lots of points are on straight edges, too. In a flat box, two of these on opposite sides

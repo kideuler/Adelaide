@@ -634,7 +634,7 @@ lift(O, U, V):
 | Points on a grid, on a sphere, in one plane | ties (§12.2) |
 | Twisted prisms, groups of random tetrahedra, flat solids, walls that end inside | edges and triangles that are missing (§12.3) |
 | Blocks with notches that nearly meet, plates that are coarse above and fine below, thin bent plates | helpers in narrow places (§12.3) |
-| Planes full of needles: exact ones, turned ones, and with only a few digits | flips, rough planes (§12.3) |
+| Planes full of needles, also those of two long bars side by side: exact ones, turned ones, and with only a few digits | flips, rough planes (§12.3) |
 | The same without swaps, without helpers, and if points find no place | exact points (§12.3) |
 | Cavities, solids in each other and beside each other, walls outside, contradictions | regions and materials (§12.4) |
 | Coarse surfaces with a small `h` inside, spots with a small `h`, loops of refinement | sizes in a solid (§12.5) |
@@ -917,17 +917,17 @@ The Delaunay mesh has most triangles of a good surface as faces already. Others 
 
 `recover` brings in the edges first, short ones before long ones, and then the triangles. Each step only gets what the one before has left. The table shows how many edges that is:
 
-| | 68 surfaces of CAD solids | 104 blocks of solids that share walls, with triangles of any shape |
-| --- | --- | --- |
-| In the mesh from the start | 231,840 | 18,607 |
-| Swaps and flips | 180 | 6,560 |
-| Helpers | | 235 |
-| Exact points | | 13 |
+| | 204 CAD parts with good triangles | 203 with the triangles that CAD programs draw them with, many of them needles | 157 STL files |
+| --- | --- | --- | --- |
+| In the mesh from the start | 2,937,942 | 857,557 | 632,175 |
+| Swaps and flips | 58,680 | 115,119 | 75,626 |
+| Helpers | 831 | 5,029 | 6,801 |
+| Exact points | 33 | 3,208 | 2,332 |
 
 - **Swaps.** The straight line between the two ends goes through some faces and edges of the mesh. Each of them can be removed: an edge by filling the ring of tetrahedra around it in another way \[14\], a face by making three tetrahedra out of the two beside it. A change is taken if the line crosses less after it. Twice it may cross as much as before. If a ring cannot be filled, swaps at its spokes make it smaller first. Triangles come after that in the same way: the edges that go through them are removed.
 - **Flips** (`src/planes.cpp`). Many edges that are missing belong to a plane of the surface, and other edges in the same plane cross them. Then it is enough to change this plane, as in §5.5. Where the way from one end to the other has a corner beside it that sticks out, one flip after the other cuts this corner off, always the highest first, until nothing is left in the way. A flip exchanges two triangles in the plane and the tetrahedra at their common edge. If there is no other way to fill these, one helper goes above the two triangles and one below. The rest of the plane stays as it is. This is the first thing to try if four or more things are in the way, because then swaps take long and hardly ever succeed. After 16 flips that were not possible the edge has to wait, because then it has never worked.
-- **Helpers.** If both are stuck, a point goes beside what is in the way: beside an edge, halfway to one of its ends and a little out of the plane that it has in common with the line, or into a face. Then swaps go on. After eight points that have not helped, the edge has to wait for the next step.
-- **Exact points.** What is still left is done in a way that always leads to the goal \[15, 16\] (`src/exactpoints.cpp`). First the edge comes in pieces: wherever it goes through a face or an edge, that is divided by a new point, which is exactly on the edge. If all edges of a triangle are there, it is covered in the same way, with new points where edges of the mesh go through its plane. A point like that is a fraction, because hardly any `double` is exactly on a line. Then all these points have to leave the surface again, one after the other:
+- **Helpers.** If both are stuck, a point goes beside what is in the way: beside an edge, halfway to one of its ends and a little out of the plane that it has in common with the line, or into a face. Then swaps go on. After eight points that have not helped, the edge has to wait for the next step, and also if more than 25 things are in the way, because then this hardly ever works.
+- **Exact points.** What is still left is done in a way that always leads to the goal \[15, 16\] (`src/exactpoints.cpp`). First the edge comes in pieces: with a point in its middle, one in the middle of each half and so on, as long as a piece is missing. Where that does not go on, each face or edge in the way is divided by a new point, which is exactly on the edge. If all edges of a triangle are there, it is covered in the same way, with new points where edges of the mesh go through its plane. A point like that is a fraction, because hardly any `double` is exactly on a line. Then all these points have to leave the surface again, one after the other:
 
 ```
 removeTemp(q):
@@ -940,18 +940,22 @@ removeTemp(q):
 ```
 
 - **Why that works.** `q` sees all of the part, except that the polygons are in its own plane. So if the step is short enough, a place beside `q` sees all of it, including the polygons. With fractions no step is too short.
+- **One edge at a time**, the one that crosses least first. Its points leave the surface before the next one comes. So there is never much in the way, and swaps are enough for many edges that were stuck before.
+- **Whole planes** (`src/cover.cpp`). If edges inside a plane of the surface are missing, all of it is covered at once: first come the edges around it, then any triangles inside, with points at random places if a lot goes through it. When these points are gone, flips turn the triangles into the right ones. With thousands of needles that is a lot easier than one edge after the other.
 - **Walls that end inside.** A triangle that is alone at its edge does not divide what is around a point on that edge. So for a moment a second triangle is added there, on the other side.
-- **Places for the helpers** (`src/snap.cpp`). At the end every point needs a position with `double` numbers. So each helper moves as far away from the faces around it as it can get, right after the step that has made it. Otherwise the next ones would be even closer to the surface. The best place is the solution of a linear program with four unknowns, and for so few there is a simple method \[18\] (`src/program.hpp`). If there is no room for that, the mesh around it changes: swaps remove flat tetrahedra, or all edges of the helper until it can vanish, or another helper takes its place farther away from the surface. After each step, helpers that are not needed any more vanish at once, namely when a neighbour sees all that is around them. One with thousands of faces around it is looked at again only after some of them have changed.
+- **Places for the helpers** (`src/snap.cpp`). At the end every point needs a position with `double` numbers. So each helper moves as far away from the faces around it as it can get, right after the step that has made it. Otherwise the next ones would be even closer to the surface. The best place is the solution of a linear program with four unknowns, and for so few there is a simple method \[18\] (`src/program.hpp`). If there is no room for that, the mesh around it changes: swaps remove flat tetrahedra, or all edges of the helper until it can vanish, or another helper takes its place farther away from the surface. After each step, helpers that are not needed any more vanish at once, namely when a neighbour sees all that is around them. One with thousands of faces around it is looked at again only after some of them have changed, and swaps are tried again only when there are a quarter more or less of them.
 - **Very flat solids.** Two walls can meet at an angle of 1e-10 and less. Then nearly every direction from their edge leads out of the solid, and the sum of their normal vectors is nothing but rounding errors. So the step from `q` into a part is a mixture of directions within both walls, computed with fractions. The distance to a face counts compared to the width of the surroundings in the same direction, and random steps go towards a place in one of the tetrahedra around a point. So it hardly matters how flat a solid is.
 - **Rough planes.** If a solid was turned, or comes from a file with a few digits, the points of its planes are a little off. Then the Delaunay mesh has flat tetrahedra there, and each of them holds both diagonals of a quadrilateral. A few of these do no harm. But the end of a cylinder may consist of thousands of needles, and nearly all of them are hidden behind flat tetrahedra. Swaps would need thousands of helpers to get through.
 
 So before anything else, `findRoughPlanes` looks for parts of the surface whose points are all close to one plane, within a thousandth of their length. If 40 % of the edges in one of them are missing, and at least ten, the mesh is made again, with care: nothing flat may be left in these planes.
 
+- **Two planes can look like one,** if there is a very small angle between them. So a part whose points are farther off than single precision explains is divided again, with less and less of an angle allowed between its triangles. It stays divided if a large piece of it is a lot closer to a plane than all of it.
+- **Planes go on beside their triangles.** All points of the surface that are as close to a plane as its own belong to it. Otherwise flat tetrahedra between those would still be in the way. So the plane has to be right far away from its triangles, too. A linear program finds the one whose farthest point is as close as possible.
 - **In a plane, circles decide.** If a new point is in the same plane as a triangle, it counts whether it is inside the circle through the corners of that, not whether it is inside the sphere of a tetrahedron. So the tetrahedra on both sides get the same answer.
 - **Every face around the cavity must be well in sight** of the new point. If one is not, or if it is in the same rough plane, the tetrahedron behind it makes way, too.
 - **Some points have to wait.** If there is no such cavity for a point, it waits until the others are there. If that does not help, all starts again in another random order, up to five times.
 
-After that a rough plane is covered with triangles, like an exact one, and flips do the rest. For these, `orient` tells how the points in the plane are arranged, as seen from a corner of the box. That is so high above them that a little roughness makes no difference. The mesh is as valid as ever, because all this only decides which tetrahedra make way for a point, and in which order.
+After that a rough plane is full of triangles, like an exact one, and flips do the rest. For these, `orient` tells how the points in the plane are arranged, as seen from a corner of the box. That is so high above them that a little roughness makes no difference. The mesh is as valid as ever, because all this only decides which tetrahedra make way for a point, and in which order.
 
 ### 12.4 Regions and materials
 

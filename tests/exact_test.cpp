@@ -348,6 +348,23 @@ TEST(ExactPoints, LineMeetsPlaneExactly)
     }
 }
 
+TEST(ExactPoints, PointsAlongALine)
+{
+    runCases(200, [](Random& random) {
+        const auto [a, b, x, y, z] =
+            std::array{anyPoint(random), anyPoint(random), anyPoint(random), anyPoint(random),
+                       anyPoint(random)};
+        if (orientExact(x, y, z, a) == orientExact(x, y, z, b)) return;
+        const ExactPoint p = meet(a, b, x, y, z), way = pointAt(p, -1, a); // from a to p
+        EXPECT_TRUE(pointAt(a, 1, way) == p);
+        EXPECT_TRUE(pointAt(a, 0, way) == ExactPoint(a));
+        const ExactPoint half = pointAt(a, 0.5, way), rest = pointAt(p, -1, half);
+        EXPECT_TRUE(pointAt(half, 1, rest) == p);
+        EXPECT_TRUE(pointAt(a, 1, rest) == half);
+        EXPECT_FALSE(pointAt(a, 0x1p-60, way) == ExactPoint(a) && !(p == ExactPoint(a)));
+    });
+}
+
 TEST(ExactPoints, HeightIsRightFarBelowTheRoundingErrors)
 {
     Random random(6);

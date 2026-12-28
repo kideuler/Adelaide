@@ -54,6 +54,14 @@ public:
     template <class Visit>
     void findTouching(const Box& box, const Visit& visit) const
     {
+        find([&](const Box& b) { return b.touches(box); }, visit);
+    }
+
+    /// Calls visit(k) for each thing k that can be in a box with fits(box). This must also be true
+    /// for any larger box around such a box.
+    template <class Fits, class Visit>
+    void find(const Fits& fits, const Visit& visit) const
+    {
         if (branches_.empty()) return;
         int waiting[64]; // each step doubles the number of things, so there are never that many
         int count = 0;
@@ -61,7 +69,7 @@ public:
         while (count > 0) {
             const int k = waiting[--count];
             const Branch& branch = branches_[k];
-            if (!branch.box.touches(box)) continue;
+            if (!fits(branch.box)) continue;
             if (branch.second == 0) {
                 for (int i = branch.from; i < branch.to; ++i) visit(i);
             } else {

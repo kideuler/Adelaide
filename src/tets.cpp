@@ -157,9 +157,6 @@ bool Tets::isInSphere(int t, int p) const
     if (isCareful)
         if (const int side = sideOfRoughSphere(t, p); side != 0) return side > 0;
     Corners c = T[t].v;
-    if (!exact_.empty() &&
-        (V[p].isExact || V[c[0]].isExact || V[c[1]].isExact || V[c[2]].isExact || V[c[3]].isExact))
-        return false;
     // The corners of the box count as infinitely far away. Otherwise some flat triangles of the
     // convex hull would not be in the mesh.
     std::array<bool, 4> isFar;
@@ -634,6 +631,29 @@ bool Tets::shrink(int p, std::size_t base)
     }
 }
 
+/// The locked edges around the cavity.
+Table<2> Tets::lockedAtRim() const
+{
+    Table<2> found;
+    for (const Side side : rim_) {
+        const Face f = T[side.t].face(side.i);
+        for (int i = 0; i < 3; ++i)
+            if (const auto e = sorted(f[i], f[(i + 1) % 3]); lockedEdges[e] != NONE)
+                found.add(e, 0);
+    }
+    return found;
+}
+
+/// Whether a tetrahedron has a locked edge that is not one of these.
+bool Tets::hides(int t, const Table<2>& kept) const
+{
+    const Corners& c = T[t].v;
+    return std::any_of(std::begin(EDGE), std::end(EDGE), [&](const auto& ends) {
+        const auto e = sorted(c[ends[0]], c[ends[1]]);
+        return lockedEdges[e] != NONE && kept[e] == NONE;
+    });
+}
+
 /// No vertex and no locked edge may vanish in the cavity: each must be on its rim. If one would,
 /// this takes out a tetrahedron that has it, and adds the neighbours of that to `beside`. Returns
 /// false if that is not possible.
@@ -663,23 +683,13 @@ bool Tets::dropHidden(std::vector<int>& beside, std::size_t base)
     }
     if (!isDone || lockedEdges.isEmpty()) return true;
 
-    Table<2> kept;
-    const auto keep = [&](int a, int b) {
-        if (const auto e = sorted(a, b); lockedEdges[e] != NONE) kept.add(e, 0);
-    };
-    for (const Side side : rim_) {
-        const Face f = T[side.t].face(side.i);
-        for (int i = 0; i < 3; ++i) keep(f[i], f[(i + 1) % 3]);
-    }
+    Table<2> kept = lockedAtRim();
     for (std::size_t k = cavity_.size(); k-- > 0;) {
         const Corners& c = T[cavity_[k]].v;
-        const auto isHidden = [&](const auto& ends) {
-            const auto e = sorted(c[ends[0]], c[ends[1]]);
-            return lockedEdges[e] != NONE && kept[e] == NONE;
-        };
-        if (std::none_of(std::begin(EDGE), std::end(EDGE), isHidden)) continue;
+        if (!hides(cavity_[k], kept)) continue;
         if (!drop(k)) return false;
-        for (const auto& [i, j] : EDGE) keep(c[i], c[j]);
+        for (const auto& [i, j] : EDGE)
+            if (const auto e = sorted(c[i], c[j]); lockedEdges[e] != NONE) kept.add(e, 0);
     }
     return true;
 }
@@ -714,7 +724,9 @@ bool Tets::clear(const std::vector<int>& tets, const std::function<bool(const Fa
             vertexMark_[v] = in;
             vanishing_.push_back(v);
         }
-    return true;
+    if (lockedEdges.isEmpty()) return true;
+    const Table<2> kept = lockedAtRim();
+    return std::none_of(cavity_.begin(), cavity_.end(), [&](int t) { return hides(t, kept); });
 }
 
 void Tets::fill(int p)

@@ -167,6 +167,12 @@ bool operator==(const ExactPoint& a, const ExactPoint& b)
            (a.z * b.w - b.z * a.w).sign() == 0;
 }
 
+ExactPoint pointAt(const ExactPoint& p, double t, const ExactPoint& d)
+{
+    const Big w = Big(t) * p.w;
+    return {p.x * d.w + w * d.x, p.y * d.w + w * d.y, p.z * d.w + w * d.z, p.w * d.w};
+}
+
 ExactPoint operator+(const ExactPoint& p, Point3 d)
 {
     return {p.x + Big(d.x) * p.w, p.y + Big(d.y) * p.w, p.z + Big(d.z) * p.w, p.w};

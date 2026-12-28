@@ -297,14 +297,20 @@ void Recovery::makeRoom()
 {
     sweep();
     if (!mesh_.hasExact()) return;
-    placed_.resize(mesh_.V.size(), -1);
     for (const int v : helpers()) {
-        if (!mesh_.V[v].isExact || placed_[v] >= mesh_.touched[v]) continue;
+        placed_.resize(mesh_.V.size());
+        if (!mesh_.V[v].isExact || placed_[v].at >= mesh_.touched[v]) continue;
         shellOf(mesh_, v, shell_);
         const ExactPoint before = mesh_.exact(v);
-        place(shell_.faces, v);
+        const bool hasPlace = place(shell_.faces, v);
         if (!(mesh_.exact(v) == before)) mesh_.noteMove(v, shell_.faces);
-        placed_[v] = mesh_.clock;
+        placed_[v].at = mesh_.clock;
+        // Where an edge with hundreds of points gets rid of them one by one, the same helper is
+        // beside all of them. Everything else takes long there, so it is tried from time to time.
+        const double number = double(shell_.faces.size()), last = placed_[v].faces;
+        if (hasPlace || (number > 0.8 * last && number < 1.25 * last)) continue;
+        placed_[v].faces = number;
+        if (!peel(v)) replant(v);
     }
 }
 

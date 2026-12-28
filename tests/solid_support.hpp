@@ -56,6 +56,62 @@ Mesh2D mapped(Mesh2D surface, const Function& f)
     return surface;
 }
 
+/// The surface between a polygon in the plane z = 0, which consists of counter-clockwise triangles,
+/// and a copy of it above.
+inline Mesh2D extruded(const std::vector<Point3>& points,
+                       const std::vector<std::array<int, 3>>& triangles, double height)
+{
+    Mesh2D surface;
+    const int n = int(points.size());
+    for (const double z : {0.0, height})
+        for (const Point3 p : points) surface.points.push_back({p.x, p.y, z});
+    std::set<std::array<int, 2>> edges;
+    for (const auto& [a, b, c] : triangles) {
+        surface.facets.push_back({a, c, b, 0});
+        surface.facets.push_back({n + a, n + b, n + c, 1});
+        edges.insert({{a, b}, {b, c}, {c, a}});
+    }
+    for (const auto& [a, b] : edges) {
+        if (edges.count({b, a}) > 0) continue;
+        surface.facets.push_back({a, b, n + a, 2});
+        surface.facets.push_back({b, n + b, n + a, 2});
+    }
+    return surface;
+}
+
+/// Two bars of the length 1 side by side, joined at one end. Only the outer edges of each have
+/// points in between, so most triangles above and below are needles around the ends of the inner
+/// edges. One bar is bent down and the other one up, with this slope.
+inline Mesh2D fork(int n, double width, double gap, double height, double slope)
+{
+    const double across = 2 * width + gap;
+    std::vector<Point3> points{{-width, 0, 0}, {-width, across, 0}};
+    std::vector<std::array<int, 3>> triangles;
+    std::array<int, 2> outer{}, inner{}; // the points where the bars are joined
+    for (const std::size_t k : {0, 1}) {
+        const auto y = [&](double part) { return k == 0 ? part : across - part; };
+        const int first = int(points.size()), a = first + n + 1, b = a + 1;
+        for (int i = 0; i <= n; ++i) points.push_back({double(i) / n, y(0), 0});
+        points.push_back({0, y(width), 0});
+        points.push_back({1, y(width), 0});
+        const auto add = [&](int p, int q, int r) {
+            triangles.push_back(k == 0 ? std::array{p, q, r} : std::array{p, r, q});
+        };
+        for (int i = 0; i < n; ++i) add(first + i, first + i + 1, i < n / 2 ? a : b);
+        add(first + n / 2, b, a);
+        outer[k] = first;
+        inner[k] = a;
+    }
+    triangles.insert(triangles.end(), {{0, outer[0], inner[0]},
+                                       {0, inner[0], inner[1]},
+                                       {0, inner[1], outer[1]},
+                                       {0, outer[1], 1}});
+    return mapped(extruded(points, triangles, height), [&](Point3 p) {
+        const double up = std::max(p.x, 0.0) * (2 * p.y > across ? slope : -slope);
+        return Point3{p.x, p.y, p.z + up};
+    });
+}
+
 /// A box with n points along each edge of its two ends, whose triangles are strips from one side to
 /// the other, and a fan at the first and at the last of them.
 inline Mesh2D stripBox(int n)

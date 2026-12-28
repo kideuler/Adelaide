@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <queue>
 #include <utility>
 
 namespace adelaide::detail {
@@ -72,6 +71,16 @@ bool Recovery::isReady(int g) const
     return edges_[a].isDone && edges_[b].isDone && edges_[c].isDone;
 }
 
+/// The short ones first: they cross less, and after that the long ones do too.
+void Recovery::sortByLength(std::vector<int>& edges) const
+{
+    const auto length = [&](int e) {
+        return norm(mesh_.at(edges_[e].ends[1]) - mesh_.at(edges_[e].ends[0]));
+    };
+    std::stable_sort(edges.begin(), edges.end(),
+                     [&](int e, int f) { return length(e) < length(f); });
+}
+
 /// Tries to do something for each item, first in this order and then in another one, as long as
 /// that helps for some, but no more than so many rounds. Returns those that are left.
 template <class Attempt, class Success>
@@ -107,13 +116,8 @@ void Recovery::run()
     std::vector<int> edges;
     for (int e = 0; e < int(edges_.size()); ++e)
         if (!edges_[e].isDone) edges.push_back(e);
-    // The short ones first: they cross less, and after that the long ones do too.
     mesh_.dice.shuffle(edges);
-    const auto length = [&](int e) {
-        return norm(mesh_.at(edges_[e].ends[1]) - mesh_.at(edges_[e].ends[0]));
-    };
-    std::stable_sort(edges.begin(), edges.end(),
-                     [&](int e, int f) { return length(e) < length(f); });
+    sortByLength(edges);
     const auto edgeSwaps = [&](int rounds, int& counter) {
         edges = work(
             std::move(edges), rounds, [&](int e) { return edgeByFlips(e); },
@@ -141,7 +145,12 @@ void Recovery::run()
     sweep();
     edgeSwaps(2, count.byHelpers);
 
-    // Now the triangles. If some edges are still missing, those there have to wait.
+    sortByLength(edges);
+    count.exactly = int(edges.size());
+    if (limits_.planes) planesExactly(edges);
+    edgesExactly(edges);
+
+    // Now the triangles.
     for (int t = 0; t < int(mesh_.T.size()); ++t) {
         if (!mesh_.isUsed(t)) continue;
         for (int i = 0; i < 4; ++i) {
@@ -157,51 +166,22 @@ void Recovery::run()
         if (!isDone_[g]) facets.push_back(g);
     mesh_.dice.shuffle(facets);
     facets = work(
-        std::move(facets), 3, [&](int g) { return isReady(g) && facetBySwaps(g); },
+        std::move(facets), 3, [&](int g) { return !isInPieces(g) && facetBySwaps(g); },
         [&](int g) {
             facetDone(g);
             ++count.facetsBySwaps;
         });
     facets = work(
-        std::move(facets), 1, [&](int g) { return isReady(g) && facetByHelpers(g); },
+        std::move(facets), 1, [&](int g) { return !isInPieces(g) && facetByHelpers(g); },
         [&](int g) {
             facetDone(g);
             ++count.facetsByHelpers;
         });
     sweep();
 
-    // What is left is done exactly, the edge that crosses least first.
-    using Job = std::pair<std::size_t, int>;
-    std::priority_queue<Job, std::vector<Job>, std::greater<Job>> jobs;
-    const auto effort = [&](int e) {
-        findCrossed(edges_[e].ends[0], edges_[e].ends[1], crossed_);
-        return crossed_.count();
-    };
-    for (const int e : edges) jobs.emplace(effort(e), e);
-    while (!jobs.empty()) {
-        const int e = jobs.top().second;
-        jobs.pop();
-        // The mesh has changed in the meantime.
-        if (const std::size_t now = effort(e); !jobs.empty() && now > jobs.top().first) {
-            jobs.emplace(now, e);
-            continue;
-        }
-        if (edgeBySwaps(e)) {
-            edgeDone(e);
-            ++count.bySwaps;
-        } else {
-            edgeExactly(e);
-            ++count.exactly;
-        }
-        for (int k = firstAt_[e]; k < firstAt_[e + 1]; ++k)
-            if (const int g = facetsAt_[k]; !isDone_[g] && isReady(g)) finish(g);
-        makeRoom();
-    }
-    for (const int g : facets) {
-        if (isDone_[g]) continue;
-        finish(g);
-        makeRoom();
-    }
+    for (const int g : facets) facetExactly(g);
+    count.facetsExactly = int(facets.size());
+    for (int e = 0; e < int(edges_.size()); ++e) takeOffEdge(e);
     snap();
     tried_.clear();
     sweep();
@@ -604,6 +584,9 @@ bool Recovery::edgeByHelpers(int e)
 {
     if (!limits_.helpers) return false;
     const auto [a, b] = edges_[e].ends;
+    constexpr std::size_t FEW = 25; // with more it takes long and hardly ever succeeds
+    findCrossed(a, b, crossed_);
+    if (crossed_.count() > FEW) return false;
     const Point3 A = mesh_.at(a), B = mesh_.at(b);
     Dice& dice = mesh_.dice;
     std::size_t least = std::numeric_limits<std::size_t>::max();

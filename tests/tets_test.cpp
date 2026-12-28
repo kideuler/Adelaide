@@ -617,6 +617,18 @@ public:
         locked.push_back(f);
     }
 
+    void lockEdge()
+    {
+        const Tets::Corners& c = m_.T[any()].v;
+        const auto& [i, j] = EDGE[random_.below(6)];
+        const auto ends = sorted(c[i], c[j]);
+        if (m_.V[c[i]].kind != Kind::Given || m_.V[c[j]].kind != Kind::Given ||
+            lockedEdges.size() >= 100 || m_.lockedEdges[ends] != NONE)
+            return;
+        m_.lockedEdges.add(ends, int(lockedEdges.size()));
+        lockedEdges.push_back(ends);
+    }
+
     void look()
     {
         const int a = m_.T[any()].v[random_.below(4)], b = random_.below(int(m_.V.size()));
@@ -655,10 +667,13 @@ public:
                     ASSERT_TRUE(m_.T[t].n[i].isLocked());
                 }
         }
+        for (const auto& [a, b] : lockedEdges)
+            ASSERT_NE(m_.findEdge(a, b), NONE) << "a locked edge has vanished";
     }
 
     long done = 0, looks = 0, vanished = 0;
     std::vector<Tets::Face> locked;
+    std::vector<std::array<int, 2>> lockedEdges;
 
 private:
     int any()
@@ -685,7 +700,7 @@ TEST(Tets, StayValidWhateverIsDoneToThem)
         Tets mesh = start;
         Tinker tinker(random, mesh, 5);
         for (int step = 1; step <= 6000; ++step) {
-            switch (random.below(7)) {
+            switch (random.below(8)) {
             case 0: tinker.swapEdge(); break;
             case 1: tinker.swapFace(); break;
             case 2: tinker.addPoint(); break;
@@ -693,6 +708,7 @@ TEST(Tets, StayValidWhateverIsDoneToThem)
             case 4: tinker.lock(); break;
             case 5: tinker.look(); break;
             case 6: tinker.clear(); break;
+            case 7: tinker.lockEdge(); break;
             }
             if (step % 1000 == 0) tinker.check();
             if (testing::Test::HasFatalFailure()) return;
@@ -713,7 +729,16 @@ TEST(Tets, PointsInDifferentPlacesAreNeverAtDistanceZero)
     EXPECT_EQ(norm(m.at(a) - m.at(b)), 0);
     EXPECT_NEAR(m.distance(a, b), 1e-40, 1e-55);
     EXPECT_TRUE(m.hasExact());
-    EXPECT_FALSE(m.isInSphere(0, a)); // nothing is known about spheres then
+    // For spheres, the rounded place is good enough.
+    const int c = m.addVertex(m.at(a), Kind::Volume);
+    int inside = 0;
+    for (int t = 0; t < int(m.T.size()); ++t) {
+        if (!m.isUsed(t)) continue;
+        EXPECT_EQ(m.isInSphere(t, a), m.isInSphere(t, c));
+        inside += m.isInSphere(t, a);
+    }
+    EXPECT_GT(inside, 0);
+    m.popVertex();
     m.popVertex();
     m.popVertex();
     EXPECT_FALSE(m.hasExact());

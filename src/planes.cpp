@@ -1,10 +1,15 @@
 // Planes of the surface with many triangles: how to change only the edges in such a plane, and
 // which planes have points that are off by rounding (docs/algorithm.md, section 12).
+#include "program.hpp"
 #include "recover.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <limits>
+#include <numeric>
+#include <utility>
 
 namespace adelaide::detail {
 
@@ -47,17 +52,18 @@ void Recovery::fit(Patch& patch) const
             length = std::max(length, norm(q));
         }
     patch.plane = {first, origin + 0.5 * (low + high) * up, up, high - low};
+    patch.area = 0.5 * area;
     patch.length = length;
     patch.width = area / length;
 }
 
-/// Collects the facets in the same plane as this one, which are connected to it. They get the
-/// number of the patch.
-Recovery::Patch Recovery::patchAround(int first, int number, std::vector<int>& patchOf) const
+/// Collects the facets in the same plane as this one, which are connected to it, with angles up to
+/// `limit` between them. They get the number of the first one.
+Recovery::Patch Recovery::grow(int first, double limit, std::vector<int>& patchOf) const
 {
     Patch patch;
     const auto add = [&](int g) {
-        patchOf[g] = number;
+        patchOf[g] = first;
         patch.facets.push_back(g);
     };
     add(first);
@@ -76,14 +82,47 @@ Recovery::Patch Recovery::patchAround(int first, int number, std::vector<int>& p
                          turn = cross(there, here), n = normalOf(h);
             if (dot(there, here) >= 0) return; // folded back
             const double off = std::abs(dot(up, toCorner(h))) / norm(up);
-            const double limit = off <= 2 * most ? 0.1 : 0.01;
-            if (dot(turn, turn) > limit * limit * dot(there, there) * dot(here, here)) return;
+            const double angle = off <= 2 * most ? 0.1 : limit;
+            if (dot(turn, turn) > angle * angle * dot(there, there) * dot(here, here)) return;
             most = std::max(most, off);
             up = dot(up, n) < 0 ? up - n : up + n;
             add(h);
         });
     fit(patch);
     return patch;
+}
+
+/// Whether the points of a patch are off by more than what single precision makes of a plane. Parts
+/// of such a plane can also be closer to other planes, because the same rounding lifts all of their
+/// points.
+bool Recovery::isBent(const Patch& patch) { return patch.plane.thickness > 1e-5 * patch.length; }
+
+/// Divides these facets into patches, and adds those that are plane apart from rounding. If a patch
+/// goes on where the surface bends a little, large parts of it can be a lot closer to a plane.
+void Recovery::addPatches(const std::vector<int>& facets, int round, std::vector<int>& patchOf,
+                          std::vector<Patch>& patches) const
+{
+    constexpr std::array<double, 4> LIMITS{0.01, 1e-4, 1e-6, 1e-8};
+    constexpr std::size_t MANY = 10; // smaller parts are everywhere on round surfaces
+    for (const int first : facets) {
+        if (patchOf[first] != NONE) continue;
+        Patch patch = grow(first, LIMITS[round], patchOf);
+        const std::size_t size = patch.facets.size();
+        if (isBent(patch) && size >= MANY && round + 1 < int(LIMITS.size())) {
+            const auto start = std::ptrdiff_t(patches.size());
+            for (const int g : patch.facets) patchOf[g] = NONE;
+            addPatches(patch.facets, round + 1, patchOf, patches);
+            const auto isCloser = [&](const Patch& part) {
+                return part.plane.thickness < 0.1 * patch.plane.thickness &&
+                       part.area > 0.25 * patch.area;
+            };
+            if (!isRough(patch) || std::any_of(patches.begin() + start, patches.end(), isCloser))
+                continue;
+            patches.erase(patches.begin() + start, patches.end());
+            for (const int g : patch.facets) patchOf[g] = first;
+        }
+        if (isRough(patch) && (round == 0 || size >= MANY)) patches.push_back(std::move(patch));
+    }
 }
 
 /// Whether the points of a patch are off just a little.
@@ -106,6 +145,78 @@ bool Recovery::isHidden(const Patch& patch, const std::vector<int>& patchOf) con
     return missing >= 20 && missing >= 0.4 * all;
 }
 
+/// Turns and moves a plane a little, so that the farthest of some points is as close to it as
+/// possible.
+void Recovery::adjust(Tets::Plane& plane, const std::vector<int>& points) const
+{
+    const Point3 m = plane.middle, n = plane.normal;
+    const Point3 axis = std::abs(n.x) < 0.6 ? Point3{1, 0, 0} : Point3{0, 1, 0};
+    const Point3 across = 1 / norm(cross(n, axis)) * cross(n, axis), along = cross(across, n);
+    double far = 0, off = 0;
+    for (const int v : points) {
+        const Point3 way = mesh_.at(v) - m;
+        far = std::max(far, norm(way));
+        off = std::max(off, std::abs(dot(n, way)));
+    }
+    if (!(off > 0)) return;
+    // The height of a point is |z - x[0] · x - x[1] · y - x[2]| then. x[3] is the largest one.
+    std::vector<HalfSpace<4>> spaces;
+    for (const int v : points) {
+        const Point3 way = mesh_.at(v) - m;
+        const double x = dot(across, way) / far, y = dot(along, way) / far, z = dot(n, way) / off;
+        spaces.push_back({{-x, -y, -1, -1}, -z});
+        spaces.push_back({{x, y, 1, -1}, z});
+    }
+    Dice(1).shuffle(spaces);
+    const auto best =
+        farthest<4>(spaces, spaces.size(), {0, 0, 0, -1}, {-4, -4, -2, 0}, {4, 4, 2, 1});
+    const Point3 up = n - off / far * (best[0] * across + best[1] * along);
+    plane.normal = 1 / norm(up) * up;
+    plane.middle = m + best[2] * off * n;
+}
+
+/// The plane of a patch, and all points that are not farther off than `off`. That can be more than
+/// the corners of the patch, because the plane goes on.
+Tets::Plane Recovery::planeOf(const Patch& patch, double off, const Cloud& cloud,
+                              std::vector<int>& points) const
+{
+    Tets::Plane plane = patch.plane;
+    const auto collect = [&](double slope) {
+        const Point3 m = plane.middle, n = plane.normal;
+        double low = 0, high = 0;
+        points.clear();
+        const auto fits = [&](const Box& box) {
+            const Point3 half = 0.5 * (box.high - box.low), way = box.low + half - m;
+            const double size =
+                std::abs(n.x) * half.x + std::abs(n.y) * half.y + std::abs(n.z) * half.z;
+            return std::abs(dot(n, way)) - size <= off + slope * (norm(way) + norm(half));
+        };
+        cloud.tree.find(fits, [&](int k) {
+            const Point3 way = mesh_.at(cloud.points[k]) - m;
+            const double height = dot(n, way);
+            if (!(std::abs(height) <= off + slope * norm(way))) return;
+            points.push_back(cloud.points[k]);
+            low = std::min(low, height);
+            high = std::max(high, height);
+        });
+        std::sort(points.begin(), points.end());
+        plane.middle = m + 0.5 * (low + high) * n;
+        plane.thickness = std::max(patch.plane.thickness, high - low);
+    };
+    // Far away from a small patch, its plane is not that exact. But points there tell it better.
+    collect(off / patch.length);
+    adjust(plane, points);
+    collect(0);
+    const auto isIn = [&](int v) { return std::binary_search(points.begin(), points.end(), v); };
+    const bool isFine = std::all_of(patch.facets.begin(), patch.facets.end(), [&](int g) {
+        return std::all_of(facets_[g].begin(), facets_[g].end(), isIn);
+    });
+    if (isFine) return plane;
+    plane = patch.plane;
+    collect(0);
+    return plane;
+}
+
 /// Looks for planes of the surface with points that are off by rounding, like those of a turned
 /// solid. The first mesh fills them with flat tetrahedra. In most planes these are of use, because
 /// each holds both diagonals of a quadrilateral. But if there are many long and thin triangles,
@@ -113,27 +224,20 @@ bool Recovery::isHidden(const Patch& patch, const std::vector<int>& patchOf) con
 /// others.
 Tets::RoughPlanes Recovery::findRoughPlanes() const
 {
-    std::vector<int> patchOf(facets_.size(), NONE);
-    const auto isMissing = [&](int e) { return !edges_[e].isDone; };
-    bool hasHidden = false;
-    for (int g = 0; g < int(facets_.size()) && !hasHidden; ++g) {
-        if (patchOf[g] != NONE || std::none_of(edgesOf_[g].begin(), edgesOf_[g].end(), isMissing))
-            continue;
-        const Patch patch = patchAround(g, g, patchOf);
-        hasHidden = isRough(patch) && isHidden(patch, patchOf);
-    }
-    Tets::RoughPlanes rough;
-    if (!hasHidden) return rough;
-
-    patchOf.assign(facets_.size(), NONE);
+    std::vector<int> patchOf(facets_.size(), NONE), all(facets_.size());
+    std::iota(all.begin(), all.end(), 0);
     std::vector<Patch> patches;
-    double roughest = 0;
-    for (int first = 0; first < int(facets_.size()); ++first) {
-        if (patchOf[first] != NONE) continue;
-        Patch patch = patchAround(first, first, patchOf);
-        if (!isRough(patch)) continue;
+    addPatches(all, 0, patchOf, patches);
+    Tets::RoughPlanes rough;
+    if (std::none_of(patches.begin(), patches.end(),
+                     [&](const Patch& patch) { return isHidden(patch, patchOf); }))
+        return rough;
+
+    double roughest = 0, noise = 0;
+    for (Patch& patch : patches) {
         // Some triangles are so thin that their normals mean nothing. Now it is known better how
         // far the points are off.
+        const int first = patch.facets[0];
         const auto isNear = [&](int v) {
             return std::abs(dot(patch.plane.normal, mesh_.at(v) - patch.plane.middle)) <=
                    2 * patch.plane.thickness;
@@ -148,16 +252,36 @@ Tets::RoughPlanes Recovery::findRoughPlanes() const
             });
         fit(patch);
         roughest = std::max(roughest, patch.plane.thickness);
-        patches.push_back(std::move(patch));
+        if (!isBent(patch)) noise = std::max(noise, patch.plane.thickness);
     }
+    // The large ones first, because many of the others are in the same planes.
+    std::stable_sort(patches.begin(), patches.end(),
+                     [](const Patch& p, const Patch& q) { return p.area > q.area; });
+    Cloud cloud;
+    for (int v = 0; v < int(mesh_.V.size()); ++v)
+        if (mesh_.V[v].kind == Kind::Given) cloud.points.push_back(v);
+    cloud.tree = {cloud.points, [&](int v) { return Box{mesh_.at(v), mesh_.at(v)}; }};
     rough.at.resize(mesh_.V.size());
+    const auto isKnown = [&](const Patch& patch) {
+        const std::vector<int>& planes = rough.at[facets_[patch.facets[0]][0]];
+        return std::any_of(planes.begin(), planes.end(), [&](int k) {
+            const auto isIn = [&](int v) {
+                return std::find(rough.at[v].begin(), rough.at[v].end(), k) != rough.at[v].end();
+            };
+            return std::all_of(patch.facets.begin(), patch.facets.end(), [&](int g) {
+                return std::all_of(facets_[g].begin(), facets_[g].end(), isIn);
+            });
+        });
+    };
+    // Rounding is the same everywhere, but the few points of a small patch can be off by less.
+    std::vector<int> points;
     for (const Patch& patch : patches) {
-        if (roughest > 0.01 * patch.width) continue; // too narrow to have a direction
+        // Some are too narrow to have a direction.
+        if (roughest > 0.01 * patch.width || isKnown(patch)) continue;
         const int k = int(rough.planes.size());
-        rough.planes.push_back(patch.plane);
-        for (const int g : patch.facets)
-            for (const int v : facets_[g])
-                if (rough.at[v].empty() || rough.at[v].back() != k) rough.at[v].push_back(k);
+        const double off = std::max(2 * patch.plane.thickness, noise);
+        rough.planes.push_back(planeOf(patch, off, cloud, points));
+        for (const int v : points) rough.at[v].push_back(k);
     }
     return rough;
 }

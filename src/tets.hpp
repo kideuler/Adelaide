@@ -148,7 +148,7 @@ public:
     /// Whether vertex p, which is not a corner of the box, is inside the sphere through the corners
     /// of tetrahedron t. If it is on the sphere, the numbers of the vertices decide, and always so
     /// that it makes sense. The corners of the box count as infinitely far away, and the sphere is
-    /// a half space then. Never true where a position is not a double.
+    /// a half space then. Positions that are not doubles are rounded.
     bool isInSphere(int t, int p) const;
 
     // ---- Planes ----
@@ -301,6 +301,8 @@ private:
     int newStamp();
     bool findHolders(int p, int t);
     bool shrink(int p, std::size_t base);
+    Table<2> lockedAtRim() const;
+    bool hides(int t, const Table<2>& kept) const;
     bool dropHidden(std::vector<int>& dropped, std::size_t base);
 
     std::vector<int> free_; // numbers of tetrahedra that are not in use

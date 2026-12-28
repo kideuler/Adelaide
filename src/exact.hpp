@@ -100,6 +100,8 @@ bool operator==(const ExactPoint& a, const ExactPoint& b);
 
 /// p + d
 ExactPoint operator+(const ExactPoint& p, Point3 d);
+/// p + t * d. A direction is a point, too: the one that it leads to from the origin.
+ExactPoint pointAt(const ExactPoint& p, double t, const ExactPoint& d);
 /// b - a, rounded only at the end
 Point3 difference(const ExactPoint& a, const ExactPoint& b);
 
