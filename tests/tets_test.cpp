@@ -264,6 +264,87 @@ TEST(Tets, ClearMakesRoomForAVertex)
     EXPECT_EQ(defects(m), "");
 }
 
+TEST(Tets, DigKeepsToTheRules)
+{
+    Tets m = delaunay(sphere(2).points);
+    const int p = m.addVertex({0.3, 0.2, 0.1}, Kind::Volume), t = m.locate(p, 0, false);
+    ASSERT_TRUE(m.dig(p, t));
+    const std::size_t all = m.cavity().size();
+    ASSERT_GT(all, 10u);
+    double nearest = 1e300;
+    for (const int u : m.cavity())
+        for (const int v : m.T[u].v) nearest = std::min(nearest, length(m.at(v), m.at(p)));
+    const auto digs = [&](const Tets::Rules& rules) { return m.dig(p, t, rules); };
+    EXPECT_TRUE(digs({{}, all}));
+    EXPECT_FALSE(digs({{}, all - 1}));
+    EXPECT_TRUE(digs({{}, all, nullptr, 0.999 * nearest}));
+    EXPECT_FALSE(digs({{}, all, nullptr, 1.001 * nearest}));
+
+    // Nothing that has a corner below the floor
+    const Tets::Plane floor{{}, {0, 0, 0.1}, {0, 0, 1}, 0.05};
+    std::vector<int> above;
+    for (const int u : m.cavity()) {
+        const Tets::Corners& c = m.T[u].v;
+        if (std::none_of(c.begin(), c.end(), [&](int v) { return m.side(floor, v) < 0; }))
+            above.push_back(u);
+    }
+    ASSERT_FALSE(above.empty());
+    ASSERT_LT(above.size(), all);
+    m.move(p, 0.25 * (m.at(m.T[above[0]].v[0]) + m.at(m.T[above[0]].v[1]) +
+                      m.at(m.T[above[0]].v[2]) + m.at(m.T[above[0]].v[3])));
+    ASSERT_TRUE(m.dig(p, above[0], {{}, all, &floor}));
+    for (const int u : m.cavity())
+        for (const int v : m.T[u].v) EXPECT_GE(m.side(floor, v), 0);
+    m.fill(p);
+    EXPECT_EQ(defects(m), "");
+
+    const std::size_t around = m.star(p).size();
+    EXPECT_EQ(m.star(p, around).size(), around);
+    EXPECT_LT(m.star(p, around / 2).size(), around);
+    EXPECT_GE(m.star(p, around / 2).size(), around / 2);
+}
+
+// With the points of a turned polygon, the Delaunay mesh has lots of flat tetrahedra in its plane.
+TEST(Tets, NothingFlatInRoughPlanes)
+{
+    constexpr int n = 200;
+    std::vector<Point3> points;
+    for (const Point3 p : prism(n, 0).points) points.push_back(turned(p, 0.7, 1.1));
+    Tets::RoughPlanes rough;
+    rough.at.resize(points.size());
+    for (const int end : {0, 1}) {
+        const Point3 normal = turned({0, 0, 1}, 0.7, 1.1), middle = double(end) * normal;
+        rough.planes.push_back({{}, middle, normal, 1e-15});
+        for (int i = 0; i < n; ++i) rough.at[end * n + i] = {end};
+    }
+    for (const int seed : {0, 1, 2}) {
+        const auto flat = [&](const Tets& m) {
+            int count = 0;
+            for (int t = 0; t < int(m.T.size()); ++t) {
+                if (!m.isUsed(t)) continue;
+                const Tets::Corners& c = m.T[t].v;
+                for (const int end : {0, 1})
+                    count += std::all_of(c.begin(), c.end(),
+                                         [&](int v) { return v >= end * n && v < (end + 1) * n; });
+            }
+            return count;
+        };
+        const Tets m = delaunay(points, seed, rough);
+        ASSERT_EQ(defects(m), "");
+        EXPECT_EQ(flat(m), 0);
+        EXPECT_GT(flat(delaunay(points, seed)), 100);
+        for (int v = 0; v < 2 * n; ++v) EXPECT_NE(m.V[v].tet, NONE);
+        // One of the planes is that of the triangle 0, 1, 2, in which all are but those above.
+        Tets careful = m;
+        careful.isCareful = true;
+        EXPECT_TRUE(careful.isFlat({0, 1, 2, 3}) && careful.isFlat({0, 2, 1, 3}));
+        EXPECT_NE(careful.isFlat({0, 1, 2, n}), careful.isFlat({0, 2, 1, n}));
+        EXPECT_EQ(careful.roughPlane(0, 5), &careful.rough.planes[0]);
+        EXPECT_EQ(careful.roughPlane(0, n), nullptr);
+        EXPECT_EQ(careful.roughPlane(2 * n, 0), nullptr); // a corner of the box
+    }
+}
+
 /// Changes a mesh in all ways that there are, at random places.
 class Tinker {
 public:

@@ -5,23 +5,11 @@
 #include "tets.hpp"
 
 #include <array>
-#include <exception>
 #include <map>
 #include <unordered_map>
 #include <vector>
 
 namespace adelaide::detail {
-
-/// This try has failed. Another one with other random numbers can still succeed, unless something
-/// is wrong with the surface.
-class Stuck : public std::exception {
-public:
-    explicit Stuck(const char* why) : why_(why) {}
-    const char* what() const noexcept override { return why_; }
-
-private:
-    const char* why_;
-};
 
 /// For tests of the steps that are hardly ever needed: turns off the others.
 struct RecoveryLimits {
@@ -101,6 +89,7 @@ private:
     }
 
     // recover.cpp
+    void findEdges();
     void edgeDone(int e);
     void facetDone(int g);
     bool isReady(int g) const;
@@ -110,8 +99,8 @@ private:
     bool swapEdgeOff(int a, int b, int t, int x, int y, int slack);
     bool swapFaceOff(int a, int b, int t, int i, int slack);
     bool loosen(int a, int b, int x, int y);
-    bool edgeBySwaps(int e, int budget);
-    bool flipInPlane(int a, const Crossed::Bar& bar);
+    bool edgeBySwaps(int e);
+    bool edgeByFlips(int e);
     bool edgeByHelpers(int e);
     std::vector<Crossed::Bar> piercing(int g);
     bool hasFacet(const Tets::Face& f) { return mesh_.findFace(f[0], f[1], f[2]) != NONE; }
@@ -122,6 +111,29 @@ private:
     template <class Attempt, class Success>
     std::vector<int> work(std::vector<int> items, int rounds, const Attempt& attempt,
                           const Success& success);
+
+    // planes.cpp
+    struct Patch {
+        std::vector<int> facets;
+        Tets::Plane plane;
+        double length = 0, width = 0; // width: roughly, where it is shortest
+    };
+    template <class Visit>
+    void visitBeside(int g, const Visit& visit) const;
+    Point3 normalOf(int g) const;
+    void fit(Patch& patch) const;
+    Patch patchAround(int first, int number, std::vector<int>& patchOf) const;
+    static bool isRough(const Patch& patch);
+    bool isHidden(const Patch& patch, const std::vector<int>& patchOf) const;
+    Tets::RoughPlanes findRoughPlanes() const;
+    struct Arc {
+        std::vector<int> corners, tets;
+    };
+    bool arcAround(int x, int y, int z, int w, Arc& arc);
+    int apexOver(const Tets::Plane& floor, int x, int y, int z, int w);
+    bool flip(const Tets::Plane& plane, int x, int y, int z, int w, bool mayHelp);
+    std::vector<std::array<int, 2>> barsBetween(const Tets::Plane& plane, int eye, int a, int b);
+    bool flipAway(const Tets::Plane& plane, int a, int b, bool mayHelp);
 
     // exactpoints.cpp
     std::vector<int> chainOf(int e) const;
@@ -147,6 +159,7 @@ private:
     Height heightOver(const Tets::Face& f, int v) const;
     bool place(const std::vector<Tets::Face>& faces, int v);
     bool refill(int v, double least);
+    bool dismiss(int v);
     void sweep();
     void makeRoom();
     bool peel(int v);

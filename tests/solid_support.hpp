@@ -56,6 +56,27 @@ Mesh2D mapped(Mesh2D surface, const Function& f)
     return surface;
 }
 
+/// Turned by two angles.
+inline Point3 turned(Point3 p, double f, double g)
+{
+    const Point3 q{std::cos(f) * p.x - std::sin(f) * p.y, std::sin(f) * p.x + std::cos(f) * p.y,
+                   p.z};
+    return {q.x, std::cos(g) * q.y - std::sin(g) * q.z, std::sin(g) * q.y + std::cos(g) * q.z};
+}
+
+/// Turned by any angles, and then rounded to multiples of `step`, or to floats if this is 0.
+inline Mesh2D turned(const Mesh2D& surface, Random& random, double step)
+{
+    const double f = random.number(0, 2 * PI), g = random.number(0, 2 * PI);
+    const auto rounded = [&](double x) {
+        return step > 0 ? step * std::round(x / step) : double(float(x));
+    };
+    return mapped(surface, [&](Point3 p) {
+        const Point3 q = turned(p, f, g);
+        return Point3{rounded(q.x), rounded(q.y), rounded(q.z)};
+    });
+}
+
 /// All facets are like this one, apart from their corners.
 inline Mesh2D with(Mesh2D surface, const Facet& like)
 {

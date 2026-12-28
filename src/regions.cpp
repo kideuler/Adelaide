@@ -30,9 +30,7 @@ std::vector<Region3> findRegions(Tets& mesh, Skin& skin, Interior rule)
     struct Start {
         int t, wind;
     };
-    int corner = 0;
-    while (mesh.V[corner].kind != Kind::Box) ++corner;
-    std::vector<Start> starts{{mesh.V[corner].tet, 0}};
+    std::vector<Start> starts{{mesh.V[mesh.box].tet, 0}};
     std::vector<Region3> regions;
     std::vector<std::array<int, 2>> sides(facets.size(), {NONE, NONE}); // regions behind, in front
     std::vector<int> todo;

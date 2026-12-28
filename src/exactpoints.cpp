@@ -38,8 +38,8 @@ int Recovery::above(int g)
 {
     if (above_[g] == NONE) {
         const Tets::Face& f = facet(g);
-        for (int v = 0; above_[g] == NONE; ++v)
-            if (mesh_.V[v].kind == Kind::Box && side(f[0], f[1], f[2], v) > 0) above_[g] = v;
+        for (int v = mesh_.box; above_[g] == NONE; ++v)
+            if (side(f[0], f[1], f[2], v) > 0) above_[g] = v;
     }
     return above_[g];
 }

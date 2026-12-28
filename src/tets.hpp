@@ -8,7 +8,9 @@
 
 #include <array>
 #include <cstdint>
+#include <exception>
 #include <functional>
+#include <initializer_list>
 #include <limits>
 #include <unordered_map>
 #include <vector>
@@ -82,10 +84,22 @@ struct Vertex {
     bool isMovable() const { return kind >= Kind::Helper && tet != NONE; }
 };
 
+/// This try has failed. Another one with other random numbers can still succeed, unless something
+/// is wrong with the surface.
+class Stuck : public std::exception {
+public:
+    explicit Stuck(const char* why) : why_(why) {}
+    const char* what() const noexcept override { return why_; }
+
+private:
+    const char* why_;
+};
+
 class Tets {
 public:
     using Corners = std::array<int, 4>;
     using Face = std::array<int, 3>;
+    static constexpr std::size_t NO_LIMIT = std::numeric_limits<std::size_t>::max();
 
     /// Five tetrahedra that fill a box around these points, which become the first vertices. They
     /// are not in the mesh yet.
@@ -93,6 +107,7 @@ public:
 
     std::vector<Tet> T; ///< some may not be in use, see isUsed
     std::vector<Vertex> V;
+    int box = 0; ///< the first corner of the box. The other seven follow
     /// Changes with everything that is done. touched[v] tells when the last change at v was.
     int clock = 0;
     std::vector<int> touched;
@@ -130,10 +145,51 @@ public:
         return orientExactly(a, b, c, d);
     }
     double orient(const Face& f, int d) const { return orient(f[0], f[1], f[2], d); }
-    /// Whether vertex p is inside the sphere through the corners of tetrahedron t. If it is on the
-    /// sphere, the numbers of the vertices decide, and always so that it makes sense. Never true
-    /// where a position is not a double.
+    /// Whether vertex p, which is not a corner of the box, is inside the sphere through the corners
+    /// of tetrahedron t. If it is on the sphere, the numbers of the vertices decide, and always so
+    /// that it makes sense. The corners of the box count as infinitely far away, and the sphere is
+    /// a half space then. Never true where a position is not a double.
     bool isInSphere(int t, int p) const;
+
+    // ---- Planes ----
+
+    /// A plane through three vertices. If it has a thickness, everything counts as in it that is
+    /// not farther than that from its middle.
+    struct Plane {
+        Face corners; ///< not needed if it has a thickness. Seen from above, counter-clockwise
+        Point3 middle, normal; ///< which points up and has length 1
+        double thickness = 0;
+
+        Plane flipped() const
+        {
+            return {{corners[1], corners[0], corners[2]}, middle, -1.0 * normal, thickness};
+        }
+    };
+    /// Whether a vertex is above a plane (1), below it (-1), or in it (0).
+    int side(const Plane& plane, int v) const
+    {
+        const double height = plane.thickness > 0 ? dot(plane.normal, V[v].p - plane.middle)
+                                                  : orient(plane.corners, v);
+        return (height > plane.thickness) - (height < -plane.thickness);
+    }
+
+    /// Planes in which given vertices would be if there were no rounding errors.
+    struct RoughPlanes {
+        std::vector<Plane> planes;
+        std::vector<std::vector<int>> at; ///< which ones each vertex is in
+    };
+    RoughPlanes rough;
+    /// Whether `dig` and `isFlat` take these vertices as if they were exactly in their planes.
+    bool isCareful = false;
+    /// One with both vertices, or null.
+    const Plane* roughPlane(int a, int b) const;
+    /// Whether three vertices are on a straight edge between two of them.
+    bool isStraight(int a, int b, int c) const { return isCareful && countCommon({a, b, c}) > 1; }
+    /// Whether four vertices are not in a positive order.
+    bool isFlat(const Corners& c) const
+    {
+        return orient(c[0], c[1], c[2], c[3]) <= 0 || (isCareful && isRoughlyFlat(c));
+    }
 
     // ---- Around ----
 
@@ -147,8 +203,8 @@ public:
     /// Seen from b, the ring around the edge ab turns counter-clockwise. t is one of the
     /// tetrahedra. Stops after `most` of them, and is not closed then.
     void ring(int a, int b, int t, Ring& r, int most = std::numeric_limits<int>::max()) const;
-    /// All tetrahedra at vertex v.
-    const std::vector<int>& star(int v);
+    /// All tetrahedra at vertex v. Stops as soon as there are at least `most`.
+    const std::vector<int>& star(int v, std::size_t most = NO_LIMIT);
     /// The tetrahedron at vertex a into which the straight line to b goes. If the line goes along a
     /// face or an edge, one of those that have it. If a and b are joined, it has both.
     int toward(int a, int b);
@@ -175,19 +231,27 @@ public:
     bool replace(const std::vector<int>& old, const std::vector<Corners>& fresh,
                  bool mayUnlock = false);
 
+    /// What `dig` has to keep to.
+    struct Rules {
+        std::vector<int> force;       ///< tetrahedra that must make way too
+        std::size_t most = NO_LIMIT;  ///< more may not
+        const Plane* floor = nullptr; ///< none may be below or in this plane
+        double apart = 0; ///< no corner of those with p in their sphere may be closer to p
+    };
     /// Looks for the tetrahedra that make way for vertex p. That is in t, inside or on a face. They
     /// are those with p in their sphere, as far as p can see them, and it must be possible to join
     /// p to all corners around them. Returns false if there are none, for example because p is on a
-    /// locked face, or if there are more than `most`. `force` are some that must be among them. If
-    /// there is a floor, which is given by three vertices in its plane, all have to be on the same
-    /// side of it as p.
-    bool dig(int p, int t, const std::vector<int>& force = {},
-             std::size_t most = std::numeric_limits<std::size_t>::max(),
-             const Face* floor = nullptr);
+    /// locked face, or if that is against the rules.
+    bool dig(int p, int t, const Rules& rules);
+    bool dig(int p, int t) { return dig(p, t, Rules()); }
+    /// Adds what is behind those faces around some tetrahedra that p does not see from inside,
+    /// until it sees all. These are `rim` then. Returns false if that is not possible with a few,
+    /// all above the floor.
+    bool spread(int p, std::vector<int>& tets, const Plane* floor = nullptr);
     /// Another way to make room for a vertex, wherever that is: some tetrahedra go, and with them
     /// what is behind those faces to which it cannot be joined. To join it, it must see the face
-    /// from inside. Only vertices that can move may vanish. Returns false if a locked face or the
-    /// limit is in the way.
+    /// from inside. Only vertices that can move may vanish. Returns false if something locked or
+    /// the limit is in the way.
     bool clear(const std::vector<int>& tets, const std::function<bool(const Face&)>& canJoin,
                std::size_t most);
     /// Which ones these are.
@@ -225,6 +289,12 @@ private:
     bool turnToward(Walk& walk, int a, int b);
     void touch(int v) { touched[v] = clock; }
     double orientExactly(int a, int b, int c, int d) const;
+    int countCommon(std::initializer_list<int> vertices, int* first = nullptr) const;
+    bool isRoughlyFlat(const Corners& c) const;
+    int sideOfRoughSphere(int t, int p) const;
+    bool mustStay(int t, int i, int p) const;
+    bool isOnBorder(int t, const std::array<bool, 4>& isFar, int p) const;
+    bool isAbove(const Plane& floor, int t) const;
     int take();
     void release(int t);
     int newStamp();
@@ -254,8 +324,11 @@ private:
 };
 
 /// The Delaunay mesh of these points, at least two and all of them different, in a large box around
-/// them. The points are its first vertices, in the same order.
-Tets delaunay(const std::vector<Point3>& points, std::uint64_t seed = 0);
+/// them. The points are its first vertices, in the same order. The faces of their convex hull are
+/// in the mesh. If some points are in rough planes, the mesh is not Delaunay there, but it has no
+/// flat tetrahedra, as if they were exactly in these planes.
+Tets delaunay(const std::vector<Point3>& points, std::uint64_t seed = 0,
+              Tets::RoughPlanes rough = {});
 
 /// Numbers that follow each other along a curve through all points, so that points with similar
 /// numbers are close to each other.

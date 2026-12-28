@@ -61,6 +61,7 @@ private:
     using Goal = Umbrella::Goal;
     bool smooth(int v, int tries, Goal goal);
     bool swap(int t);
+    bool hasManyFaces(int v) const;
     bool deleteVertex(int v, double slack);
     bool addVertex(int t);
     bool settle(int v);

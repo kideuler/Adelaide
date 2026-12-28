@@ -226,16 +226,97 @@ TEST(Recovery, Sheets)
 }
 
 // Two swaps in one plane once undid each other until the budget was used up, and after each swap
-// everything in the way was looked up again.
+// everything in the way was looked up again. In a fan around a point of the rim nearly all edges
+// cross the way of others. With swaps alone, each one that failed made the next ones harder.
 TEST(Recovery, FansInOnePlane)
 {
-    for (const bool isAroundMiddle : {true, false}) {
-        const double time = secondsOf([&] {
-            const RecoveryCount count = recover(fans(400, isAroundMiddle));
-            EXPECT_EQ(count.exactly + count.facetsExactly, 0);
-        });
-        EXPECT_LT(time, PATIENCE);
+    const double time = secondsOf([&] {
+        for (const bool isAroundMiddle : {true, false})
+            for (const int n : {100, 400, 1500, 4000}) {
+                SCOPED_TRACE(n);
+                const RecoveryCount count = recover(fans(n, isAroundMiddle), {}, n);
+                EXPECT_EQ(count.exactly + count.facetsExactly, 0);
+                EXPECT_LT(count.helpers, 20);
+            }
+    });
+    EXPECT_LT(time, PATIENCE);
+}
+
+// If the points of such a plane are off by rounding, all the space between them was full of flat
+// tetrahedra, which hid nearly every edge. It took minutes, with exact points everywhere.
+TEST(Recovery, FansInRoughPlanes)
+{
+    int exactly = 0, helpers = 0, count = 0;
+    const double time = secondsOf([&] {
+        for (const int n : {50, 100, 300, 1000})
+            for (const double step : {1e-16, 0.0, 1e-7, 1e-6})
+                for (const bool isAroundMiddle : {true, false}) {
+                    SCOPED_TRACE(std::to_string(n) + " points, " + std::to_string(step));
+                    Random random(++count);
+                    const Mesh2D surface = turned(fans(n, isAroundMiddle), random, step);
+                    const RecoveryCount c = recover(surface, {}, count);
+                    exactly += c.exactly + c.facetsExactly;
+                    helpers += c.helpers;
+                }
+    });
+    EXPECT_LT(time, PATIENCE);
+    EXPECT_LT(exactly, count);
+    EXPECT_LT(helpers, 5 * count);
+}
+
+/// A box with n points along each edge of its two ends, whose triangles are strips from one side to
+/// the other, and a fan at the first and at the last of them.
+Mesh2D ruledBox(int n)
+{
+    Mesh2D surface;
+    for (const double z : {0, 1})
+        for (int k = 0; k < 4 * n; ++k) {
+            const double part = double(k % n) / n;
+            const std::array<Point3, 4> on{
+                {{part, 0, z}, {1, part, z}, {1 - part, 1, z}, {0, 1 - part, z}}};
+            surface.points.push_back(on[std::size_t(k / n)]);
+        }
+    std::vector<std::array<int, 3>> end{{1, 3 * n - 1, 3 * n}, {n - 1, n, 2 * n + 1}};
+    for (int k = 0; k < n; ++k) {
+        end.push_back({1, 3 * n + k, (3 * n + k + 1) % (4 * n)});
+        end.push_back({2 * n + 1, n + k, n + k + 1});
     }
+    for (int k = 2; k < n; ++k) {
+        end.push_back({k - 1, k, 3 * n - k});
+        end.push_back({k - 1, 3 * n - k, 3 * n - k + 1});
+    }
+    for (const auto& [a, b, c] : end) {
+        surface.facets.push_back({a, c, b, 0});
+        surface.facets.push_back({4 * n + a, 4 * n + b, 4 * n + c, 1});
+    }
+    for (int k = 0; k < 4 * n; ++k) {
+        const int next = (k + 1) % (4 * n);
+        surface.facets.push_back({k, next, 4 * n + k, 2});
+        surface.facets.push_back({next, 4 * n + next, 4 * n + k, 2});
+    }
+    return surface;
+}
+
+// Here lots of points are on straight edges, too.
+TEST(Recovery, StripsInRoughPlanes)
+{
+    int exactly = 0, helpers = 0, count = 0;
+    const double time = secondsOf([&] {
+        for (const int n : {5, 20, 60})
+            for (const double step : {1e-16, 0.0, 1e-7, 1e-6})
+                for (int k = 0; k < 5; ++k) {
+                    SCOPED_TRACE(std::to_string(n) + " points, " + std::to_string(step));
+                    Random random(++count);
+                    const Mesh2D box = ruledBox(n);
+                    ASSERT_NEAR(volumeOf(box), 1, 1e-12);
+                    const RecoveryCount c = recover(turned(box, random, step), {}, count);
+                    exactly += c.exactly + c.facetsExactly;
+                    helpers += c.helpers;
+                }
+    });
+    EXPECT_LT(time, PATIENCE);
+    EXPECT_LT(exactly, count);
+    EXPECT_LT(helpers, 5 * count);
 }
 
 TEST(Recovery, GoodSurfacesNeedLittle)

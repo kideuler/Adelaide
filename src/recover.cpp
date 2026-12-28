@@ -35,6 +35,20 @@ Recovery::Recovery(Tets& mesh, const std::vector<Tets::Face>& facets, RecoveryLi
         for (const int e : edgesOf_[g]) facetsAt_[next[e]++] = g;
 }
 
+/// Looks which edges are in the mesh.
+void Recovery::findEdges()
+{
+    for (Edge& e : edges_) e.isDone = false;
+    mesh_.lockedEdges.clear();
+    mesh_.lockedEdges.reserve(edges_.size());
+    for (const Tet& t : mesh_.T) {
+        if (t.v[0] == NONE) continue;
+        for (const auto& [i, j] : EDGE)
+            if (const int e = edgeAt_[sorted(t.v[i], t.v[j])]; e != NONE && !edges_[e].isDone)
+                edgeDone(e);
+    }
+}
+
 void Recovery::edgeDone(int e)
 {
     edges_[e].isDone = true;
@@ -82,13 +96,13 @@ std::vector<int> Recovery::work(std::vector<int> items, int rounds, const Attemp
 
 void Recovery::run()
 {
-    // Most edges are there already.
-    mesh_.lockedEdges.reserve(edges_.size());
-    for (const Tet& t : mesh_.T) {
-        if (t.v[0] == NONE) continue;
-        for (const auto& [i, j] : EDGE)
-            if (const int e = edgeAt_[sorted(t.v[i], t.v[j])]; e != NONE && !edges_[e].isDone)
-                edgeDone(e);
+    findEdges(); // most of them are there already
+    if (Tets::RoughPlanes rough = findRoughPlanes(); !rough.planes.empty()) {
+        std::vector<Point3> points;
+        for (const Vertex& v : mesh_.V)
+            if (v.kind == Kind::Given) points.push_back(v.p);
+        mesh_ = delaunay(points, mesh_.dice.next(), std::move(rough));
+        findEdges();
     }
     std::vector<int> edges;
     for (int e = 0; e < int(edges_.size()); ++e)
@@ -102,12 +116,21 @@ void Recovery::run()
                      [&](int e, int f) { return length(e) < length(f); });
     const auto edgeSwaps = [&](int rounds, int& counter) {
         edges = work(
-            std::move(edges), rounds, [&](int e) { return edgeBySwaps(e, 200); },
+            std::move(edges), rounds, [&](int e) { return edgeByFlips(e); },
             [&](int e) {
                 edgeDone(e);
                 ++counter;
             });
     };
+    if (!mesh_.rough.planes.empty()) {
+        // As long as nothing flat is in these planes, the edges there are easy. Swaps for others
+        // sometimes have to make flat ones.
+        mesh_.isCareful = true;
+        edgeSwaps(6, count.bySwaps);
+        mesh_.isCareful = false;
+        mesh_.rough = {};
+        tried_.clear();
+    }
     edgeSwaps(6, count.bySwaps);
     edges = work(
         std::move(edges), 1, [&](int e) { return edgeByHelpers(e); },
@@ -163,7 +186,7 @@ void Recovery::run()
             jobs.emplace(now, e);
             continue;
         }
-        if (edgeBySwaps(e, 100)) {
+        if (edgeBySwaps(e)) {
             edgeDone(e);
             ++count.bySwaps;
         } else {
@@ -347,7 +370,7 @@ bool Recovery::swapEdgeOff(int a, int b, int t, int x, int y, int slack)
     int now = cutsLine(x, y, 3);
     for (const int v : ring_.v) now += cutsFace(x, y, v);
     const auto triangle = [&](int p, int q, int s) {
-        if (side(p, q, s, y) <= 0 || side(p, s, q, x) <= 0) return NEVER;
+        if (mesh_.isFlat({p, q, s, y}) || mesh_.isFlat({p, s, q, x})) return NEVER;
         return double(cutsFace(p, q, s));
     };
     const auto diagonal = [&](int p, int q) {
@@ -362,7 +385,7 @@ bool Recovery::swapFaceOff(int a, int b, int t, int i, int slack)
     const FaceSwap swap(mesh_, t, i);
     const Tets::Face f = mesh_.T[t].face(i);
     bool canSwap = swap.isPossible();
-    for (const Tets::Corners& c : swap.fresh) canSwap = canSwap && side(c[0], c[1], c[2], c[3]) > 0;
+    for (const Tets::Corners& c : swap.fresh) canSwap = canSwap && !mesh_.isFlat(c);
     if (!canSwap) {
         for (int k = 0; k < 3; ++k)
             if (swapEdgeOff(a, b, t, f[k], f[(k + 1) % 3], slack)) return true;
@@ -392,7 +415,7 @@ bool Recovery::loosen(int a, int b, int x, int y)
 }
 
 /// Swaps away what is in the way of an edge until it is in the mesh.
-bool Recovery::edgeBySwaps(int e, int budget)
+bool Recovery::edgeBySwaps(int e)
 {
     const auto [a, b] = edges_[e].ends;
     if (!limits_.swaps) return mesh_.findEdge(a, b) != NONE;
@@ -410,7 +433,7 @@ bool Recovery::edgeBySwaps(int e, int budget)
         return swapFaceOff(from, to, t, i, slack);
     };
     int sideways = 2; // swaps after which it may cross as much as before
-    for (int round = 0; round < budget; ++round) {
+    for (int round = 0; round < 100; ++round) {
         if (mesh_.findEdge(a, b) != NONE) return true;
         findCrossed(a, b, crossed_);
         if (crossed_.on != NONE) return false;
@@ -514,7 +537,7 @@ bool Recovery::putHelper(Point3 p, int near, const std::vector<int>& force)
 {
     const int v = mesh_.addVertex(p, Kind::Helper);
     const int t = mesh_.locate(v, near, false);
-    if (t == NONE || (!mesh_.dig(v, t, force) && (force.empty() || !mesh_.dig(v, t)))) {
+    if (t == NONE || (!mesh_.dig(v, t, {force}) && (force.empty() || !mesh_.dig(v, t)))) {
         mesh_.popVertex();
         return false;
     }
@@ -553,93 +576,38 @@ Point3 crossing(Point3 a, Point3 b, Point3 x, Point3 y, Point3 z)
 
 } // namespace
 
-/// If the triangles on both sides of an edge xy are in one plane with it and with a, and if they
-/// form a convex quadrilateral together, this puts the other diagonal into the mesh in place of xy.
-/// That needs a vertex on either side of the plane that sees the quadrilateral. A helper beside xy
-/// can be one, if it is close enough. The rest of the plane stays as it is.
-bool Recovery::flipInPlane(int a, const Crossed::Bar& bar)
+/// Swaps, and if the edge is in a plane where others are in the way, flips those.
+bool Recovery::edgeByFlips(int e)
 {
-    const auto [first, x, y] = bar;
-    if (mesh_.lockedEdges[sorted(x, y)] != NONE) return false;
-    const Tets::Face plane{x, y, a};
-    std::vector<int> old;
-    int z = NONE, w = NONE;
-    std::array<int, 2> apex;
-    for (int half = 0; half < 2; ++half) {
-        // The part of the ring from z to w
-        mesh_.ring(x, y, half == 0 ? first : mesh_.findEdge(x, y), ring_);
-        if (!ring_.isClosed || ring_.isLocked) return false;
-        const int n = int(ring_.v.size());
-        std::vector<int> flat;
-        for (int k = 0; k < n; ++k)
-            if (mesh_.orient(plane, ring_.v[k]) == 0) flat.push_back(k);
-        if (flat.size() < 2) return false;
-        const int i = side(x, y, a, ring_.v[flat[0] + 1]) == (half == 0 ? 1 : -1) ? 0 : 1;
-        const int from = flat[i], to = flat[1 - i] + (i == 0 ? 0 : n);
-        std::vector<int> part, v;
-        for (int k = from; k < to; ++k) {
-            part.push_back(ring_.tets[k % n]);
-            v.push_back(ring_.v[(k + 1) % n]);
-        }
-        if (half == 0) {
-            z = ring_.v[from];
-            w = v.back();
-            if (side(z, w, v[0], x) * side(z, w, v[0], y) >= 0) return false;
-        }
-        apex[half] = v[0];
-        if (part.size() > 2) {
-            // The faces around it, also those in the plane
-            std::vector<Tets::Face> faces;
-            for (const int t : part) {
-                const Tet& tet = mesh_.T[t];
-                faces.push_back(tet.face(tet.indexOf(x)));
-                faces.push_back(tet.face(tet.indexOf(y)));
-            }
-            const Tet &start = mesh_.T[part.front()], &end = mesh_.T[part.back()];
-            faces.push_back(start.face(start.indexOf(v[0])));
-            faces.push_back(end.face(end.indexOf(v[v.size() - 2])));
-            const Point3 middle = 0.5 * (mesh_.at(x) + mesh_.at(y));
-            const Tets::Corners& c = mesh_.T[part[part.size() / 2]].v;
-            const Point3 way =
-                0.25 * (mesh_.at(c[0]) + mesh_.at(c[1]) + mesh_.at(c[2]) + mesh_.at(c[3])) - middle;
-            const int p = mesh_.addVertex(middle, Kind::Helper);
-            bool isSeen = false;
-            for (double size = 1; size > 1e-15 && !isSeen; size *= 0.3) {
-                mesh_.move(p, middle + size * way);
-                isSeen = seesAll(mesh_, faces, p);
-            }
-            if (isSeen) place(faces, p);
-            if (!isSeen || mesh_.V[p].isExact || !mesh_.dig(p, part[0], part, 100000, &plane)) {
-                mesh_.popVertex();
-                return false;
-            }
-            mesh_.fill(p);
-            helpers_.push_back(p);
-            apex[half] = p;
-        }
-    }
-    mesh_.ring(x, y, mesh_.findEdge(x, y), ring_);
-    if (ring_.tets.size() != 4) return false;
-    const int up = apex[0], down = apex[1];
-    fresh_.clear();
-    for (const auto& [p, q, r] : {std::array{x, z, w}, std::array{y, w, z}})
-        for (const int top : {up, down})
-            fresh_.push_back(side(p, q, r, top) > 0 ? Tets::Corners{p, q, r, top}
-                                                    : Tets::Corners{p, r, q, top});
-    return mesh_.replace(ring_.tets, fresh_);
+    constexpr std::size_t MANY = 4;
+    const auto [a, b] = edges_[e].ends;
+    if (mesh_.findEdge(a, b) != NONE) return true;
+    const Tets::Plane* const rough = mesh_.isCareful ? mesh_.roughPlane(a, b) : nullptr;
+    const auto flips = [&, from = a, to = b] {
+        if (rough) return flipAway(*rough, from, to, limits_.helpers);
+        findCrossed(from, to, crossed_);
+        if (crossed_.on != NONE || crossed_.edges.empty()) return false;
+        const auto [t, x, y] = crossed_.edges[mesh_.dice.below(int(crossed_.edges.size()))];
+        const Point3 n = cross(mesh_.at(y) - mesh_.at(x), mesh_.at(from) - mesh_.at(x));
+        const double size = norm(n);
+        return size > 0 &&
+               flipAway({{x, y, from}, mesh_.at(x), 1 / size * n, 0}, from, to, limits_.helpers);
+    };
+    // Swaps need fewer helpers. But if a lot is in the way, they take long and hardly ever succeed.
+    findCrossed(a, b, crossed_);
+    return (crossed_.count() >= MANY && flips()) || edgeBySwaps(e) || flips() || edgeBySwaps(e);
 }
 
-/// When swaps are stuck, adds a point beside whatever blocks the edge, and swaps again.
+/// When that does not help either, adds a point beside whatever blocks the edge, and tries again.
 bool Recovery::edgeByHelpers(int e)
 {
     if (!limits_.helpers) return false;
     const auto [a, b] = edges_[e].ends;
     const Point3 A = mesh_.at(a), B = mesh_.at(b);
     Dice& dice = mesh_.dice;
-    // This goes on as long as less and less is in the way.
     std::size_t least = std::numeric_limits<std::size_t>::max();
     for (int attempts = 8; attempts > 0; --attempts) {
-        if (edgeBySwaps(e, 60)) return true;
+        if (edgeByFlips(e)) return true;
         findCrossed(a, b, crossed_);
         if (crossed_.count() < least) {
             least = crossed_.count();
@@ -647,13 +615,6 @@ bool Recovery::edgeByHelpers(int e)
         }
         if (crossed_.on != NONE) {
             if (mesh_.V[crossed_.on].kind != Kind::Helper || !nudge(crossed_.on)) return false;
-        } else if (std::any_of(crossed_.edges.begin(), crossed_.edges.end(),
-                               [&, from = a](const Crossed::Bar& bar) {
-                                   return mesh_.findEdge(bar.x, bar.y) != NONE &&
-                                          flipInPlane(from,
-                                                      {mesh_.findEdge(bar.x, bar.y), bar.x, bar.y});
-                               })) {
-            // One less, or the next one is easier now
         } else if (!crossed_.edges.empty()) {
             // The two edges cross. Halfway to an end of the other one, a little off their plane
             Crossed::Bar bar = crossed_.edges[dice.below(int(crossed_.edges.size()))];
@@ -679,7 +640,7 @@ bool Recovery::edgeByHelpers(int e)
             return false;
         }
     }
-    return edgeBySwaps(e, 60);
+    return edgeByFlips(e);
 }
 
 bool Recovery::facetByHelpers(int g)

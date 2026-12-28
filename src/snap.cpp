@@ -264,22 +264,28 @@ bool Recovery::refill(int v, double least)
     const Corner corner = bestCorner(mesh_, shell_.faces, fullness, least);
     if (corner.v == NONE) return false;
     joinTo(corner.v, shell_.faces, fresh_);
-    return mesh_.replace(shell_.tets, fresh_);
+    const auto isFlat = [&](const Tets::Corners& c) { return mesh_.isFlat(c); };
+    return !(mesh_.isCareful && std::any_of(fresh_.begin(), fresh_.end(), isFlat)) &&
+           mesh_.replace(shell_.tets, fresh_);
 }
 
-/// Deletes the helpers that are not needed any more.
+/// Deletes a vertex if it is a helper that is not needed any more.
+bool Recovery::dismiss(int v)
+{
+    if (mesh_.V[v].kind != Kind::Helper) return false;
+    tried_.resize(mesh_.V.size(), -1);
+    if (tried_[v] >= mesh_.touched[v]) return false; // nothing has changed there
+    if (refill(v, 1e-9)) return true;
+    tried_[v] = mesh_.clock;
+    return false;
+}
+
+/// Does this with all of them.
 void Recovery::sweep()
 {
     for (bool hasHelped = true; hasHelped;) {
         hasHelped = false;
-        tried_.resize(mesh_.V.size(), -1);
-        for (const int v : helpers()) {
-            if (tried_[v] >= mesh_.touched[v]) continue; // nothing has changed there
-            if (refill(v, 1e-9))
-                hasHelped = true;
-            else
-                tried_[v] = mesh_.clock;
-        }
+        for (const int v : helpers()) hasHelped |= dismiss(v);
     }
 }
 

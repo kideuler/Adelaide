@@ -113,7 +113,9 @@ bool Front3::insert(int v, int home, double h)
     // This already rules out most places that are bad.
     for (int i = 0; i < 4; ++i)
         if (!isApart(home, i)) return false;
-    if (!mesh_.dig(v, home)) return false;
+    Tets::Rules rules;
+    rules.apart = APART * h;
+    if (!mesh_.dig(v, home, rules)) return false;
     for (const auto& [t, i] : mesh_.rim())
         if (!isApart(t, i)) return false;
     mesh_.fill(v);

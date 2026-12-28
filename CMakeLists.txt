@@ -29,6 +29,7 @@ add_library(adelaide
     src/improve.cpp
     src/lines.cpp
     src/patchwork.cpp
+    src/planes.cpp
     src/predicates.cpp
     src/predicates3.cpp
     src/recover.cpp

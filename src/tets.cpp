@@ -1,6 +1,10 @@
 #include "tets.hpp"
 
+#include "predicates.hpp"
+
+#include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <utility>
 
 namespace adelaide::detail {
@@ -18,13 +22,13 @@ Tets::Tets(const std::vector<Point3>& points)
     const double margin = 1.5 * std::max({size.x, size.y, size.z});
     const std::array<Point3, 2> ends{low - Point3{margin, margin, margin},
                                      high + Point3{margin, margin, margin}};
-    const int first = int(V.size());
+    box = int(V.size());
     for (int k = 0; k < 8; ++k)
         addVertex(Point3{ends[k & 1].x, ends[k >> 1 & 1].y, ends[k >> 2].z}, Kind::Box);
     // The last one is in the middle, and the others are behind its faces.
     for (Corners c :
          {Corners{0, 1, 2, 4}, {3, 2, 1, 7}, {5, 4, 7, 1}, {6, 7, 4, 2}, {1, 2, 4, 7}}) {
-        for (int& v : c) v += first;
+        for (int& v : c) v += box;
         if (orient(c[0], c[1], c[2], c[3]) < 0) std::swap(c[0], c[1]);
         T.push_back({});
         T.back().v = c;
@@ -98,8 +102,60 @@ double Tets::orientExactly(int a, int b, int c, int d) const
     return orientExact(exact(a), exact(b), exact(c), exact(d));
 }
 
+/// If some corners of tetrahedron t are infinitely far away, its sphere is a half space. This tells
+/// whether only rounding errors may keep p from being exactly on the border of that.
+bool Tets::isOnBorder(int t, const std::array<bool, 4>& isFar, int p) const
+{
+    double off = 0;
+    if (p < int(rough.at.size()))
+        for (const int k : rough.at[p]) off = std::max(off, rough.planes[k].thickness);
+    if (off == 0) return false;
+    Point3 normal;
+    double all = 0;
+    int near = NONE;
+    for (int i = 0; i < 4; ++i) {
+        if (!isFar[i]) {
+            near = T[t].v[i];
+            continue;
+        }
+        const auto [a, b, c] = T[t].face(i);
+        const Point3 n = cross(at(b) - at(a), at(c) - at(a));
+        normal = normal + n;
+        all += norm(n);
+    }
+    return std::abs(dot(normal, at(p) - at(near))) <= 4 * off * all;
+}
+
+/// Where p is as if all vertices were exactly in their rough planes: inside the sphere of
+/// tetrahedron t (1) or outside (-1). 0 if they have too few planes in common to tell. The two
+/// tetrahedra at a triangle in a plane always get the same answer. Otherwise there would be flat
+/// ones in the plane.
+int Tets::sideOfRoughSphere(int t, int p) const
+{
+    // In a plane, the circle through three corners is.
+    for (int i = 0; i < 4; ++i) {
+        const auto [a, b, d] = T[t].face(i);
+        int k = NONE;
+        if (countCommon({p, a, b, d}, &k) == 0) continue;
+        const Point3 n = rough.planes[k].normal, middle = rough.planes[k].middle;
+        const Point3 x = cross(std::abs(n.x) < 0.6 ? Point3{1, 0, 0} : Point3{0, 1, 0}, n);
+        const Point3 y = cross(n, x);
+        const auto flat = [&](int v) {
+            return Vec2{dot(x, at(v) - middle), dot(y, at(v) - middle)};
+        };
+        const Vec2 A = flat(a), B = flat(b), D = flat(d);
+        const double turn = detail::orient(A, B, D);
+        if (turn != 0)
+            return (turn > 0 ? incircle(A, B, D, flat(p)) : incircle(A, D, B, flat(p))) > 0 ? 1
+                                                                                            : -1;
+    }
+    return 0;
+}
+
 bool Tets::isInSphere(int t, int p) const
 {
+    if (isCareful)
+        if (const int side = sideOfRoughSphere(t, p); side != 0) return side > 0;
     Corners c = T[t].v;
     if (!exact_.empty() &&
         (V[p].isExact || V[c[0]].isExact || V[c[1]].isExact || V[c[2]].isExact || V[c[3]].isExact))
@@ -112,7 +168,7 @@ bool Tets::isInSphere(int t, int p) const
         return true;
     else if (number > 0)
         if (const double s = inHalfSpace(at(c[0]), at(c[1]), at(c[2]), at(c[3]), at(p), isFar);
-            s != 0)
+            s != 0 && !(isCareful && isOnBorder(t, isFar, p)))
             return s > 0;
     const double s = insphere(at(c[0]), at(c[1]), at(c[2]), at(c[3]), at(p));
     if (s != 0) return s > 0;
@@ -131,6 +187,58 @@ bool Tets::isInSphere(int t, int p) const
         if (side != 0) return side > 0;
     }
     return false;
+}
+
+// ---- Planes ----
+
+/// The number of rough planes that have all of these vertices. Two are only counted if they are not
+/// the same plane twice. `first` becomes the first one.
+int Tets::countCommon(std::initializer_list<int> vertices, int* first) const
+{
+    const auto isIn = [&](int v, int k) {
+        return v < int(rough.at.size()) &&
+               std::find(rough.at[v].begin(), rough.at[v].end(), k) != rough.at[v].end();
+    };
+    const int v = *vertices.begin();
+    if (v >= int(rough.at.size())) return 0;
+    int found = NONE;
+    for (const int k : rough.at[v]) {
+        if (!std::all_of(vertices.begin() + 1, vertices.end(), [&](int w) { return isIn(w, k); }))
+            continue;
+        if (found == NONE) {
+            found = k;
+            if (first) *first = k;
+        } else if (norm(cross(rough.planes[k].normal, rough.planes[found].normal)) > 0.01) {
+            return 2;
+        }
+    }
+    return found == NONE ? 0 : 1;
+}
+
+const Tets::Plane* Tets::roughPlane(int a, int b) const
+{
+    int k = NONE;
+    return countCommon({a, b}, &k) == 0 ? nullptr : &rough.planes[k];
+}
+
+/// Whether four vertices are in one rough plane, or three on a straight edge between two of them.
+bool Tets::isRoughlyFlat(const Corners& c) const
+{
+    return countCommon({c[0], c[1], c[2], c[3]}) > 0 || countCommon({c[0], c[1], c[2]}) > 1 ||
+           countCommon({c[0], c[1], c[3]}) > 1 || countCommon({c[0], c[2], c[3]}) > 1 ||
+           countCommon({c[1], c[2], c[3]}) > 1;
+}
+
+/// Whether nothing of a tetrahedron is below a plane, and not all of it is in the plane.
+bool Tets::isAbove(const Plane& floor, int t) const
+{
+    int above = 0;
+    for (const int v : T[t].v) {
+        const int s = side(floor, v);
+        if (s < 0) return false;
+        above += s;
+    }
+    return above > 0;
 }
 
 // ---- Around ----
@@ -158,12 +266,12 @@ void Tets::ring(int a, int b, int t, Ring& r, int most) const
     r.isClosed = true;
 }
 
-const std::vector<int>& Tets::star(int v)
+const std::vector<int>& Tets::star(int v, std::size_t most)
 {
     const int stamp = newStamp();
     star_.assign(1, V[v].tet);
     T[V[v].tet].mark = stamp;
-    for (std::size_t k = 0; k < star_.size(); ++k) {
+    for (std::size_t k = 0; k < star_.size() && star_.size() < most; ++k) {
         const Tet& tet = T[star_[k]];
         for (int i = 0; i < 4; ++i) {
             if (tet.v[i] == v || tet.n[i].isEnd()) continue;
@@ -266,7 +374,7 @@ int Tets::take()
 
 void Tets::release(int t)
 {
-    T[t].v[0] = NONE;
+    T[t].v = {NONE, NONE, NONE, NONE}; // it does not have any vertex now
     free_.push_back(t);
 }
 
@@ -388,33 +496,66 @@ bool Tets::replace(const std::vector<int>& old, const std::vector<Corners>& fres
     return true;
 }
 
-bool Tets::dig(int p, int t, const std::vector<int>& force, std::size_t most, const Face* floor)
+/// Whether face i of a tetrahedron is in a rough plane, and vertex p is not one of its points.
+bool Tets::mustStay(int t, int i, int p) const
 {
-    const bool isAbove = floor && orient(*floor, p) > 0;
-    const auto isBelow = [&](int u) {
-        for (const int v : T[u].v)
-            if (const double x = orient(*floor, v); isAbove ? x < 0 : x > 0) return true;
-        return false;
-    };
+    if (!isCareful || V[p].kind == Kind::Given) return false;
+    const auto [a, b, c] = T[t].face(i);
+    return countCommon({a, b, c}) > 0;
+}
+
+bool Tets::spread(int p, std::vector<int>& tets, const Plane* floor)
+{
+    constexpr std::size_t MANY = 200;
+    const int in = newStamp();
+    for (const int t : tets) T[t].mark = in;
+    for (std::size_t k = 0; k < tets.size(); ++k)
+        for (int i = 0; i < 4; ++i) {
+            const Link link = T[tets[k]].n[i];
+            if (!link.isLocked() && T[link.tet()].mark == in) continue;
+            const auto [a, b, c] = T[tets[k]].face(i);
+            if (!isFlat({a, b, c, p})) continue;
+            if (link.isLocked() || mustStay(tets[k], i, p) || tets.size() >= MANY ||
+                (floor && !isAbove(*floor, link.tet())))
+                return false;
+            T[link.tet()].mark = in;
+            tets.push_back(link.tet());
+        }
+    rim_.clear();
+    for (const int t : tets)
+        for (int i = 0; i < 4; ++i)
+            if (const Link link = T[t].n[i]; link.isLocked() || T[link.tet()].mark != in)
+                rim_.push_back({t, i});
+    return true;
+}
+
+bool Tets::dig(int p, int t, const Rules& rules)
+{
+    const auto isTooClose = [&](int v) { return !(norm(at(v) - at(p)) >= rules.apart); };
     const int in = newStamp(), out = in + 1;
     vanishing_.clear();
     cavity_.assign(1, t);
     T[t].mark = in;
-    for (const int u : force)
+    for (const int u : rules.force)
         if (T[u].mark != in) {
             T[u].mark = in;
             cavity_.push_back(u);
         }
     const std::size_t base = cavity_.size();
+    for (const int u : cavity_)
+        if ((rules.floor && !isAbove(*rules.floor, u)) ||
+            std::any_of(T[u].v.begin(), T[u].v.end(), isTooClose))
+            return false;
     for (std::size_t k = 0; k < cavity_.size(); ++k)
-        for (const Link link : T[cavity_[k]].n) {
+        for (int i = 0; i < 4; ++i) {
+            const Link link = T[cavity_[k]].n[i];
             if (link.isLocked()) continue; // also at the end of the mesh
             const int u = link.tet();
-            if (T[u].mark >= in) continue;
-            const bool isIn = isInSphere(u, p) && !(floor && isBelow(u));
+            if (T[u].mark >= in || mustStay(cavity_[k], i, p)) continue;
+            const bool isIn = isInSphere(u, p) && !(rules.floor && !isAbove(*rules.floor, u));
             T[u].mark = isIn ? in : out;
             if (!isIn) continue;
-            if (cavity_.size() >= most) return false;
+            if (cavity_.size() >= rules.most || isTooClose(T[u].v[link.face()])) return false;
             cavity_.push_back(u);
         }
     return shrink(p, base);
@@ -438,8 +579,11 @@ bool Tets::shrink(int p, std::size_t base)
             return !link.isLocked() && T[link.tet()].mark == in;
         };
         const auto canStay = [&](int t) {
-            for (int i = 0; i < 4; ++i)
-                if (!isInside(T[t].n[i]) && orient(T[t].face(i), p) <= 0) return false;
+            for (int i = 0; i < 4; ++i) {
+                if (isInside(T[t].n[i])) continue;
+                const auto [a, b, c] = T[t].face(i);
+                if (isFlat({a, b, c, p})) return false;
+            }
             return true;
         };
         const auto check = [&](int t) {
@@ -499,33 +643,35 @@ bool Tets::dropHidden(std::vector<int>& beside, std::size_t base)
         return true;
     };
 
-    // From the end, so that the first ones are taken only if there is no other way
+    // From the end, so that the first ones are taken only if there is no other way. As soon as one
+    // is dropped, all its corners are kept, and all its edges.
     bool isDone = true;
-    for (std::size_t k = cavity_.size(); k-- > 0;)
-        for (const int v : T[cavity_[k]].v) {
-            if (vertexMark_[v] == in) continue;
-            if (!drop(k)) return false;
-            isDone = false;
-            vertexMark_[v] = in; // one is enough
-            break;
-        }
+    for (std::size_t k = cavity_.size(); k-- > 0;) {
+        const Corners& c = T[cavity_[k]].v;
+        if (std::all_of(c.begin(), c.end(), [&](int v) { return vertexMark_[v] == in; })) continue;
+        if (!drop(k)) return false;
+        isDone = false;
+        for (const int v : c) vertexMark_[v] = in;
+    }
     if (!isDone || lockedEdges.isEmpty()) return true;
 
     Table<2> kept;
+    const auto keep = [&](int a, int b) {
+        if (const auto e = sorted(a, b); lockedEdges[e] != NONE) kept.add(e, 0);
+    };
     for (const Side side : rim_) {
         const Face f = T[side.t].face(side.i);
-        for (int i = 0; i < 3; ++i)
-            if (const auto e = sorted(f[i], f[(i + 1) % 3]); lockedEdges[e] != NONE) kept.add(e, 0);
+        for (int i = 0; i < 3; ++i) keep(f[i], f[(i + 1) % 3]);
     }
     for (std::size_t k = cavity_.size(); k-- > 0;) {
         const Corners& c = T[cavity_[k]].v;
-        for (const auto& [i, j] : EDGE) {
-            const auto e = sorted(c[i], c[j]);
-            if (lockedEdges[e] == NONE || kept[e] != NONE) continue;
-            if (!drop(k)) return false;
-            kept.add(e, 0);
-            break;
-        }
+        const auto isHidden = [&](const auto& ends) {
+            const auto e = sorted(c[ends[0]], c[ends[1]]);
+            return lockedEdges[e] != NONE && kept[e] == NONE;
+        };
+        if (std::none_of(std::begin(EDGE), std::end(EDGE), isHidden)) continue;
+        if (!drop(k)) return false;
+        for (const auto& [i, j] : EDGE) keep(c[i], c[j]);
     }
     return true;
 }
@@ -719,28 +865,69 @@ std::vector<int> sortedAlongCurve(const std::vector<Point3>& points)
     return order;
 }
 
-Tets delaunay(const std::vector<Point3>& points, std::uint64_t seed)
+namespace {
+
+/// Inserts all vertices of a new mesh. With rough planes some may not fit without flat tetrahedra
+/// in the planes: then it says no, or, if it has to, lets a few of them be.
+bool insertAll(Tets& mesh, const std::vector<std::uint64_t>& place, bool hasTo)
 {
-    Tets mesh(points);
-    mesh.dice = Dice(seed);
     // Rounds of random points, each with about 8 times as many as all before it. Those of a round
     // follow the curve, so that each search starts next to its goal.
-    std::vector<int> order(points.size());
+    std::vector<int> order(place.size());
     for (std::size_t k = 0; k < order.size(); ++k) order[k] = int(k);
     mesh.dice.shuffle(order);
-    const std::vector<std::uint64_t> place = alongCurve(points);
     std::vector<std::size_t> ends{order.size()};
     while (ends.back() > 200) ends.push_back(ends.back() / 8);
     std::size_t from = 0;
     for (std::size_t k = ends.size(); k-- > 0; from = ends[k])
         std::sort(order.begin() + std::ptrdiff_t(from), order.begin() + std::ptrdiff_t(ends[k]),
                   [&](int a, int b) { return std::pair(place[a], a) < std::pair(place[b], b); });
-    mesh.T.reserve(7 * points.size() + 100);
+    mesh.T.reserve(7 * order.size() + 100);
     int t = 0;
-    for (const int v : order) {
-        mesh.dig(v, mesh.locate(v, t, false));
+    const auto insert = [&](int v) {
+        t = mesh.locate(v, t, false);
+        Tets::Rules rules;
+        if (mesh.isCareful) {
+            rules.force = {t};
+            if (!mesh.spread(v, rules.force)) return false;
+        }
+        if (!mesh.dig(v, t, rules)) return false;
         mesh.fill(v);
         t = mesh.created()[0];
+        return true;
+    };
+    const bool isCareful = !mesh.rough.planes.empty();
+    while (!order.empty()) {
+        // With care some have to wait until others are there.
+        mesh.isCareful = isCareful;
+        std::vector<int> waiting;
+        for (const int v : order)
+            if (!insert(v)) waiting.push_back(v);
+        mesh.isCareful = false;
+        if (waiting.size() == order.size()) {
+            if (!hasTo) return false;
+            if (!insert(waiting.back())) throw Stuck("a point does not fit into the mesh");
+            waiting.pop_back();
+        }
+        order = std::move(waiting);
+    }
+    return true;
+}
+
+} // namespace
+
+Tets delaunay(const std::vector<Point3>& points, std::uint64_t seed, Tets::RoughPlanes rough)
+{
+    Tets mesh(points);
+    mesh.dice = Dice(seed);
+    mesh.rough = std::move(rough);
+    const std::vector<std::uint64_t> place = alongCurve(points);
+    for (int tries = 5; !insertAll(mesh, place, tries == 1); --tries) {
+        // Some points did not fit. In another order they mostly do.
+        Tets again(points);
+        again.dice = mesh.dice;
+        again.rough = std::move(mesh.rough);
+        mesh = std::move(again);
     }
     return mesh;
 }

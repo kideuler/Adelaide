@@ -170,10 +170,9 @@ bool Improver::isUnchanged(int t, int clock) const
 /// Looks for a better place for a vertex.
 bool Improver::smooth(int v, int tries, Goal goal)
 {
-    if (goal == Goal::Worst && mesh_.touched[v] <= smoothed_[v]) return false;
+    if (goal == Goal::Worst && (mesh_.touched[v] <= smoothed_[v] || hasManyFaces(v))) return false;
     shellOf(mesh_, v, shell_);
     const std::vector<Tets::Face>& F = shell_.faces;
-    if (goal == Goal::Worst && F.size() > MOST_FACES) return false;
     const Point3 start = mesh_.at(v);
     // The worst ones come first, because most places are bad for these.
     order_.clear();
@@ -272,10 +271,15 @@ bool Improver::swap(int t)
     return false;
 }
 
+bool Improver::hasManyFaces(int v) const
+{
+    return mesh_.star(v, MOST_FACES + 1).size() > MOST_FACES;
+}
+
 bool Improver::deleteVertex(int v, double slack)
 {
+    if (hasManyFaces(v)) return false;
     shellOf(mesh_, v, shell_);
-    if (shell_.faces.size() > MOST_FACES) return false;
     double now = 1;
     for (const int t : shell_.tets) now = std::min(now, quality_[t]);
     const double least = std::max(0.0, std::sqrt(now) - slack);
@@ -305,14 +309,14 @@ bool Improver::addVertex(int t)
         h_[v] = h;
         return true;
     };
-    if (mesh_.dig(v, t, {}, MOST_FACES)) {
+    if (mesh_.dig(v, t, {{}, MOST_FACES})) {
         if (settle(v)) return finish();
     } else if (quality_[t] < FLAT) {
         // Its middle is on the surface, or so close to it that a vertex there makes no sense.
         for (const Link link : mesh_.T[t].n) {
             if (link.isLocked()) continue;
             mesh_.move(v, middleOf(link.tet()));
-            if (mesh_.dig(v, link.tet(), {t}, MOST_FACES) && settle(v)) return finish();
+            if (mesh_.dig(v, link.tet(), {{t}, MOST_FACES}) && settle(v)) return finish();
         }
         // Perhaps there are several flat ones on top of each other.
         Point3 normal;
