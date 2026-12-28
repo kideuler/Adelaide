@@ -532,6 +532,11 @@ bool Tets::spread(int p, std::vector<int>& tets, const Plane* floor)
 bool Tets::dig(int p, int t, const Rules& rules)
 {
     const auto isTooClose = [&](int v) { return !(norm(at(v) - at(p)) >= rules.apart); };
+    const auto isJustAbove = [&](const Face& f) {
+        if (rules.aboveWall == 0) return false;
+        const Point3 a = at(f[0]), n = cross(at(f[1]) - a, at(f[2]) - a);
+        return !(dot(n, at(p) - a) >= rules.aboveWall * norm(n)) && orient(f, p) > 0;
+    };
     const int in = newStamp(), out = in + 1;
     vanishing_.clear();
     cavity_.assign(1, t);
@@ -549,7 +554,10 @@ bool Tets::dig(int p, int t, const Rules& rules)
     for (std::size_t k = 0; k < cavity_.size(); ++k)
         for (int i = 0; i < 4; ++i) {
             const Link link = T[cavity_[k]].n[i];
-            if (link.isLocked()) continue; // also at the end of the mesh
+            if (link.isLocked()) { // also at the end of the mesh
+                if (isJustAbove(T[cavity_[k]].face(i))) return false;
+                continue;
+            }
             const int u = link.tet();
             if (T[u].mark >= in || mustStay(cavity_[k], i, p)) continue;
             const bool isIn = isInSphere(u, p) && !(rules.floor && !isAbove(*rules.floor, u));

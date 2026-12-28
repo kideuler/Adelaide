@@ -604,12 +604,13 @@ TEST(SolidSizes, FollowTheFunction)
     EXPECT_GT(q.minAngle, 20);
     EXPECT_GT(q.shareOfGoodEdges, 0.9);
     // Close to the surface they are a little smaller, because some of its edges are shorter than h.
+    // When the shapes get better, vertices keep their sizes but move a little.
     double mean = 0, inside = 0;
     for (std::size_t v = 0; v < mesh.points.size(); ++v)
         if (mesh.source[v] == -1) {
             const double ratio = mesh.h[v] / h(mesh.points[v]);
             EXPECT_GT(ratio, 0.5);
-            EXPECT_LT(ratio, 1.1);
+            EXPECT_LT(ratio, 1.2);
             mean += ratio;
             ++inside;
         }
@@ -666,6 +667,21 @@ TEST(SolidSizes, CoarseSurface)
     checkSolid(surface, mesh, 1);
     EXPECT_NEAR(double(mesh.tets.size()), 40000, 5000);
     EXPECT_GT(measure(mesh).minAngle, 12);
+}
+
+// The sizes were once larger only near the corners of large triangles. So the plate got 570,000
+// small tetrahedra in the middle of them. Most were deleted again because they were too flat. That
+// took 20 seconds. And the bar has nothing but needles along its sides.
+TEST(SolidSizes, LargeTrianglesOnThinShapes)
+{
+    for (const auto& [x, y, z] :
+         {std::array{110.0, 130.0, 4.0}, std::array{1000.0, 1.0, 1.0}, std::array{1e6, 1.0, 1.0}})
+        for (const double h : {0.4, 0.001}) {
+            const Mesh2D surface = block({0, 0, 0}, {x, y, z});
+            const TetMesh mesh = tetrahedralize(surface, h);
+            checkSolid(surface, mesh, x * y * z);
+            EXPECT_LT(mesh.tets.size(), 50u);
+        }
 }
 
 // The larger sizes beside large triangles were once taken for a growth of h. Then this gave other
@@ -998,13 +1014,19 @@ TEST(SurfacesFromFiles, TrianglesWithTheirOwnPoints)
     EXPECT_GT(measure(mesh).minAngle, 20);
 }
 
-// Fans of thousands of triangles once took minutes.
-TEST(SurfacesFromFiles, FansOfNeedles)
+// These once took minutes, above all if the points of a plane are off by rounding.
+TEST(SurfacesFromFiles, PlanesFullOfNeedles)
 {
-    const Mesh2D surface = prism(300, 0);
-    TetMesh mesh;
-    EXPECT_LT(secondsOf([&] { mesh = tetrahedralize(surface, 0.5); }), PATIENCE);
-    checkSolid(surface, mesh, volumeOf(surface));
+    Random random(7);
+    const Mesh2D fan = prism(1000, 0), strips = stripBox(100);
+    for (const Mesh2D& surface :
+         {prism(300, 0), turned(fan, random, 0), turned(fan, random, 1e-6), strips,
+          turned(strips, random, 0), turned(strips, random, 1e-5)}) {
+        TetMesh mesh;
+        EXPECT_LT(secondsOf([&] { mesh = tetrahedralize(surface, 0.5); }), PATIENCE);
+        checkSolid(surface, mesh, volumeOf(surface));
+        EXPECT_LT(mesh.points.size(), 2 * surface.points.size());
+    }
 }
 
 // ---- Values at the points ----

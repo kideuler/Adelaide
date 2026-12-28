@@ -1,5 +1,6 @@
 #include "sizes.hpp"
 #include "environment.hpp"
+#include "index.hpp"
 
 #include <cstdio>
 #include <limits>
@@ -626,11 +627,49 @@ void Sizes::findSteep(const Sample& a, const Sample& b, double factor, double ex
     if (isSteep && high.value > raise(high.p, 0)) found.push_back(low);
 }
 
-Sizes::Sizes(const SizeField& h, Volume solid, const std::vector<Sample>& surface) : Sizes(h)
+/// Takes the triangles of a surface into account. There can be thousands of needles side by side,
+/// and some of them say what all do. So thin triangles are left out at random, unless that would
+/// make the sizes there much smaller.
+void Sizes::fix(const Volume& solid, std::vector<std::array<int, 3>> triangles)
 {
-    fixed_ = surface;
-    fixedTree_ = BoxTree(fixed_, [&](const Sample& s) { return Box{s.p, s.p, -s.value / fall()}; });
-    besideFixed_.add(surface, slope_);
+    const auto samples = [&](const std::array<int, 3>& t) -> MeshFunction::Triangle {
+        return {solid.vertices[t[0]], solid.vertices[t[1]], solid.vertices[t[2]]};
+    };
+    Dice dice;
+    std::vector<std::array<int, 3>> others;
+    for (double share = 20; !triangles.empty(); share *= 10) {
+        others.clear();
+        for (const auto& t : triangles) {
+            const auto [a, b, c] = samples(t);
+            const double longest = std::max({norm(b.p - a.p), norm(c.p - b.p), norm(a.p - c.p)});
+            const double width = norm(cross(b.p - a.p, c.p - a.p)) / longest;
+            if (dice.between(0, longest) < share * (width + 1e-6 * longest))
+                fixed_.push_back({a, b, c});
+            else
+                others.push_back(t);
+        }
+        fixedTree_ = BoxTree(fixed_, [&](const MeshFunction::Triangle& t) {
+            Box box = boxAround(std::array{t[0].p, t[1].p, t[2].p});
+            box.offset = -std::max({t[0].value, t[1].value, t[2].value}) / fall();
+            return box;
+        });
+        triangles.clear();
+        for (const auto& t : others) {
+            const auto [a, b, c] = samples(t);
+            const Point3 middle = 1.0 / 3 * (a.p + b.p + c.p);
+            if (raise(middle, 0) < (a.value + b.value + c.value) / 6) triangles.push_back(t);
+        }
+    }
+}
+
+Sizes::Sizes(const SizeField& h, Volume solid, const std::vector<std::array<int, 3>>& surface)
+    : Sizes(h)
+{
+    fix(solid, surface);
+    std::vector<Sample> corners;
+    for (std::size_t v = 0; v < solid.fixed; ++v)
+        if (solid.vertices[v].value > 0) corners.push_back(solid.vertices[v]);
+    besideFixed_.add(corners, slope_);
     raiseSmallest(solid);
     if (!h.function_) {
         if (h.number_ < smallest_)
@@ -638,7 +677,7 @@ Sizes::Sizes(const SizeField& h, Volume solid, const std::vector<Sample>& surfac
                         "h is too small for coordinates as large as these");
         // No size is below these. So if there is room for so many tetrahedra, that is all to know.
         double size = h.number_, volume = 0;
-        for (const Sample& s : fixed_) size = std::min(size, s.value);
+        for (const Sample& s : corners) size = std::min(size, s.value);
         for (std::size_t k = 0; k < solid.size(); ++k) volume += Tetrahedra::contentOf(solid[k]);
         expected_ = countTets(volume, size);
         if (expected_ < 0.1 * MOST_TETS) return;
@@ -810,7 +849,8 @@ double Sizes::raise(Point3 p, double size) const
 {
     double reach = -size / fall();
     fixedTree_.search(p, reach, [&](int k) {
-        const double limit = fixed_[k].value - fall() * norm(fixed_[k].p - p);
+        const Sample s = closest(p, fixed_[k]);
+        const double limit = s.value - fall() * norm(s.p - p);
         if (limit > size) {
             size = limit;
             reach = -size / fall();

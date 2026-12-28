@@ -272,11 +272,13 @@ TEST(RandomTetrahedra, Sizes)
         bool isNoise = false;
         SizeField h = anySize(random, isNoise);
         h.maxGrowth = random.oneOf<double>({1.15, 1.3, 1.6});
-        const Mesh2D surface = random.oneIn(4) ? shape : splitLongEdges(shape, h);
+        const bool isCoarse = random.oneIn(4);
+        const Mesh2D surface = isCoarse ? shape : splitLongEdges(shape, h);
         const TetMesh mesh = tetrahedralize(surface, h);
         checkSolid(surface, mesh, volumeOf(surface));
-        // Between the places where it was asked for, nobody knows the size.
-        checkGrowth(mesh, std::max(h.maxGrowth - 1, 0.3), isNoise ? 0.05 : 0.01);
+        // Between the places where it was asked for, nobody knows the size. And beside large
+        // triangles it falls faster.
+        checkGrowth(mesh, std::max(h.maxGrowth - 1, 0.3), isNoise || isCoarse ? 0.05 : 0.01);
     });
 }
 

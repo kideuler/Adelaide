@@ -59,11 +59,9 @@ std::vector<std::function<TetMesh()>> tetrahedraOfAllKinds()
 {
     Random random(4);
     const Mesh2D twisted = prism(12, 0.4), shared = cells(random, 30, 3), cube = block();
-    const auto turned = [](Point3 p) {
-        return Point3{0.36 * p.x - 0.8 * p.y + 0.48 * p.z, 0.48 * p.x + 0.6 * p.y + 0.64 * p.z,
-                      0.6 * p.z - 0.8 * p.x};
-    };
-    const Mesh2D fine = mapped(splitLongEdges(cube, 0.6), turned);
+    const Mesh2D rough = turned(stripBox(6), random, 1e-5);
+    const auto turn = [](Point3 p) { return turned(p, 0.9, 2.2); };
+    const Mesh2D fine = mapped(splitLongEdges(cube, 0.6), turn);
     Mesh2D soup; // every triangle has its own points and any direction, and there is a wall inside
     for (const Facet& f : fine.facets) {
         const int n = int(soup.points.size()), k = n % 2;
@@ -71,12 +69,13 @@ std::vector<std::function<TetMesh()>> tetrahedraOfAllKinds()
         soup.facets.push_back({n, n + 1 + k, n + 2 - k});
     }
     add(soup,
-        mapped({{{0.4, 0.4, 0.1}, {0.6, 0.3, 0.8}, {0.3, 0.6, 0.7}}, {{0, 1, 2, 0, 0}}}, turned));
+        mapped({{{0.4, 0.4, 0.1}, {0.6, 0.3, 0.8}, {0.3, 0.6, 0.7}}, {{0, 1, 2, 0, 0}}}, turn));
     SizeField size = [](Point3 p) { return p.z < 0.1 ? 0.25 : INF; };
     size.maxGrowth = INF;
     return {
         [=] { return tetrahedralize(twisted, 0.5); }, // it needs points beside the surface
         [=] { return tetrahedralize(shared, 0.4); },
+        [=] { return tetrahedralize(rough, 1); }, // its planes are full of thin triangles
         [=] {
             Options options;
             options.interior = Interior::EvenOdd;

@@ -203,6 +203,7 @@ void Recovery::run()
         makeRoom();
     }
     snap();
+    tried_.clear();
     sweep();
     for (const Tets::Face& f : facets_)
         if (!hasFacet(f)) throw Stuck("a triangle is missing");

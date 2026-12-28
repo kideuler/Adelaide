@@ -334,6 +334,7 @@ bool Recovery::flipAway(const Tets::Plane& plane, int a, int b, bool mayHelp)
     };
     std::vector<Flip> flips;
     std::vector<int> hopeless; // corners that cannot be cut off for now
+    int attempts = 16; // after so many failures it has never worked, and there can be thousands
     while (!bars.empty()) {
         const int n = int(bars.size());
         int first = 0, last = NONE, side = 0;
@@ -379,6 +380,7 @@ bool Recovery::flipAway(const Tets::Plane& plane, int a, int b, bool mayHelp)
             return flip(plane, bars[f.bar][0], bars[f.bar][1], f.ends[0], f.ends[1], mayHelp);
         });
         if (done == flips.end()) {
+            if (--attempts == 0) return false;
             hopeless.push_back(v);
         } else if (done->sides[0] + done->sides[1] == 1) { // the new edge is in the way, too
             bars[done->bar][done->sides[0]] = done->ends[0];

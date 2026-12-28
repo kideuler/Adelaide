@@ -633,6 +633,8 @@ lift(O, U, V):
 | Flat triangles, copies of points and triangles, fans of 20,000 needles | the surface of a solid (§12.1) |
 | Points on a grid, on a sphere, in one plane | ties (§12.2) |
 | Twisted prisms, groups of random tetrahedra, flat solids, walls that end inside | edges and triangles that are missing (§12.3) |
+| Blocks with notches that nearly meet, plates that are coarse above and fine below, thin bent plates | helpers in narrow places (§12.3) |
+| Planes full of needles: exact ones, turned ones, and with only a few digits | flips, rough planes (§12.3) |
 | The same without swaps, without helpers, and if points find no place | exact points (§12.3) |
 | Cavities, solids in each other and beside each other, walls outside, contradictions | regions and materials (§12.4) |
 | Coarse surfaces with a small `h` inside, spots with a small `h` | sizes in a solid (§12.5) |
@@ -906,6 +908,8 @@ insphere(t,x)    > 0 if x is strictly inside the sphere through the corners of t
 
 `delaunay` starts with five tetrahedra in a box that is four times as large as the solid. It adds the points as in §5.1: a walk leads to the tetrahedron with the point \[12\], the cavity is what has the point in its sphere, and the point is joined to the faces around it. The order is random, but in rounds that are each about eight times as large as all before, and along a Hilbert curve in each round \[5\]. So the walks are short.
 
+The corners of the box count as infinitely far away, which turns a sphere through some of them into a half space. Otherwise some triangles on the outside of a flat solid would be missing, because the spheres there are larger than the box.
+
 ### 12.3 The surface becomes a part of the mesh
 
 The Delaunay mesh has most triangles of a good surface as faces already. Others are missing, and sometimes they cannot be there at all: some solids cannot be divided into tetrahedra without another point. The smallest one is a twisted prism with six corners \[13\]. So points can be necessary, but only inside. They are called helpers.
@@ -914,13 +918,14 @@ The Delaunay mesh has most triangles of a good surface as faces already. Others 
 
 | | 68 surfaces of CAD solids | 104 blocks of solids that share walls, with triangles of any shape |
 | --- | --- | --- |
-| In the mesh from the start | 231,839 | 17,079 |
-| Swaps | 181 | 7,848 |
-| Helpers | | 303 |
-| Exact points | | 22 |
+| In the mesh from the start | 231,840 | 18,607 |
+| Swaps and flips | 180 | 6,560 |
+| Helpers | | 235 |
+| Exact points | | 13 |
 
 - **Swaps.** The straight line between the two ends goes through some faces and edges of the mesh. Each of them can be removed: an edge by filling the ring of tetrahedra around it in another way \[14\], a face by making three tetrahedra out of the two beside it. A change is taken if the line crosses less after it. Twice it may cross as much as before. If a ring cannot be filled, swaps at its spokes make it smaller first. Triangles come after that in the same way: the edges that go through them are removed.
-- **Helpers.** If swaps are stuck, a point goes beside what is in the way: beside an edge, halfway to one of its ends and a little out of the plane that it has in common with the line, or into a face. Then swaps go on. This is tried up to eight times.
+- **Flips** (`src/planes.cpp`). Many edges that are missing belong to a plane of the surface, and other edges in the same plane cross them. Then it is enough to change this plane, as in §5.5. Where the way from one end to the other has a corner beside it that sticks out, one flip after the other cuts this corner off, always the highest first, until nothing is left in the way. A flip exchanges two triangles in the plane and the tetrahedra at their common edge. If there is no other way to fill these, one helper goes above the two triangles and one below. The rest of the plane stays as it is. This is the first thing to try if four or more things are in the way, because then swaps take long and hardly ever succeed. After 16 flips that were not possible the edge has to wait, because then it has never worked.
+- **Helpers.** If both are stuck, a point goes beside what is in the way: beside an edge, halfway to one of its ends and a little out of the plane that it has in common with the line, or into a face. Then swaps go on. After eight points that have not helped, the edge has to wait for the next step.
 - **Exact points.** What is still left is done in a way that always leads to the goal \[15, 16\] (`src/exactpoints.cpp`). First the edge comes in pieces: wherever it goes through a face or an edge, that is divided by a new point, which is exactly on the edge. If all edges of a triangle are there, it is covered in the same way, with new points where edges of the mesh go through its plane. A point like that is a fraction, because hardly any `double` is exactly on a line. Then all these points have to leave the surface again, one after the other:
 
 ```
@@ -935,8 +940,17 @@ removeTemp(q):
 
 - **Why that works.** `q` sees all of the part, except that the polygons are in its own plane. So if the step is short enough, a place beside `q` sees all of it, including the polygons. With fractions no step is too short.
 - **Walls that end inside.** A triangle that is alone at its edge does not divide what is around a point on that edge. So for a moment a second triangle is added there, on the other side.
-- **Places for the helpers** (`src/snap.cpp`). At the end every point needs a position with `double` numbers. So each helper moves as far away from the faces around it as it can get, right after the step that has made it. Otherwise the next ones would be even closer to the surface. If there is no room for that, the mesh around it changes: swaps remove flat tetrahedra, or all edges of the helper until it can vanish, or another helper takes its place farther away from the surface. After each step, helpers that are not needed any more vanish at once, namely when a neighbour sees all that is around them.
+- **Places for the helpers** (`src/snap.cpp`). At the end every point needs a position with `double` numbers. So each helper moves as far away from the faces around it as it can get, right after the step that has made it. Otherwise the next ones would be even closer to the surface. The best place is the solution of a linear program with four unknowns, and for so few there is a simple method \[18\] (`src/program.hpp`). If there is no room for that, the mesh around it changes: swaps remove flat tetrahedra, or all edges of the helper until it can vanish, or another helper takes its place farther away from the surface. After each step, helpers that are not needed any more vanish at once, namely when a neighbour sees all that is around them. One with thousands of faces around it is looked at again only after some of them have changed.
 - **Very flat solids.** Two walls can meet at an angle of 1e-10 and less. Then nearly every direction from their edge leads out of the solid, and the sum of their normal vectors is nothing but rounding errors. So the step from `q` into a part is a mixture of directions within both walls, computed with fractions. The distance to a face counts compared to the width of the surroundings in the same direction, and random steps go towards a place in one of the tetrahedra around a point. So it hardly matters how flat a solid is.
+- **Rough planes.** If a solid was turned, or comes from a file with a few digits, the points of its planes are a little off. Then the Delaunay mesh has flat tetrahedra there, and each of them holds both diagonals of a quadrilateral. A few of these do no harm. But the end of a cylinder may consist of thousands of needles, and nearly all of them are hidden behind flat tetrahedra. Swaps would need thousands of helpers to get through.
+
+So before anything else, `findRoughPlanes` looks for parts of the surface whose points are all close to one plane, within a thousandth of their length. If 40 % of the edges in one of them are missing, and at least ten, the mesh is made again, with care: nothing flat may be left in these planes.
+
+- **In a plane, circles decide.** If a new point is in the same plane as a triangle, it counts whether it is inside the circle through the corners of that, not whether it is inside the sphere of a tetrahedron. So the tetrahedra on both sides get the same answer.
+- **Every face around the cavity must be well in sight** of the new point. If one is not, or if it is in the same rough plane, the tetrahedron behind it makes way, too.
+- **Some points have to wait.** If there is no such cavity for a point, it waits until the others are there. If that does not help, all starts again in another random order, up to five times.
+
+After that a rough plane is covered with triangles, like an exact one, and flips do the rest. For these, `orient` tells how the points in the plane are arranged, as seen from a corner of the box. That is so high above them that a little roughness makes no difference. The mesh is as valid as ever, because all this only decides which tetrahedra make way for a point, and in which order.
 
 ### 12.4 Regions and materials
 
@@ -948,16 +962,16 @@ What is outside stays in the mesh until the end. It gets no more points.
 
 ### 12.5 Sizes
 
-On the surface the size is given: at each point it is the mean length of the edges there. Going inside, it becomes `h`:
+On the surface the size is given: at each point it is the mean length of the edges there, and in the triangles it is linear between the corners. Going inside, it becomes `h`:
 
 ```
 size(x):
-    s = min(h(x),  for all sources p:         size(p) + g·|x − p|)          // §3.3
-    s = max(s,     for all surface points p:  size(p) − max(g, 2)·|x − p|)
-    s = min(s,     for all surface points p:  size(p) + g·|x − p|)
+    s = min(h(x),  for all sources p:                size(p) + g·|x − p|)          // §3.3
+    s = max(s,     for all places p on the surface:  size(p) − max(g, 4)·|x − p|)
+    s = min(s,     for all points p of the surface:  size(p) + g·|x − p|)
 ```
 
-- **Where `h` is smaller** than the triangles of the surface, the sizes fall quickly, but not at once. Small tetrahedra do not fit to a large triangle. With a slope of less than 2, a coarse surface would keep `h` from being small far into the solid. With more there are flat tetrahedra beside it.
+- **Where `h` is smaller** than the triangles of the surface, the sizes fall quickly, but not at once. Small tetrahedra do not fit to a large triangle. With a slope of less than 4, a coarse surface would keep `h` from being small far into the solid. With more there are flat tetrahedra beside it. A thin plate with large triangles gets only a few large tetrahedra, however small `h` is. Where thousands of needles are side by side, a few of them stand for all.
 - **Where `h` is larger**, the sizes grow with the slope `g`, as everywhere.
 - **Sources** are places from which `h` grows too fast (§3.3). A first look divides the tetrahedra of the empty mesh across their longest edges, until these are not much longer than `h`. It takes about a thousand of the parts, chosen as in §3.3, and tells how many tetrahedra there will be. If there would be more than 250 million, the error is `InvalidInput`.
 - **The front looks at all of `h`** on its way. So after each round, all edges of the mesh are checked, and the middle of each tetrahedron. If a size is more than 1.2 times as large as the one beside it allows, that is a source, and the front starts again from the empty mesh. It does so three times at most, if the number of tetrahedra stays as expected.
@@ -981,6 +995,7 @@ buildOn(a, b, c):
     t = the tetrahedron with x in it; the walk to it does not go through locked faces
     C = the cavity of x
     if a corner of C is closer to x than 0.7·h, or a locked face closer than 0.35·h: return
+        // as soon as one is found: beside a fan of needles, C can have thousands of tetrahedra
     fill(x)
 
 fillLarge():
@@ -1058,3 +1073,4 @@ The new points are on the old triangles, so the shape does not change. Triangles
 15. P.-L. George, H. Borouchaki, E. Saltel, "'Ultimate' robustness in meshing an arbitrary polyhedron", *Int. J. Numer. Meth. Engng* 58(7), 1061–1089, 2003. doi:10.1002/nme.808
 16. Y. Wang, K. Yu, H. Ni, B. Wang, H. Si, J. Chen, "Robust constrained tetrahedralization with Steiner-point-free boundaries", *ACM Trans. Graph.* 46(1), 1–15, 2026. doi:10.1145/3829358
 17. B. M. Klingner, J. R. Shewchuk, "Aggressive tetrahedral mesh improvement", *Proc. 16th International Meshing Roundtable*, 3–23, 2007. doi:10.1007/978-3-540-75103-8_1
+18. R. Seidel, "Small-dimensional linear programming and convex hulls made easy", *Discrete Comput. Geom.* 6, 423–434, 1991. doi:10.1007/BF02574699

@@ -281,6 +281,19 @@ TEST(Tets, DigKeepsToTheRules)
     EXPECT_TRUE(digs({{}, all, nullptr, 0.999 * nearest}));
     EXPECT_FALSE(digs({{}, all, nullptr, 1.001 * nearest}));
 
+    // Not close to a locked face
+    ASSERT_TRUE(m.dig(p, t));
+    const auto [inner, side] = m.rim()[0];
+    const Tets::Face f = m.T[inner].face(side);
+    const Point3 a = m.at(f[0]), normal = cross(m.at(f[1]) - a, m.at(f[2]) - a);
+    const double height = dot(normal, m.at(p) - a) / norm(normal);
+    EXPECT_TRUE(digs({{}, all, nullptr, 0, 1.001 * height}));
+    m.setLock(inner, side, true);
+    EXPECT_TRUE(digs({{}, all, nullptr, 0, 0.999 * height}));
+    EXPECT_FALSE(digs({{}, all, nullptr, 0, 1.001 * height}));
+    m.setLock(inner, side, false);
+    ASSERT_TRUE(m.dig(p, t));
+
     // Nothing that has a corner below the floor
     const Tets::Plane floor{{}, {0, 0, 0.1}, {0, 0, 1}, 0.05};
     std::vector<int> above;

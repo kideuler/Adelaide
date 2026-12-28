@@ -186,7 +186,7 @@ private:
     Tets::Face wing_{NONE, NONE, NONE}; // the plane of a facet that is there for a moment only
     std::vector<int> helpers_;
     std::vector<int> placed_; // for each vertex the time at which place was tried last
-    std::vector<int> tried_;  // for each vertex the time at which refill has failed
+    std::vector<int> tried_;  // for each vertex the time from which on refill may work again
 
     // Work space
     Crossed crossed_;

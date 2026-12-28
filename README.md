@@ -270,7 +270,7 @@ Some limits remain:
 - `h` cannot be smaller than that either: 1e-12 of the largest coordinate. Coordinates and `h` may be as large as 1e30, `h` and the domain as small as 1e-30.
 - More than a billion triangles or 250 million tetrahedra are an error.
 - `h` is only looked at in places up to `h` apart. A spot that is smaller can be missed, unless `h` grows with the distance from it.
-- Tetrahedra are only as good as the surface lets them be. Beside narrow triangles, at sharp edges and in thin places some of them stay flat.
+- Tetrahedra are only as good as the surface lets them be. Beside narrow triangles, at sharp edges and in thin places some of them stay flat. And beside triangles that are larger than `h`, they are larger, too.
 - Bends of a surface with a radius of less than `h`/10 are taken for sharp edges: the triangles cut them off. Two walls that are closer to each other than `h`/10 can cross in the mesh, since only its points are on the surface.
 
 ## Python

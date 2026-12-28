@@ -35,13 +35,9 @@ Tets enclose(const Skin& skin, int seed)
     return mesh;
 }
 
-/// The sizes at the vertices: beside the surface as it has them, inside as they are wanted.
-struct Spacing {
-    std::vector<double> h; ///< 0 where the vertex is not inside
-    std::vector<Sample> surface;
-};
-
-Spacing spacingOf(const Skin& skin)
+/// The sizes at the points of the surface: how long the edges of the triangles there are. 0 where
+/// there are none.
+std::vector<double> sizesOf(const Skin& skin)
 {
     std::vector<double> sum(skin.points.size(), 0), count(skin.points.size(), 0);
     for (const Facet& f : skin.facets)
@@ -50,14 +46,9 @@ Spacing spacingOf(const Skin& skin)
                 sum[v] += norm(skin.points[b] - skin.points[a]);
                 ++count[v];
             }
-    Spacing spacing;
-    spacing.h.assign(skin.points.size(), 0);
     for (std::size_t v = 0; v < sum.size(); ++v)
-        if (count[v] > 0) {
-            spacing.h[v] = sum[v] / count[v];
-            spacing.surface.push_back({skin.points[v], spacing.h[v]});
-        }
-    return spacing;
+        if (count[v] > 0) sum[v] /= count[v];
+    return sum;
 }
 
 /// The part of a mesh that is inside, with the sizes there. The first vertices are the points of
@@ -204,7 +195,7 @@ TetMesh tetrahedralize(const Mesh2D& surface, const SizeField& h, const Options&
     const Skin skin = skinOf(surface, options.interior);
     requireClosed(skin, options.interior);
     requireNoCrossings(skin);
-    const Spacing spacing = spacingOf(skin);
+    const std::vector<double> atSurface = sizesOf(skin);
     const bool isNumber = wanted.isUniform();
 
     std::string why;
@@ -218,13 +209,13 @@ TetMesh tetrahedralize(const Mesh2D& surface, const SizeField& h, const Options&
                     !regions[mesh.T[v.tet].region].isInside)
                     v.kind = Kind::Box;
 
-            std::vector<double> at = spacing.h;
-            Sizes sizes(h, inside(mesh, regions, at, skin.points.size()), spacing.surface);
+            std::vector<double> at = atSurface; // the sizes at all vertices
+            Sizes sizes(h, inside(mesh, regions, at, skin.points.size()), skin.triangles());
             const Tets empty = mesh;
             for (int round = 0;; ++round) {
                 if (sizes.expected() > MOST_TETS || round > MOST_ROUNDS)
                     failTooMany(sizes.expected(), sizes.cause(), "tetrahedra");
-                at = spacing.h;
+                at = atSurface;
                 at.resize(mesh.V.size(), 0);
                 for (int v = int(skin.points.size()); v < int(mesh.V.size()); ++v)
                     if (mesh.V[v].tet != NONE && regions[mesh.T[mesh.V[v].tet].region].isInside)

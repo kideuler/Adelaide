@@ -276,7 +276,9 @@ bool Recovery::dismiss(int v)
     tried_.resize(mesh_.V.size(), -1);
     if (tried_[v] >= mesh_.touched[v]) return false; // nothing has changed there
     if (refill(v, 1e-9)) return true;
-    tried_[v] = mesh_.clock;
+    // Beside a fan of needles there can be thousands of faces around it, and one of them changes
+    // again and again. That is worth another try only from time to time.
+    tried_[v] = mesh_.clock + int(shell_.faces.size() / 200);
     return false;
 }
 

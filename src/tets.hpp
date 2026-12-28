@@ -236,7 +236,8 @@ public:
         std::vector<int> force;       ///< tetrahedra that must make way too
         std::size_t most = NO_LIMIT;  ///< more may not
         const Plane* floor = nullptr; ///< none may be below or in this plane
-        double apart = 0; ///< no corner of those with p in their sphere may be closer to p
+        double apart = 0;     ///< no corner of those with p in their sphere may be closer to p
+        double aboveWall = 0; ///< and p not closer to the plane of a locked face that sees p
     };
     /// Looks for the tetrahedra that make way for vertex p. That is in t, inside or on a face. They
     /// are those with p in their sphere, as far as p can see them, and it must be possible to join
