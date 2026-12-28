@@ -94,8 +94,9 @@ bool Recovery::isInPlane(int e) const
 }
 
 /// Adds points in the middle of an edge, in the middle of its halves and so on, wherever a piece
-/// is not in the mesh yet. Among well shaped tetrahedra not many are needed.
-void Recovery::addPoints(int e)
+/// is not in the mesh yet. Among well shaped tetrahedra not many are needed. Among flat ones it can
+/// be a lot more than there are things in the way. Returns whether all pieces are in the mesh then.
+bool Recovery::addPoints(int e)
 {
     struct Piece {
         double from, to;
@@ -103,30 +104,50 @@ void Recovery::addPoints(int e)
     };
     const std::array<int, 2>& ends = edges_[e].ends;
     const ExactPoint start = mesh_.exact(ends[0]), along = pointAt(mesh_.exact(ends[1]), -1, start);
+    std::vector<int> rough; // the planes that it is in
+    for (int k = 0; mesh_.isCareful && k < int(mesh_.rough.planes.size()); ++k)
+        if (mesh_.isInRough(ends[0], k) && mesh_.isInRough(ends[1], k)) rough.push_back(k);
+    const int tries = mesh_.isCareful ? 20 : 1; // not every place is good then
     std::vector<Piece> todo{{0, 1, ends}};
-    for (int left = 2000; !todo.empty() && left > 0;) {
-        const Piece piece = todo.back();
-        todo.pop_back();
+    bool isDone = true;
+    std::size_t left = 2000;
+    if (!mesh_.isCareful) {
+        findCrossed(ends[0], ends[1], crossed_);
+        left = std::min(left, crossed_.count() + 10);
+    }
+    std::size_t next = 0;
+    for (; next < todo.size() && left > 0; ++next) {
+        const Piece piece = todo[next];
         const auto [a, b] = piece.ends;
         if (mesh_.findEdge(a, b) != NONE) continue;
-        const double middle = 0.5 * (piece.from + piece.to);
-        const int p = mesh_.addVertex(pointAt(start, middle, along), Kind::Temp);
-        if (!mesh_.dig(p, mesh_.locate(p, mesh_.V[a].tet, false))) {
+        double middle = 0.5 * (piece.from + piece.to);
+        int p = NONE;
+        for (int k = 0; k < tries && p == NONE; ++k) {
+            if (k > 0) middle = mesh_.dice.between(piece.from, piece.to);
+            p = addTemp(pointAt(start, middle, along), rough);
+            if (mesh_.dig(p, mesh_.locate(p, mesh_.V[a].tet, false))) break;
             mesh_.popVertex();
+            p = NONE;
+        }
+        if (p == NONE) {
+            isDone = false;
             continue;
         }
         mesh_.fill(p);
         --left;
-        todo.push_back({middle, piece.to, {p, b}});
         todo.push_back({piece.from, middle, {a, p}});
+        todo.push_back({middle, piece.to, {p, b}});
     }
+    return isDone && next == todo.size();
 }
 
 /// Brings an edge into the mesh in pieces: with some points at good places, and one wherever it
 /// still goes through a face or an edge.
 void Recovery::edgeExactly(int e)
 {
-    addPoints(e);
+    allowPoints(1);
+    // In a rough plane, the others could make flat tetrahedra.
+    if (!addPoints(e) && mesh_.isCareful) throw Stuck("an edge is in the way in a rough plane");
     const auto [a, b] = edges_[e].ends;
     std::vector<int> chain{a};
     for (;;) {
@@ -155,13 +176,22 @@ void Recovery::edgeExactly(int e)
             splitEdge(u, v, p);
         } else {
             const int v = pass[0] == 0 && pass[2] == 0 ? f[0] : pass[0] == 0 ? f[1] : f[2];
-            if (mesh_.V[v].kind == Kind::Helper && nudge(v)) continue;
+            if (mesh_.V[v].kind == Kind::Helper) {
+                if (nudge(v)) continue;
+                makeTemp(v);
+            }
             if (mesh_.V[v].kind != Kind::Temp) throw Stuck("a point lies on an edge");
             p = v; // one of those from before
         }
         chain.push_back(p);
     }
     chain.push_back(b);
+    chainDone(e, std::move(chain));
+}
+
+/// An edge is in the mesh now, maybe in pieces.
+void Recovery::chainDone(int e, std::vector<int> chain)
+{
     for (std::size_t k = 0; k + 1 < chain.size(); ++k)
         mesh_.lockedEdges.add(sorted(chain[k], chain[k + 1]), e);
     edges_[e].isDone = true;
@@ -208,6 +238,13 @@ void Recovery::edgesExactly(const std::vector<int>& edges)
     }
 }
 
+/// Allows the points for so many more edges or facets, if there are not too many already.
+void Recovery::allowPoints(std::size_t more)
+{
+    mostPoints_ += limits_.points * double(more);
+    if (double(mesh_.V.size()) > mostPoints_) throw Stuck("too many exact points");
+}
+
 /// Covers the facets at an edge, if all their edges are in the mesh now. After that no points are
 /// left on those edges whose facets are all covered.
 void Recovery::finish(int e)
@@ -220,13 +257,29 @@ void Recovery::finish(int e)
 
 /// Takes points inside of facets off the surface again, the last one first. The helpers that this
 /// leaves have to get away from the surface each time. Otherwise the next ones are even closer to
-/// it, and soon there are no numbers left for that.
-void Recovery::takeOff(const std::vector<int>& points)
+/// it, and soon there are no numbers left for that. A point that is stuck waits until the others
+/// are gone. Returns those that are stuck even then.
+std::vector<int> Recovery::takeOff(std::vector<int> points)
 {
-    for (auto it = points.rbegin(); it != points.rend(); ++it) {
-        removeTemp(*it, NONE);
-        makeRoom();
-    }
+    std::vector<int> stuck;
+    do {
+        stuck.clear();
+        for (auto it = points.rbegin(); it != points.rend(); ++it) {
+            const std::size_t vertices = mesh_.V.size(), helpers = helpers_.size();
+            try {
+                removeTemp(*it, NONE);
+            } catch (const Stuck&) {
+                while (mesh_.V.size() > vertices) mesh_.popVertex();
+                helpers_.resize(helpers);
+                stuck.push_back(*it);
+                continue;
+            }
+            makeRoom();
+        }
+        std::reverse(stuck.begin(), stuck.end());
+        points.swap(stuck);
+    } while (!points.empty() && points.size() < stuck.size());
+    return points;
 }
 
 /// The same for the points on an edge, if there are some and all facets there are covered.
@@ -504,8 +557,11 @@ Recovery::Around Recovery::lookAround(int q)
         p.up = above(g);
         p.v.push_back(starts.empty() ? next.begin()->first : *starts.begin());
         for (auto it = next.find(p.v[0]); it != next.end() && it->second != p.v[0];
-             it = next.find(it->second))
+             it = next.find(it->second)) {
+            // This can only happen in a rough plane, if some of its triangles are turned over.
+            if (p.v.size() > next.size()) throw Stuck("the triangles around a point overlap");
             p.v.push_back(it->second);
+        }
         p.sides.assign(p.v.size(), 0);
         for (int i = 0; i < 3 && g < int(facets_.size()) && g != plane_; ++i)
             for (const int v : chainOf(edgesOf_[g][i]))
@@ -558,6 +614,10 @@ void Recovery::removeTemp(int q, int e)
 {
     if (e != NONE && numberOfFacets(e) == 1) addWing(e, q);
     const Around around = lookAround(q);
+    if (around.holes.empty()) { // what covers a rough plane has passed by it
+        letGo(q);
+        return;
+    }
     Filling filling = fillingOf(around, e != NONE);
     std::vector<Tets::Corners> fresh;
     for (std::size_t k = 0; k < around.parts.size(); ++k) {

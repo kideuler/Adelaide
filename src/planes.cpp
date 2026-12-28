@@ -15,15 +15,6 @@ namespace adelaide::detail {
 
 // ---- Rough planes ----
 
-/// Calls visit(h, e) for all facets h that have an edge e in common with facet g.
-template <class Visit>
-void Recovery::visitBeside(int g, const Visit& visit) const
-{
-    for (const int e : edgesOf_[g])
-        for (int i = firstAt_[e]; i < firstAt_[e + 1]; ++i)
-            if (facetsAt_[i] != g) visit(facetsAt_[i], e);
-}
-
 Point3 Recovery::normalOf(int g) const
 {
     const auto [a, b, c] = facets_[g];
@@ -132,7 +123,7 @@ bool Recovery::isRough(const Patch& patch)
            patch.plane.thickness < 1e-3 * patch.length;
 }
 
-/// Whether most edges in a patch are missing.
+/// Whether many edges in a patch are missing.
 bool Recovery::isHidden(const Patch& patch, const std::vector<int>& patchOf) const
 {
     int all = 0, missing = 0; // each counted twice
@@ -142,7 +133,7 @@ bool Recovery::isHidden(const Patch& patch, const std::vector<int>& patchOf) con
             ++all;
             missing += !edges_[e].isDone;
         });
-    return missing >= 20 && missing >= 0.4 * all;
+    return missing >= 20 && missing >= 0.2 * all;
 }
 
 /// Turns and moves a plane a little, so that the farthest of some points is as close to it as
@@ -220,7 +211,7 @@ Tets::Plane Recovery::planeOf(const Patch& patch, double off, const Cloud& cloud
 /// Looks for planes of the surface with points that are off by rounding, like those of a turned
 /// solid. The first mesh fills them with flat tetrahedra. In most planes these are of use, because
 /// each holds both diagonals of a quadrilateral. But if there are many long and thin triangles,
-/// nearly all edges are hidden behind them. Only if there is such a plane, this returns it and all
+/// lots of edges are hidden behind them. Only if there is such a plane, this returns it and all
 /// others.
 Tets::RoughPlanes Recovery::findRoughPlanes() const
 {
@@ -281,6 +272,7 @@ Tets::RoughPlanes Recovery::findRoughPlanes() const
         const int k = int(rough.planes.size());
         const double off = std::max(2 * patch.plane.thickness, noise);
         rough.planes.push_back(planeOf(patch, off, cloud, points));
+        rough.isBent.push_back(isBent(patch));
         for (const int v : points) rough.at[v].push_back(k);
     }
     return rough;
@@ -338,9 +330,8 @@ int Recovery::apexOver(const Tets::Plane& floor, int x, int y, int z, int w)
             continue;
         for (const auto& [t, i] : mesh_.rim()) faces.push_back(mesh_.T[t].face(i));
         place(faces, p);
-        if (dot(floor.normal, mesh_.at(p) - floor.middle) < AWAY * floor.thickness ||
-            !mesh_.dig(p, rules.force[0], rules))
-            break;
+        if (dot(floor.normal, mesh_.at(p) - floor.middle) < AWAY * floor.thickness) break;
+        if (!mesh_.dig(p, rules.force[0], rules)) continue;
         mesh_.fill(p);
         helpers_.push_back(p);
         return p;

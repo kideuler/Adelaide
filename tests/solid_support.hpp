@@ -112,6 +112,62 @@ inline Mesh2D fork(int n, double width, double gap, double height, double slope)
     });
 }
 
+/// A bar of the length 1 with n teeth on one side. Below and above, needles go from one corner on
+/// the other side to all of the teeth.
+inline Mesh2D comb(int n, double width, double height)
+{
+    std::vector<Point3> points{{0, 0, 0}, {1, 0, 0}};
+    std::vector<std::array<int, 3>> triangles;
+    for (int k = 0; k < n; ++k) {
+        const int first = int(points.size());
+        const double left = (k + 0.3) / n, right = (k + 0.7) / n;
+        points.insert(
+            points.end(),
+            {{left, width, 0}, {right, width, 0}, {right, 2 * width, 0}, {left, 2 * width, 0}});
+        if (k > 0) triangles.push_back({0, first, first - 3});
+        triangles.insert(
+            triangles.end(),
+            {{0, first + 1, first}, {first, first + 1, first + 2}, {first, first + 2, first + 3}});
+    }
+    triangles.push_back({0, 1, int(points.size()) - 3});
+    return extruded(points, triangles, height);
+}
+
+/// What is around a chamfer above a row of n contacts: a slanted plane with teeth like those of
+/// `comb`, a wall above its long edge, and a roof on that with many points close to the needles.
+/// This is not closed.
+inline Mesh2D ledge(int n, double width, double rise, double depth)
+{
+    constexpr int PARTS = 4; // of the far edge of each piece of the roof
+    const Point3 down = width / std::sqrt(5.0) * Point3{0, -1, -2};
+    Mesh2D surface;
+    std::vector<Point3>& points = surface.points;
+    const auto add = [&](int a, int b, int c) { surface.facets.push_back({a, b, c, 0}); };
+    points = {{0, 0, 0}, {1, 0, 0}, {0, 0, 2 * rise}, {1, 0, rise}};
+    int foot = 1, edge = 3; // the last points of the row before
+    for (int k = n - 1; k >= 0; --k) {
+        const Point3 left{(k + 0.3) / n, 0, 0}, right{(k + 0.7) / n, 0, 0}, up{0, 0, rise};
+        const int a = int(points.size()), top = a + 4, roof = a + 6;
+        points.insert(points.end(), {left + down, right + down, left + 2.0 * down,
+                                     right + 2.0 * down, left + up, right + up});
+        for (int i = 0; i <= PARTS; ++i)
+            points.push_back({left.x + i * (right.x - left.x) / PARTS, depth, rise});
+        add(0, a + 1, foot);
+        add(0, a, a + 1);
+        add(a, a + 3, a + 1);
+        add(a, a + 2, a + 3);
+        add(0, edge, top + 1);
+        add(0, top + 1, top);
+        add(top, top + 1, roof + PARTS);
+        for (int i = 0; i < PARTS; ++i) add(top, roof + i + 1, roof + i);
+        foot = a;
+        edge = top;
+    }
+    add(0, 1, 3);
+    add(0, edge, 2);
+    return surface;
+}
+
 /// A box with n points along each edge of its two ends, whose triangles are strips from one side to
 /// the other, and a fan at the first and at the last of them.
 inline Mesh2D stripBox(int n)

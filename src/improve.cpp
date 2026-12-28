@@ -35,10 +35,13 @@ constexpr int LAST_ROUNDS = 16;  // for the worst ones
 /// So often one can fail to get better before it is given up.
 constexpr int mostFailures(double quality) { return quality < squared(0.25) ? 12 : 3; }
 
+/// So many get better in each of the last rounds. If a solid has many needles on its surface, the
+/// price for all of them would be too high.
+constexpr std::size_t WORST = 100;
+
 /// If more faces are around a point, the time that a bad shape there takes is not worth it. It is
-/// for the worst ones in each of the last rounds.
+/// in the last rounds.
 constexpr std::size_t MANY_FACES = 100, MOST_FACES = 1000;
-constexpr int WORST = 100;
 
 /// The share of h that a vertex keeps as its distance to all others. Without it, where a point of
 /// the input nearly touches a wall, one after the other would end up on the way into the gap
@@ -500,12 +503,10 @@ bool Improver::areTooMany(const std::vector<int>& bad) const
 void Improver::repair(const std::vector<int>& bad, bool canAdd)
 {
     const double limit = areTooMany(bad) ? BAD : GOOD; // for what is worth another vertex
-    int worst = isAnyPriceFine_ ? WORST : 0;
     for (const int t : bad) {
         if (!mesh_.isUsed(t) || quality_[t] >= GOOD) continue;
         const Failures failed = failures_[t];
         if (failed.count >= mostFailures(quality_[t]) || isUnchanged(t, failed.clock)) continue;
-        mostFaces_ = worst-- > 0 ? MOST_FACES : MANY_FACES;
         repair(t, canAdd && quality_[t] < limit);
     }
 }
@@ -554,13 +555,14 @@ void Improver::run(int rounds)
     }
     // At last the smallest angles of all may get larger, whatever that costs the others there.
     isAnyPriceFine_ = true;
+    mostFaces_ = MOST_FACES;
     failures_.assign(failures_.size(), {});
     smoothed_.assign(smoothed_.size(), NONE);
     for (int round = 0; round < LAST_ROUNDS; ++round) {
         bad = worstFirst(GOOD);
         if (bad.empty()) break;
         const double limit = std::max(TINY, 4 * quality_[bad[0]]); // up to twice the angle
-        while (quality_[bad.back()] >= limit) bad.pop_back();
+        while (bad.size() > WORST || quality_[bad.back()] >= limit) bad.pop_back();
         repair(bad, true);
     }
 }

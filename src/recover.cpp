@@ -103,39 +103,80 @@ std::vector<int> Recovery::work(std::vector<int> items, int rounds, const Attemp
     return items;
 }
 
-void Recovery::run()
+/// The edges that are not in the mesh, the short ones first.
+std::vector<int> Recovery::missingEdges()
 {
-    findEdges(); // most of them are there already
-    if (Tets::RoughPlanes rough = findRoughPlanes(); !rough.planes.empty()) {
-        std::vector<Point3> points;
-        for (const Vertex& v : mesh_.V)
-            if (v.kind == Kind::Given) points.push_back(v.p);
-        mesh_ = delaunay(points, mesh_.dice.next(), std::move(rough));
-        findEdges();
-    }
     std::vector<int> edges;
     for (int e = 0; e < int(edges_.size()); ++e)
         if (!edges_[e].isDone) edges.push_back(e);
     mesh_.dice.shuffle(edges);
     sortByLength(edges);
-    const auto edgeSwaps = [&](int rounds, int& counter) {
-        edges = work(
-            std::move(edges), rounds, [&](int e) { return edgeByFlips(e); },
-            [&](int e) {
-                edgeDone(e);
-                ++counter;
-            });
+    return edges;
+}
+
+/// Tries to bring these edges into the mesh with swaps. Returns those that are left.
+std::vector<int> Recovery::edgeSwaps(std::vector<int> edges, int rounds, int& counter)
+{
+    return work(
+        std::move(edges), rounds, [&](int e) { return edgeByFlips(e); },
+        [&](int e) {
+            edgeDone(e);
+            ++counter;
+        });
+}
+
+/// Swaps in another mesh, which has nothing flat in these planes. As long as that is so, the edges
+/// there are easy. If a lot of them are left, the first mesh gets its chance, too. Returns the
+/// edges that are left in the better one of the two.
+std::vector<int> Recovery::swapsWithCare(Tets::RoughPlanes rough)
+{
+    const double all = double(missingEdges().size());
+    const RecoveryCount before = count;
+    std::vector<Point3> points;
+    for (const Vertex& v : mesh_.V)
+        if (v.kind == Kind::Given) points.push_back(v.p);
+    Tets other = std::exchange(mesh_, delaunay(points, mesh_.dice.next(), std::move(rough)));
+    const auto swapMeshes = [&] {
+        std::swap(mesh_, other);
+        placed_.clear();
+        tried_.clear();
+        findEdges();
     };
-    if (!mesh_.rough.planes.empty()) {
-        // As long as nothing flat is in these planes, the edges there are easy. Swaps for others
-        // sometimes have to make flat ones.
+    findEdges();
+    std::vector<int> edges = missingEdges();
+    // If a whole solid is as flat as a rough plane, nothing but flat tetrahedra can fill it.
+    const bool isUseless = double(edges.size()) > 1.5 * all;
+    if (!isUseless) {
         mesh_.isCareful = true;
-        edgeSwaps(6, count.bySwaps);
+        edgeSwaps(std::move(edges), 6, count.bySwaps);
+        if (limits_.planes) planesRoughly();
         mesh_.isCareful = false;
         mesh_.rough = {};
         tried_.clear();
+        edges = edgeSwaps(missingEdges(), 6, count.bySwaps);
+        count.exactly = int(chains_.size());
+        if (double(edges.size() + chains_.size()) <= 0.1 * all) return edges;
     }
-    edgeSwaps(6, count.bySwaps);
+
+    const RecoveryCount careful = std::exchange(count, before);
+    std::vector<int> helpers = std::exchange(helpers_, {});
+    auto chains = std::exchange(chains_, {});
+    swapMeshes();
+    std::vector<int> left = edgeSwaps(missingEdges(), 6, count.bySwaps);
+    if (isUseless || left.size() <= edges.size() + chains.size()) return left;
+    swapMeshes();
+    count = careful;
+    helpers_ = std::move(helpers);
+    for (auto& [e, chain] : chains) chainDone(e, std::move(chain));
+    return edges;
+}
+
+void Recovery::run()
+{
+    findEdges(); // most of them are there already
+    Tets::RoughPlanes rough = findRoughPlanes();
+    std::vector<int> edges = rough.planes.empty() ? edgeSwaps(missingEdges(), 6, count.bySwaps)
+                                                  : swapsWithCare(std::move(rough));
     edges = work(
         std::move(edges), 1, [&](int e) { return edgeByHelpers(e); },
         [&](int e) {
@@ -143,10 +184,11 @@ void Recovery::run()
             ++count.byHelpers;
         });
     sweep();
-    edgeSwaps(2, count.byHelpers);
+    edges = edgeSwaps(std::move(edges), 2, count.byHelpers);
 
     sortByLength(edges);
-    count.exactly = int(edges.size());
+    mostPoints_ = double(mesh_.V.size()) + 5 * limits_.points;
+    count.exactly += int(edges.size());
     if (limits_.planes) planesExactly(edges);
     edgesExactly(edges);
 
@@ -179,7 +221,10 @@ void Recovery::run()
         });
     sweep();
 
-    for (const int g : facets) facetExactly(g);
+    for (const int g : facets) {
+        allowPoints(1);
+        facetExactly(g);
+    }
     count.facetsExactly = int(facets.size());
     for (int e = 0; e < int(edges_.size()); ++e) takeOffEdge(e);
     snap();

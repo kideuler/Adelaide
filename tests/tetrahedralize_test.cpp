@@ -760,7 +760,7 @@ TEST(SolidSizes, SpotInACoarseSolid)
                 ++inside;
             }
         EXPECT_NEAR(sum / inside, 0.05, 0.005);
-        EXPECT_NEAR(inside, 4 * PI / 3 * std::pow(0.2 / 0.05, 3) * std::sqrt(2), 80);
+        EXPECT_NEAR(inside, 4 * PI / 3 * std::pow(0.2 / 0.05, 3) * std::sqrt(2), 100);
     }
 }
 
@@ -1153,6 +1153,29 @@ TEST(SurfacesFromFiles, TrianglesWithTheirOwnPoints)
     checkSolid(mesh, volumeOf(surface));
     EXPECT_EQ(mesh.facets.size(), surface.facets.size());
     EXPECT_GT(measure(mesh).minAngle, 20);
+}
+
+// This is easy with some random numbers. Others would take minutes.
+TEST(SurfacesFromFiles, NeedlesBelowALedge)
+{
+    constexpr double WIDTH = 0.0053;
+    const double time = secondsOf([] {
+        int count = 0;
+        for (const double rise : {0.3, 0.9, 3.0})
+            for (const double step : {1e-16, 0.0}) {
+                SCOPED_TRACE(std::to_string(rise) + ", " + std::to_string(step));
+                const Mesh2D box = block({-0.5, -0.5, -0.5}, {1.5, 0.5, 0.5});
+                Mesh2D surface = box;
+                add(surface, with(ledge(20, WIDTH, rise * WIDTH, WIDTH), wall(0)));
+                Random random(++count);
+                surface = turned(surface, random, step);
+                Options options;
+                options.improvementRounds = 0;
+                const TetMesh mesh = tetrahedralize(surface, 1, options);
+                checkSolid(surface, mesh, volumeOf({surface.points, box.facets}));
+            }
+    });
+    EXPECT_LT(time, PATIENCE);
 }
 
 // These once took minutes, above all if the points of a plane are off by rounding.

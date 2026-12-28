@@ -6,6 +6,7 @@
 #include "index.hpp"
 #include "predicates3.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <exception>
@@ -177,10 +178,21 @@ public:
     struct RoughPlanes {
         std::vector<Plane> planes;
         std::vector<std::vector<int>> at; ///< which ones each vertex is in
+        std::vector<bool> isBent;         ///< by more than what rounding explains
     };
     RoughPlanes rough;
     /// Whether `dig` and `isFlat` take these vertices as if they were exactly in their planes.
     bool isCareful = false;
+    /// Whether a vertex is in one of these planes.
+    bool isInRough(int v, int k) const
+    {
+        if (v >= int(rough.at.size())) return false;
+        const std::vector<int>& planes = rough.at[v];
+        return std::find(planes.begin(), planes.end(), k) != planes.end();
+    }
+    /// The number of rough planes that have all of these vertices. Two are only counted if they are
+    /// not the same plane twice. `first` becomes the first one.
+    int countCommon(std::initializer_list<int> vertices, int* first = nullptr) const;
     /// One with both vertices, or null.
     const Plane* roughPlane(int a, int b) const;
     /// Whether three vertices are on a straight edge between two of them.
@@ -244,7 +256,7 @@ public:
     /// p to all corners around them. Returns false if there are none, for example because p is on a
     /// locked face, or if that is against the rules.
     bool dig(int p, int t, const Rules& rules);
-    bool dig(int p, int t) { return dig(p, t, Rules()); }
+    bool dig(int p, int t);
     /// Adds what is behind those faces around some tetrahedra that p does not see from inside,
     /// until it sees all. These are `rim` then. Returns false if that is not possible with a few,
     /// all above the floor.
@@ -290,7 +302,6 @@ private:
     bool turnToward(Walk& walk, int a, int b);
     void touch(int v) { touched[v] = clock; }
     double orientExactly(int a, int b, int c, int d) const;
-    int countCommon(std::initializer_list<int> vertices, int* first = nullptr) const;
     bool isRoughlyFlat(const Corners& c) const;
     int sideOfRoughSphere(int t, int p) const;
     bool mustStay(int t, int i, int p) const;

@@ -91,6 +91,22 @@ TEST(Recovery, LastResortAlone)
     }
 }
 
+// Some random numbers lead into a tangle that would take minutes. Then it is better to start again.
+TEST(Recovery, LimitOfExactPoints)
+{
+    const Mesh2D surface = stripBox(10);
+    std::vector<Tets::Face> facets;
+    for (const Facet& f : surface.facets) facets.push_back({f.a, f.b, f.c});
+    const auto run = [&](double points) {
+        RecoveryLimits limits = EXACT_ONLY;
+        limits.points = points;
+        Tets mesh = delaunay(surface.points, 0);
+        Recovery(mesh, facets, limits).run();
+    };
+    EXPECT_THROW(run(0.1), Stuck);
+    EXPECT_NO_THROW(run(1000));
+}
+
 // If a point beside the surface finds no place with doubles, there are other ways.
 TEST(Recovery, PointsThatFindNoPlace)
 {
@@ -296,6 +312,36 @@ TEST(Recovery, Forks)
         EXPECT_LT(helpers, 30 * count);
     });
     EXPECT_LT(time, PATIENCE);
+}
+
+// Pins stand between the teeth of a comb, so that lots of other edges go through the plane of its
+// needles. Each of these needed exact points in hundreds of places, one needle after the other. It
+// took minutes for a few plugs with such combs.
+TEST(Recovery, CombsWithPins)
+{
+    int exactly = 0, helpers = 0, count = 0;
+    const double time = secondsOf([&] {
+        for (const int n : {12, 24, 36})
+            for (const double width : {0.02, 0.0085, 0.004})
+                for (const double height : {0.3, 0.03})
+                    for (const double step : {1e-16, 0.0, 1e-6}) {
+                        SCOPED_TRACE(std::to_string(n) + " teeth, " + std::to_string(width) + ", " +
+                                     std::to_string(height) + ", " + std::to_string(step));
+                        Mesh2D surface = comb(n, width, height);
+                        for (int k = 1; k < n; ++k) {
+                            const double x = double(k) / n, w = 0.1 / n;
+                            add(surface, block({x - w, 1.2 * width, -2 * width},
+                                               {x + w, 1.8 * width, height + 2 * width}));
+                        }
+                        Random random(++count);
+                        const RecoveryCount c = recover(turned(surface, random, step), {}, count);
+                        exactly += c.exactly + c.facetsExactly;
+                        helpers += c.helpers;
+                    }
+    });
+    EXPECT_LT(time, PATIENCE);
+    EXPECT_LT(exactly, 10 * count);
+    EXPECT_LT(helpers, 60 * count);
 }
 
 // Here lots of points are on straight edges, too. In a flat box, two of these on opposite sides

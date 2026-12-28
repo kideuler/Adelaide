@@ -26,12 +26,16 @@ constexpr int MOST_TRIES = 20; // with other random numbers each time
 /// If h grows too fast at a few places after so many rounds, that does not matter any more.
 constexpr int ENOUGH_ROUNDS = 3;
 
-/// A mesh in which all facets are faces.
-Tets enclose(const Skin& skin, int seed)
+/// A mesh in which all facets are faces. How long that takes for a difficult surface is a matter of
+/// luck, and most attempts are done long before an unlucky one would be. So each has a limit. It
+/// grows, because a few surfaces do need more.
+Tets enclose(const Skin& skin, int attempt)
 {
-    Tets mesh = delaunay(skin.points, std::uint64_t(seed));
+    Tets mesh = delaunay(skin.points, std::uint64_t(attempt));
     const std::vector<Tets::Face> triangles = skin.triangles();
-    Recovery(mesh, triangles).run();
+    RecoveryLimits limits;
+    limits.points = 100 * std::pow(1.5, attempt);
+    Recovery(mesh, triangles, limits).run();
     return mesh;
 }
 
@@ -215,9 +219,9 @@ TetMesh tetrahedralize(const Mesh2D& surface, const SizeField& h, const Options&
     const bool isNumber = wanted.isUniform();
 
     std::string why;
-    for (int seed = 0; seed < MOST_TRIES; ++seed) {
+    for (int attempt = 0; attempt < MOST_TRIES; ++attempt) {
         try {
-            Tets mesh = enclose(skin, seed);
+            Tets mesh = enclose(skin, attempt);
             Skin result = skin;
             const std::vector<Region3> regions = findRegions(mesh, result, options.interior);
             for (Vertex& v : mesh.V) // nothing outside needs a better place

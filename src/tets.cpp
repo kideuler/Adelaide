@@ -66,6 +66,7 @@ void Tets::popVertex()
     V.pop_back();
     touched.pop_back();
     vertexMark_.pop_back();
+    if (rough.at.size() > V.size()) rough.at.resize(V.size());
 }
 
 void Tets::move(int v, Point3 p)
@@ -188,19 +189,14 @@ bool Tets::isInSphere(int t, int p) const
 
 // ---- Planes ----
 
-/// The number of rough planes that have all of these vertices. Two are only counted if they are not
-/// the same plane twice. `first` becomes the first one.
 int Tets::countCommon(std::initializer_list<int> vertices, int* first) const
 {
-    const auto isIn = [&](int v, int k) {
-        return v < int(rough.at.size()) &&
-               std::find(rough.at[v].begin(), rough.at[v].end(), k) != rough.at[v].end();
-    };
     const int v = *vertices.begin();
     if (v >= int(rough.at.size())) return 0;
     int found = NONE;
     for (const int k : rough.at[v]) {
-        if (!std::all_of(vertices.begin() + 1, vertices.end(), [&](int w) { return isIn(w, k); }))
+        if (!std::all_of(vertices.begin() + 1, vertices.end(),
+                         [&](int w) { return isInRough(w, k); }))
             continue;
         if (found == NONE) {
             found = k;
@@ -498,7 +494,7 @@ bool Tets::mustStay(int t, int i, int p) const
 {
     if (!isCareful || V[p].kind == Kind::Given) return false;
     const auto [a, b, c] = T[t].face(i);
-    return countCommon({a, b, c}) > 0;
+    return countCommon({a, b, c}) > 0 && countCommon({p, a, b, c}) == 0;
 }
 
 bool Tets::spread(int p, std::vector<int>& tets, const Plane* floor)
@@ -524,6 +520,16 @@ bool Tets::spread(int p, std::vector<int>& tets, const Plane* floor)
             if (const Link link = T[t].n[i]; link.isLocked() || T[link.tet()].mark != in)
                 rim_.push_back({t, i});
     return true;
+}
+
+bool Tets::dig(int p, int t)
+{
+    Rules rules;
+    if (isCareful) {
+        rules.force = {t};
+        if (!spread(p, rules.force)) return false;
+    }
+    return dig(p, t, rules);
 }
 
 bool Tets::dig(int p, int t, const Rules& rules)
@@ -906,12 +912,7 @@ bool insertAll(Tets& mesh, const std::vector<std::uint64_t>& place, bool hasTo)
     int t = 0;
     const auto insert = [&](int v) {
         t = mesh.locate(v, t, false);
-        Tets::Rules rules;
-        if (mesh.isCareful) {
-            rules.force = {t};
-            if (!mesh.spread(v, rules.force)) return false;
-        }
-        if (!mesh.dig(v, t, rules)) return false;
+        if (!mesh.dig(v, t)) return false;
         mesh.fill(v);
         t = mesh.created()[0];
         return true;

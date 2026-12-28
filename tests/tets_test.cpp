@@ -422,7 +422,7 @@ TEST(Tets, NothingFlatInRoughPlanes)
 {
     constexpr int n = 200;
     const std::vector<Point3> points = turnedPrism(n);
-    Tets::RoughPlanes rough{{endOf(0), endOf(1)}, {}};
+    Tets::RoughPlanes rough{{endOf(0), endOf(1)}, {}, {}};
     for (int v = 0; v < 2 * n; ++v) rough.at.push_back({v / n});
     for (const int seed : {0, 1, 2}) {
         Tets m = delaunay(points, seed, rough);
@@ -464,7 +464,7 @@ TEST(Tets, HelpersDoNotGoThroughRoughPlanes)
     constexpr double height = 0.05;
     const auto turn = [](Point3 p) { return turned({p.x, p.y, height * p.z}, 0.7, 1.1); };
     const std::vector<Point3> points = mapped(prism(n, 0), turn).points;
-    Tets::RoughPlanes rough{{endOf(0), endOf(1)}, {}};
+    Tets::RoughPlanes rough{{endOf(0), endOf(1)}, {}, {}};
     rough.planes[1].middle = turn({0, 0, 1});
     for (int v = 0; v < 2 * n; ++v) rough.at.push_back({v / n});
     Tets m = delaunay(points, 0, rough);

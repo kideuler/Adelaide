@@ -12,10 +12,14 @@
 
 namespace adelaide::detail {
 
-/// For tests of the steps that are hardly ever needed: turns off the others.
 struct RecoveryLimits {
+    /// Tests turn these steps off, so that only those are left that are hardly ever needed.
     bool swaps = true, helpers = true, planes = true;
-    int placeFails = 0; ///< how many times in 100 `place` must fail
+    int placeFails = 0; ///< how many times in 100 `place` must fail, for tests too
+    /// So many exact points it may need for each edge or facet that nothing else can bring into the
+    /// mesh. If there are more, the whole thing gets into a tangle, and it is better to start
+    /// again.
+    double points = 1e300;
 };
 
 /// What happened, for tests and for tuning.
@@ -95,6 +99,9 @@ private:
     void facetDone(int g);
     bool isReady(int g) const;
     void sortByLength(std::vector<int>& edges) const;
+    std::vector<int> missingEdges();
+    std::vector<int> edgeSwaps(std::vector<int> edges, int rounds, int& counter);
+    std::vector<int> swapsWithCare(Tets::RoughPlanes rough);
     int facesCut(int a, int b, int x, int y, int z) const;
     bool cutsEdge(int a, int b, int x, int y, const int* others, int count) const;
     void findCrossed(int a, int b, Crossed& found);
@@ -120,8 +127,14 @@ private:
         Tets::Plane plane;
         double area = 0, length = 0, width = 0; // width: roughly, where it is shortest
     };
+    /// Calls visit(h, e) for all facets h that have an edge e in common with facet g.
     template <class Visit>
-    void visitBeside(int g, const Visit& visit) const;
+    void visitBeside(int g, const Visit& visit) const
+    {
+        for (const int e : edgesOf_[g])
+            for (int i = firstAt_[e]; i < firstAt_[e + 1]; ++i)
+                if (facetsAt_[i] != g) visit(facetsAt_[i], e);
+    }
     Point3 normalOf(int g) const;
     void fit(Patch& patch) const;
     Patch grow(int first, double limit, std::vector<int>& patchOf) const;
@@ -155,7 +168,16 @@ private:
         std::vector<int> facets;  ///< the first one stands for all
         Border border;            ///< seen from above the first facet, with the area on the left
         std::vector<int> missing; ///< edges inside
+        int rough = NONE;         ///< the number of the plane if it is a rough one
     };
+    int side(const Area& area, int v) const;
+    int addTemp(const ExactPoint& p, const std::vector<int>& rough);
+    void makeTemp(int v);
+    int addNear(const ExactPoint& p, int plane, int t);
+    int addBeside(const Area& area, int u, int v);
+    void letGo(int v);
+    void chainDone(int e, std::vector<int> chain);
+    void takeBack(int e);
     void addPoints(const Area& area, std::vector<int>& added);
     void cover(const Area& area, std::vector<int>& added);
     void uncover(const Area& area);
@@ -164,6 +186,8 @@ private:
     void survey(Area& area);
     void fillArea(const Area& area);
     void planesExactly(const std::vector<int>& edges);
+    void planesRoughly();
+    void fillRoughly(Area& area);
 
     // exactpoints.cpp
     std::vector<int> chainOf(int e) const;
@@ -175,11 +199,12 @@ private:
     int above(int g);
     void splitFace(int t, int i, int p);
     void splitEdge(int x, int y, int p);
-    void addPoints(int e);
+    bool addPoints(int e);
     void edgeExactly(int e);
     void edgeAnyway(int e);
     void edgesExactly(const std::vector<int>& edges);
-    void takeOff(const std::vector<int>& points);
+    void allowPoints(std::size_t more);
+    std::vector<int> takeOff(std::vector<int> points);
     void takeOffEdge(int e);
     void finish(int e);
     void addWing(int e, int q);
@@ -223,6 +248,7 @@ private:
     Tets::Face wing_{NONE, NONE, NONE}; // the plane of a facet that is there for a moment only
     int plane_ = NONE;                  // a facet that stands for all of its plane at the moment
     std::vector<int> helpers_;
+    double mostPoints_ = 1e300; // that may have been in the mesh so far
     struct Trial {
         int at = -1;      ///< the time at which `place` was tried last
         double faces = 0; ///< how many there were around it when everything else was tried
