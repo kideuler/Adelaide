@@ -387,6 +387,6 @@ One core needs this long for a million triangles:
 | Plane, `h` varies steeply everywhere | 5 | 0.95 ± 0.10 `h` | |
 | Curved surface, constant `h` | 4 to 5 | 0.99 ± 0.05 `h` | 93 to 95 % |
 
-A million tetrahedra take 10 seconds and 200 MB of memory. Their edges have the length 1.05 ± 0.15 `h`, and the angles between their faces are 34° to 134° if the triangles of the surface are good. With `improvementRounds = 1` it is 7 seconds.
+A million tetrahedra take 10 seconds and 200 MB of memory. Their edges have the length 1.04 ± 0.14 `h`, and the angles between their faces are 33° to 130° if the triangles of the surface are good. With `improvementRounds = 1` it is 6 seconds.
 
 A Python function as `h` takes about 15 % longer than the same one in C++.

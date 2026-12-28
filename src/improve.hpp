@@ -5,6 +5,7 @@
 #include "swaps.hpp"
 #include "tets.hpp"
 
+#include <array>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -16,15 +17,15 @@ namespace adelaide::detail {
 class Umbrella {
 public:
     enum class Goal {
-        Mean, ///< all count, and bad ones most
+        Sum, ///< of 1 / sine of the smallest angle
         Worst,
     };
 
     void clear() { blocks_.clear(), count_ = 0; }
     void add(Point3 a, Point3 b, Point3 c);
     /// How bad the tetrahedra are between the faces and p. Infinite if this is not below `limit`,
-    /// or if the quality of one is below `least`.
-    double cost(Point3 p, Goal goal, double least, double limit) const;
+    /// if the quality of one is below `least`, or if the sum of `harm` is above `most`.
+    double cost(Point3 p, Goal goal, double least, double limit, double most) const;
     /// The same for tetrahedra with these qualities.
     static double cost(const std::vector<double>& qualities, Goal goal);
 
@@ -61,8 +62,8 @@ private:
 
     using Goal = Umbrella::Goal;
     bool smooth(int v, int tries, Goal goal);
-    bool swap(int t);
-    bool hasManyFaces(int v) const;
+    bool swap(int t, Goal goal);
+    bool hasMoreFacesThan(std::size_t most, int v) const;
     bool deleteVertex(int v, double slack);
     std::optional<Point3> besideNeedle(int t, Point3 middle, double h);
     bool addVertex(int t);
@@ -76,13 +77,15 @@ private:
     Tets& mesh_;
     const std::vector<Region3>& regions_;
     std::vector<double>& h_;
-    std::vector<double> quality_; // of each tetrahedron inside
-    std::vector<int> tried_;      // when it could not be swapped
+    std::vector<double> quality_;           // of each tetrahedron inside
+    std::vector<std::array<int, 2>> tried_; // when it could not be swapped, for each goal
     struct Failures {
         int count = 0, clock = NONE;
     };
     std::vector<Failures> failures_; // how often nothing at all has helped, and when the last time
-    std::vector<int> smoothed_;      // for each vertex, when no place was better for the worst
+    bool isAnyPriceFine_ = false; // whether the worst one may get better if that costs the others
+    std::size_t mostFaces_;       // points with more of them around do not move for the worst one
+    std::vector<int> smoothed_;   // for each vertex, when no place was better for the worst
     Shell shell_;
     Umbrella umbrella_;
     std::vector<std::pair<double, int>> order_;

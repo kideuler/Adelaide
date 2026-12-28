@@ -283,6 +283,33 @@ TEST(Tetrahedralize, NeedlesOnTheSurface)
         }
 }
 
+// Swaps once only looked at the worst of the tetrahedra that they change. Quite often they made
+// that one better, but all together worse.
+TEST(Tetrahedralize, GoodOnAverage)
+{
+    const Mesh2D surface = fineBlock(0.08);
+    const TetMesh mesh = tetrahedralize(surface, 0.08);
+    checkSolid(surface, mesh, 1);
+    EXPECT_GT(measure(mesh).meanAngle, 52.4);
+    EXPECT_GT(measure(mesh).minAngle, 30);
+}
+
+// Nothing helps the hundreds of needles on this box. What was once tried for them made a lot more
+// flat tetrahedra beside them. And points with more than 100 triangles around them stayed where
+// they were, however close to a side.
+TEST(Tetrahedralize, NeedlesDoNotSpoilTheRest)
+{
+    for (const auto& [n, share] : {std::pair(20, 0.3), std::pair(40, 0.455), std::pair(60, 0.59)}) {
+        SCOPED_TRACE(n);
+        const Mesh2D surface = stripBox(n);
+        const TetMesh mesh = tetrahedralize(surface, 0.1);
+        checkSolid(surface, mesh, 1);
+        const SolidQuality quality = measure(mesh);
+        EXPECT_LT(double(quality.below.at(20)), share * double(mesh.tets.size()));
+        EXPECT_GT(quality.minAngle, 10.0 / n);
+    }
+}
+
 TEST(Tetrahedralize, SameInputGivesTheSameMesh)
 {
     const Mesh2D surface = splitLongEdges(prism(5, 0.3), 0.2);

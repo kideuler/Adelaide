@@ -593,6 +593,7 @@ inline std::array<double, 6> anglesOf(const TetMesh& mesh, const std::array<int,
 
 struct SolidQuality {
     double minAngle = 180;            ///< between two faces of a tetrahedron, in degrees
+    double meanAngle = 0;             ///< of the smallest angle of each tetrahedron
     double meanEdge = 0;              ///< of the edges that have no end on the surface
     double shareOfGoodEdges = 0;      ///< how many of these are 0.7 to 1.4 h long
     std::map<int, std::size_t> below; ///< for 10, 20 and 30: tetrahedra with a smaller angle
@@ -606,6 +607,7 @@ inline SolidQuality measure(const TetMesh& mesh)
         const auto angles = anglesOf(mesh, t);
         const double least = *std::min_element(angles.begin(), angles.end());
         q.minAngle = std::min(q.minAngle, least);
+        q.meanAngle += least / double(mesh.tets.size());
         for (const int limit : {10, 20, 30}) q.below[limit] += least < limit;
         for (const auto& [i, j] : detail::EDGE)
             if (mesh.source[t[i]] == -1 && mesh.source[t[j]] == -1)
