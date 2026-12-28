@@ -132,7 +132,7 @@ bool Tets::isOnBorder(int t, const std::array<bool, 4>& isFar, int p) const
 /// ones in the plane.
 int Tets::sideOfRoughSphere(int t, int p) const
 {
-    // In a plane, the circle through three corners is.
+    // For a triangle in the same plane as p, the circle through its corners decides.
     for (int i = 0; i < 4; ++i) {
         const auto [a, b, d] = T[t].face(i);
         int k = NONE;

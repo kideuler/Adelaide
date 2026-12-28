@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <limits>
+#include <map>
 #include <numeric>
 
 using namespace adelaide;
@@ -304,44 +305,205 @@ TEST(Tets, DigKeepsToTheRules)
     EXPECT_GE(m.star(p, around / 2).size(), around / 2);
 }
 
-// With the points of a turned polygon, the Delaunay mesh has lots of flat tetrahedra in its plane.
+/// The corners of the two ends of a prism with n sides, turned.
+std::vector<Point3> turnedPrism(int n)
+{
+    return mapped(prism(n, 0), [](Point3 p) { return turned(p, 0.7, 1.1); }).points;
+}
+
+/// The plane of its end at the height 0 or 1. The points are a little off it by rounding.
+Tets::Plane endOf(int height)
+{
+    const Point3 normal = turned({0, 0, 1}, 0.7, 1.1);
+    return {{}, double(height) * normal, normal, 1e-15};
+}
+
+// The Delaunay mesh of these points has lots of flat tetrahedra in the planes of the two ends. They
+// do not make way for a point on one side of that. Flips once did not see to this, and an edge that
+// was there vanished.
+TEST(Tets, DigLeavesOutWhatIsInTheFloor)
+{
+    constexpr int n = 100;
+    const Tets::Plane floor = endOf(0);
+    Tets m = delaunay(turnedPrism(n));
+    const auto isIn = [&](int t) {
+        const Tets::Corners& c = m.T[t].v;
+        return std::all_of(c.begin(), c.end(), [&](int v) { return m.side(floor, v) == 0; });
+    };
+    Random random(1);
+    int without = 0;
+    for (int k = 0; k < 200; ++k) {
+        const double angle = random.number(0, 2 * PI), r = random.number(0, 0.9);
+        const Point3 place{r * std::cos(angle), r * std::sin(angle), random.number(1e-6, 0.1)};
+        const int p = m.addVertex(turned(place, 0.7, 1.1), Kind::Helper), t = m.locate(p, 0, false);
+        ASSERT_TRUE(m.dig(p, t));
+        without += std::any_of(m.cavity().begin(), m.cavity().end(), isIn);
+        Tets::Rules rules;
+        rules.floor = &floor;
+        ASSERT_TRUE(m.dig(p, t, rules));
+        for (const int u : m.cavity()) {
+            EXPECT_FALSE(isIn(u));
+            for (const int v : m.T[u].v) EXPECT_GE(m.side(floor, v), 0);
+        }
+        // Not even if it must
+        for (int u = 0; u < int(m.T.size()) && rules.force.empty(); ++u)
+            if (m.isUsed(u) && isIn(u)) rules.force = {u};
+        EXPECT_FALSE(m.dig(p, t, rules));
+        m.popVertex();
+    }
+    EXPECT_GT(without, 100);
+}
+
+// If something has to stay because it has the only faces at a vertex or a locked edge, this takes
+// as little as possible. Otherwise, it could happen that not all that must go was left.
+TEST(Tets, DigFindsRoomBesideLockedEdges)
+{
+    Random random(1);
+    int count = 0;
+    for (const double part : {0.0, 0.2, 0.6, 0.9})
+        for (int k = 0; k < 4; ++k) {
+            std::vector<Point3> points(60);
+            for (Point3& p : points)
+                p = {random.number(-1, 1), random.number(-1, 1), random.number(-1, 1)};
+            Tets m = delaunay(points, k);
+            std::map<std::array<int, 2>, int> open; // and one of the tetrahedra at each edge
+            for (int t = 0; t < int(m.T.size()); ++t)
+                for (const auto& [i, j] : EDGE)
+                    if (m.isUsed(t) && m.V[m.T[t].v[i]].kind == Kind::Given &&
+                        m.V[m.T[t].v[j]].kind == Kind::Given)
+                        open.emplace(sorted(m.T[t].v[i], m.T[t].v[j]), t);
+            for (auto it = open.begin(); it != open.end();)
+                if (random.number(0, 1) < part) {
+                    m.lockedEdges.add(it->first, 0);
+                    it = open.erase(it);
+                } else {
+                    ++it;
+                }
+            // Everything around an edge has to make way for a point in the middle of it.
+            Tets::Ring ring;
+            for (const auto& [ends, t] : open) {
+                const auto& [a, b] = ends;
+                m.ring(a, b, t, ring);
+                const int p = m.addVertex(0.5 * (m.at(a) + m.at(b)), Kind::Helper);
+                const bool isDone = m.dig(p, t, {ring.tets});
+                EXPECT_TRUE(isDone);
+                count += isDone;
+                m.popVertex();
+            }
+        }
+    EXPECT_GT(count, 2000);
+}
+
+/// The number of tetrahedra that are flat, or would be without rounding errors.
+int flatOnes(const Tets& m, const Tets::RoughPlanes& rough)
+{
+    Tets copy = m;
+    copy.rough = rough;
+    copy.isCareful = true;
+    int count = 0;
+    for (int t = 0; t < int(m.T.size()); ++t) count += m.isUsed(t) && copy.isFlat(m.T[t].v);
+    return count;
+}
+
 TEST(Tets, NothingFlatInRoughPlanes)
 {
     constexpr int n = 200;
-    std::vector<Point3> points;
-    for (const Point3 p : prism(n, 0).points) points.push_back(turned(p, 0.7, 1.1));
-    Tets::RoughPlanes rough;
-    rough.at.resize(points.size());
-    for (const int end : {0, 1}) {
-        const Point3 normal = turned({0, 0, 1}, 0.7, 1.1), middle = double(end) * normal;
-        rough.planes.push_back({{}, middle, normal, 1e-15});
-        for (int i = 0; i < n; ++i) rough.at[end * n + i] = {end};
-    }
+    const std::vector<Point3> points = turnedPrism(n);
+    Tets::RoughPlanes rough{{endOf(0), endOf(1)}, {}};
+    for (int v = 0; v < 2 * n; ++v) rough.at.push_back({v / n});
     for (const int seed : {0, 1, 2}) {
-        const auto flat = [&](const Tets& m) {
-            int count = 0;
-            for (int t = 0; t < int(m.T.size()); ++t) {
-                if (!m.isUsed(t)) continue;
-                const Tets::Corners& c = m.T[t].v;
-                for (const int end : {0, 1})
-                    count += std::all_of(c.begin(), c.end(),
-                                         [&](int v) { return v >= end * n && v < (end + 1) * n; });
-            }
-            return count;
-        };
-        const Tets m = delaunay(points, seed, rough);
+        Tets m = delaunay(points, seed, rough);
         ASSERT_EQ(defects(m), "");
-        EXPECT_EQ(flat(m), 0);
-        EXPECT_GT(flat(delaunay(points, seed)), 100);
         for (int v = 0; v < 2 * n; ++v) EXPECT_NE(m.V[v].tet, NONE);
-        // One of the planes is that of the triangle 0, 1, 2, in which all are but those above.
-        Tets careful = m;
-        careful.isCareful = true;
-        EXPECT_TRUE(careful.isFlat({0, 1, 2, 3}) && careful.isFlat({0, 2, 1, 3}));
-        EXPECT_NE(careful.isFlat({0, 1, 2, n}), careful.isFlat({0, 2, 1, n}));
-        EXPECT_EQ(careful.roughPlane(0, 5), &careful.rough.planes[0]);
-        EXPECT_EQ(careful.roughPlane(0, n), nullptr);
-        EXPECT_EQ(careful.roughPlane(2 * n, 0), nullptr); // a corner of the box
+        EXPECT_EQ(flatOnes(m, rough), 0);
+        EXPECT_GT(flatOnes(delaunay(points, seed), rough), 100);
+
+        // Nothing in one of the planes is on either side of any triangle there.
+        m.isCareful = true;
+        EXPECT_TRUE(m.isFlat({0, 1, 2, 3}) && m.isFlat({0, 2, 1, 3}));
+        EXPECT_NE(m.isFlat({0, 1, 2, n}), m.isFlat({0, 2, 1, n}));
+        EXPECT_EQ(m.roughPlane(0, 5), &m.rough.planes[0]);
+        EXPECT_EQ(m.roughPlane(0, n), nullptr);
+        EXPECT_EQ(m.roughPlane(2 * n, 0), nullptr); // a corner of the box
+
+        // The tetrahedra on both sides of a triangle there either both make way for another point
+        // of the plane, or none does. If only one did, there would be a flat one afterwards.
+        Random random(seed);
+        int count = 0;
+        for (int t = 0; t < int(m.T.size()); ++t)
+            for (int i = 0; m.isUsed(t) && i < 4; ++i) {
+                const auto f = m.T[t].face(i);
+                if (!std::all_of(f.begin(), f.end(), [](int v) { return v < n; })) continue;
+                const int v = random.below(n);
+                if (v == f[0] || v == f[1] || v == f[2]) continue;
+                EXPECT_EQ(m.isInSphere(t, v), m.isInSphere(m.T[t].n[i].tet(), v));
+                ++count;
+            }
+        EXPECT_GT(count, n);
+    }
+}
+
+// Once, a helper below an edge of the upper end of a flat solid was below its lower end, too, and
+// destroyed the triangles there.
+TEST(Tets, HelpersDoNotGoThroughRoughPlanes)
+{
+    constexpr int n = 60;
+    constexpr double height = 0.05;
+    const auto turn = [](Point3 p) { return turned({p.x, p.y, height * p.z}, 0.7, 1.1); };
+    const std::vector<Point3> points = mapped(prism(n, 0), turn).points;
+    Tets::RoughPlanes rough{{endOf(0), endOf(1)}, {}};
+    rough.planes[1].middle = turn({0, 0, 1});
+    for (int v = 0; v < 2 * n; ++v) rough.at.push_back({v / n});
+    Tets m = delaunay(points, 0, rough);
+    ASSERT_EQ(flatOnes(m, rough), 0);
+    m.isCareful = true;
+    int throughs = 0;
+    for (int t = 0; t < int(m.T.size()); ++t) {
+        const Tets::Corners& c = m.T[t].v;
+        if (!m.isUsed(t) || std::any_of(c.begin(), c.end(), [&](int v) { return v >= 2 * n; }))
+            continue;
+        for (int i = 0; i < 4; ++i) {
+            const auto f = m.T[t].face(i);
+            if (std::any_of(f.begin(), f.end(), [&](int v) { return v < n; })) continue;
+            const Point3 middle = 1.0 / 3 * (m.at(f[0]) + m.at(f[1]) + m.at(f[2]));
+            const int p = m.addVertex(middle - 2 * height * rough.planes[1].normal, Kind::Helper);
+            EXPECT_FALSE(m.dig(p, t));
+            m.V[p].kind = Kind::Given; // the points of the surface may do that
+            throughs += m.dig(p, t);
+            m.popVertex();
+        }
+    }
+    EXPECT_GT(throughs, 10);
+}
+
+// The same with points on straight edges between two planes. In a flat box, two opposite edges have
+// flat tetrahedra between them right through the inside. Then some points may only fit after
+// others, or not at all in some orders.
+TEST(Tets, NothingFlatBetweenRoughPlanes)
+{
+    const std::array<double, 3> size{2, 1, 0.3};
+    const Mesh2D box = mapped(stripBox(100), [&](Point3 p) {
+        return Point3{size[0] * p.x, size[1] * p.y, size[2] * p.z};
+    });
+    for (const int k : {4, 14, 21}) {
+        const auto turn = [k](Point3 p) { return turned(p, 0.7 + k, 1.1 + 2 * k); };
+        const std::vector<Point3> points = mapped(box, turn).points;
+        Tets::RoughPlanes rough;
+        rough.at.resize(points.size());
+        for (int i = 0; i < 3; ++i)
+            for (const double end : {0.0, size[i]}) {
+                const Point3 axis{double(i == 0), double(i == 1), double(i == 2)};
+                for (std::size_t v = 0; v < points.size(); ++v)
+                    if (dot(axis, box.points[v]) == end)
+                        rough.at[v].push_back(int(rough.planes.size()));
+                rough.planes.push_back({{}, turn(end * axis), turn(axis), 2e-15});
+            }
+        for (int seed = 0; seed < 10; ++seed) {
+            const Tets m = delaunay(points, seed, rough);
+            ASSERT_EQ(defects(m), "");
+            for (std::size_t v = 0; v < points.size(); ++v) EXPECT_NE(m.V[v].tet, NONE);
+            EXPECT_EQ(flatOnes(m, rough), 0);
+        }
     }
 }
 

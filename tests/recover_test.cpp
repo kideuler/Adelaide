@@ -264,55 +264,27 @@ TEST(Recovery, FansInRoughPlanes)
     EXPECT_LT(helpers, 5 * count);
 }
 
-/// A box with n points along each edge of its two ends, whose triangles are strips from one side to
-/// the other, and a fan at the first and at the last of them.
-Mesh2D ruledBox(int n)
-{
-    Mesh2D surface;
-    for (const double z : {0, 1})
-        for (int k = 0; k < 4 * n; ++k) {
-            const double part = double(k % n) / n;
-            const std::array<Point3, 4> on{
-                {{part, 0, z}, {1, part, z}, {1 - part, 1, z}, {0, 1 - part, z}}};
-            surface.points.push_back(on[std::size_t(k / n)]);
-        }
-    std::vector<std::array<int, 3>> end{{1, 3 * n - 1, 3 * n}, {n - 1, n, 2 * n + 1}};
-    for (int k = 0; k < n; ++k) {
-        end.push_back({1, 3 * n + k, (3 * n + k + 1) % (4 * n)});
-        end.push_back({2 * n + 1, n + k, n + k + 1});
-    }
-    for (int k = 2; k < n; ++k) {
-        end.push_back({k - 1, k, 3 * n - k});
-        end.push_back({k - 1, 3 * n - k, 3 * n - k + 1});
-    }
-    for (const auto& [a, b, c] : end) {
-        surface.facets.push_back({a, c, b, 0});
-        surface.facets.push_back({4 * n + a, 4 * n + b, 4 * n + c, 1});
-    }
-    for (int k = 0; k < 4 * n; ++k) {
-        const int next = (k + 1) % (4 * n);
-        surface.facets.push_back({k, next, 4 * n + k, 2});
-        surface.facets.push_back({next, 4 * n + next, 4 * n + k, 2});
-    }
-    return surface;
-}
-
-// Here lots of points are on straight edges, too.
+// Here lots of points are on straight edges, too. In a flat box, two of these on opposite sides
+// have flat tetrahedra between them, right through the inside. The rounding is up to a quarter of
+// the height of the flattest triangles.
 TEST(Recovery, StripsInRoughPlanes)
 {
     int exactly = 0, helpers = 0, count = 0;
     const double time = secondsOf([&] {
-        for (const int n : {5, 20, 60})
-            for (const double step : {1e-16, 0.0, 1e-7, 1e-6})
-                for (int k = 0; k < 5; ++k) {
-                    SCOPED_TRACE(std::to_string(n) + " points, " + std::to_string(step));
-                    Random random(++count);
-                    const Mesh2D box = ruledBox(n);
-                    ASSERT_NEAR(volumeOf(box), 1, 1e-12);
-                    const RecoveryCount c = recover(turned(box, random, step), {}, count);
-                    exactly += c.exactly + c.facetsExactly;
-                    helpers += c.helpers;
-                }
+        for (const Point3 size : {Point3{1, 1, 1}, Point3{2, 1, 0.3}})
+            for (const int n : {20, 40, 80, 120})
+                for (const double step : {1e-16, 0.0, 0.1 / (n * n), 0.25 / (n * n)})
+                    for (int k = 0; k < 4; ++k) {
+                        SCOPED_TRACE(std::to_string(n) + " points, " + std::to_string(step));
+                        Random random(++count);
+                        const Mesh2D box = mapped(stripBox(n), [&](Point3 p) {
+                            return Point3{size.x * p.x, size.y * p.y, size.z * p.z};
+                        });
+                        ASSERT_NEAR(volumeOf(box), size.x * size.y * size.z, 1e-12);
+                        const RecoveryCount c = recover(turned(box, random, step), {}, count);
+                        exactly += c.exactly + c.facetsExactly;
+                        helpers += c.helpers;
+                    }
     });
     EXPECT_LT(time, PATIENCE);
     EXPECT_LT(exactly, count);

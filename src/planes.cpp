@@ -90,7 +90,7 @@ Recovery::Patch Recovery::patchAround(int first, int number, std::vector<int>& p
 bool Recovery::isRough(const Patch& patch)
 {
     return patch.facets.size() > 1 && patch.plane.thickness > 0 &&
-           patch.plane.thickness < 1e-4 * patch.length;
+           patch.plane.thickness < 1e-3 * patch.length;
 }
 
 /// Whether most edges in a patch are missing.
@@ -103,7 +103,7 @@ bool Recovery::isHidden(const Patch& patch, const std::vector<int>& patchOf) con
             ++all;
             missing += !edges_[e].isDone;
         });
-    return missing >= 64 && missing >= 0.4 * all;
+    return missing >= 20 && missing >= 0.4 * all;
 }
 
 /// Looks for planes of the surface with points that are off by rounding, like those of a turned
@@ -196,8 +196,9 @@ int Recovery::apexOver(const Tets::Plane& floor, int x, int y, int z, int w)
         !mesh_.isFlat({w, y, z, arc.corners[0]}))
         return arc.corners[0];
 
-    // Beside the middle of xy a helper sees all faces around these tetrahedra, except if there is a
-    // flat one. Then it moves to the best place.
+    // Beside the middle of xy a helper sees all faces around these tetrahedra. With care, some may
+    // be flat for it. Then what is behind these must make way, too. After that it moves to the best
+    // place.
     const Point3 middle = 0.5 * (mesh_.at(x) + mesh_.at(y));
     const Point3 up = norm(mesh_.at(y) - mesh_.at(x)) * floor.normal;
     const int p = mesh_.addVertex(middle, Kind::Helper);
@@ -208,7 +209,9 @@ int Recovery::apexOver(const Tets::Plane& floor, int x, int y, int z, int w)
         mesh_.move(p, middle + height * up);
         faces = {{x, w, z}, {w, y, z}};
         rules.force = arc.tets;
-        if (!seesAll(mesh_, faces, p) || !mesh_.spread(p, rules.force, &floor)) continue;
+        if (!seesAll(mesh_, faces, p) || !mesh_.spread(p, rules.force, &floor) ||
+            (!mesh_.isCareful && rules.force.size() > arc.tets.size()))
+            continue;
         for (const auto& [t, i] : mesh_.rim()) faces.push_back(mesh_.T[t].face(i));
         place(faces, p);
         if (dot(floor.normal, mesh_.at(p) - floor.middle) < AWAY * floor.thickness ||

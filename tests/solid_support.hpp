@@ -56,6 +56,39 @@ Mesh2D mapped(Mesh2D surface, const Function& f)
     return surface;
 }
 
+/// A box with n points along each edge of its two ends, whose triangles are strips from one side to
+/// the other, and a fan at the first and at the last of them.
+inline Mesh2D stripBox(int n)
+{
+    Mesh2D surface;
+    for (const double z : {0, 1})
+        for (int k = 0; k < 4 * n; ++k) {
+            const double part = double(k % n) / n;
+            const std::array<Point3, 4> on{
+                {{part, 0, z}, {1, part, z}, {1 - part, 1, z}, {0, 1 - part, z}}};
+            surface.points.push_back(on[std::size_t(k / n)]);
+        }
+    std::vector<std::array<int, 3>> end{{1, 3 * n - 1, 3 * n}, {n - 1, n, 2 * n + 1}};
+    for (int k = 0; k < n; ++k) {
+        end.push_back({1, 3 * n + k, (3 * n + k + 1) % (4 * n)});
+        end.push_back({2 * n + 1, n + k, n + k + 1});
+    }
+    for (int k = 2; k < n; ++k) {
+        end.push_back({k - 1, k, 3 * n - k});
+        end.push_back({k - 1, 3 * n - k, 3 * n - k + 1});
+    }
+    for (const auto& [a, b, c] : end) {
+        surface.facets.push_back({a, c, b, 0});
+        surface.facets.push_back({4 * n + a, 4 * n + b, 4 * n + c, 1});
+    }
+    for (int k = 0; k < 4 * n; ++k) {
+        const int next = (k + 1) % (4 * n);
+        surface.facets.push_back({k, next, 4 * n + k, 2});
+        surface.facets.push_back({next, 4 * n + next, 4 * n + k, 2});
+    }
+    return surface;
+}
+
 /// Turned by two angles.
 inline Point3 turned(Point3 p, double f, double g)
 {
@@ -678,11 +711,15 @@ inline std::string defects(const Tets& m)
     int ends = 0;
     double volume = 0;
     for (int t = 0; t < int(m.T.size()); ++t) {
-        if (!m.isUsed(t)) continue;
-        ++count;
         const Tet& tet = m.T[t];
-        const auto& [a, b, c, d] = tet.v;
         const std::string here = " at tetrahedron " + std::to_string(t);
+        if (!m.isUsed(t)) {
+            if (tet.v != Tets::Corners{NONE, NONE, NONE, NONE})
+                return "vertices, but unused" + here;
+            continue;
+        }
+        ++count;
+        const auto& [a, b, c, d] = tet.v;
         if (!(m.orient(a, b, c, d) > 0)) return "flat or turned over" + here;
         volume += dot(m.at(b) - m.at(a), cross(m.at(c) - m.at(a), m.at(d) - m.at(a))) / 6;
         for (int i = 0; i < 4; ++i) {
