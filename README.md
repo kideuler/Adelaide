@@ -264,6 +264,8 @@ Whatever the input is, you should get a valid mesh or an error that says why, ne
 ADELAIDE_TEST_SECONDS=600 build/tests/adelaide_tests --gtest_filter='Random*'
 ```
 
+In a [comparison](#comparison-with-tetgen-and-gmsh) with 4,679 solids, Adelaide has meshed 4,676 of them right. TetGen and Gmsh, with the best settings that were found for them, have meshed 4,477 and 4,481.
+
 Some limits remain:
 
 - Points that are closer than 1e-12 of the largest coordinate count as one, and so do vertices of CAD faces that are closer than 1e-7. What is thinner than that is lost.
@@ -271,6 +273,7 @@ Some limits remain:
 - More than a billion triangles or 250 million tetrahedra are an error.
 - `h` is only looked at in places up to `h` apart. A spot that is smaller can be missed, unless `h` grows with the distance from it.
 - Tetrahedra are only as good as the surface lets them be. Beside narrow triangles, at sharp edges and in thin places some of them stay flat. And beside triangles that are larger than `h`, they are larger, too.
+- A solid can take many minutes if its surface has thousands of long and very narrow triangles that run past each other in different directions. That was so with one of the 4,679 solids of the [comparison](#comparison-with-tetgen-and-gmsh).
 - Bends of a surface with a radius of less than `h`/10 are taken for sharp edges: the triangles cut them off. Two walls that are closer to each other than `h`/10 can cross in the mesh, since only its points are on the surface.
 
 ## Python
@@ -390,3 +393,61 @@ One core needs this long for a million triangles:
 A million tetrahedra take 10 seconds and 200 MB of memory. Their edges have the length 1.04 ± 0.14 `h`, and the angles between their faces are 35° to 126° if the triangles of the surface are good. With `improvementRounds = 1` it is 6 seconds.
 
 A Python function as `h` takes about 15 % longer than the same one in C++.
+
+## Comparison with TetGen and Gmsh
+
+![In how many CAD parts and STL files the smallest angle of the mesh is at least so large, with Adelaide, TetGen and Gmsh](docs/images/comparison.svg)
+
+Adelaide, [TetGen](https://wias-berlin.de/software/index.jsp?id=TetGen) 1.6.0 and [Gmsh](https://gmsh.info) 5.0.0 have filled 4,679 solids with tetrahedra: CAD parts, STL files, and shapes made up to be hard. For each solid, all three got the same surface mesh, whose triangles had to stay as they are, and the same `h`. "Tuned" stands for the best settings that were found for the other two. A separate program has checked every mesh with exact numbers.
+
+[`comparison`](comparison) has the results for every solid in [a data file](comparison/results.csv), and all scripts and details.
+
+### Robustness of the three
+
+| Not meshed right | Solids | Adelaide | TetGen | TetGen, tuned | Gmsh | Gmsh, tuned |
+| --- | --: | --: | --: | --: | --: | --: |
+| CAD parts | 1,631 | 0 | 16 (1.0 %) | 10 (0.6 %) | 26 (1.6 %) | 2 (0.1 %) |
+| CAD parts, coarse triangles | 1,603 | 0 | 177 (11.0 %) | 111 (6.9 %) | 163 (10.2 %) | 134 (8.4 %) |
+| STL files | 1,251 | 3 (0.2 %) | 74 (5.9 %) | 56 (4.5 %) | 117 (9.4 %) | 51 (4.1 %) |
+| Made-up shapes | 194 | 0 | 27 (13.9 %) | 25 (12.9 %) | 16 (8.2 %) | 11 (5.7 %) |
+| **All** | **4,679** | **3 (0.1 %)** | **294 (6.3 %)** | **202 (4.3 %)** | **322 (6.9 %)** | **198 (4.2 %)** |
+| The surface is not the same |  | 2 | 264 | 163 | 51 | 40 |
+| Tetrahedra are flat or overlap |  | 0 | 0 | 0 | 179 | 120 |
+| The mesher has given up |  | 0 | 28 | 35 | 1 | 9 |
+| It has crashed |  | 0 | 1 | 0 | 63 | 11 |
+| Not done after 5 minutes |  | 1 | 1 | 4 | 28 | 18 |
+
+A mesh is right if its tetrahedra fill the solid without gaps or overlaps, and end exactly at the triangles that were given. Where the surface is not the same, TetGen and Gmsh have put new points on it.
+
+Adelaide's three failures: two surfaces have points that are closer to each other than 10⁻¹² of their size, and it makes one point of them. TetGen has meshed these right. The third is a profile with thousands of long and very narrow triangles, which takes Adelaide too long. Nobody else has meshed that one right either.
+
+### Shapes of the tetrahedra
+
+|  | Tetrahedra | Below 10° | Below 20° | Above 150° | Smallest angle | Mean quality |
+| --- | --: | --: | --: | --: | --: | --: |
+| **1,588 CAD parts** |  |  |  |  |  |  |
+| Adelaide | 41,426 | 200 | 675 | 184 | 16.3° | 0.81 |
+| TetGen, tuned | 28,561 | 423 | 1,336 | 523 | 3.4° | 0.78 |
+| Gmsh, tuned | 27,490 | 298 | 783 | 123 | 7.8° | 0.79 |
+| **1,243 CAD parts, coarse triangles** |  |  |  |  |  |  |
+| Adelaide | 12,614 | 652 | 1,924 | 564 | 3.3° | 0.50 |
+| TetGen, tuned | 6,929 | 1,109 | 2,093 | 739 | 0.11° | 0.37 |
+| Gmsh, tuned | 13,984 | 1,715 | 3,769 | 1,480 | 0.12° | 0.40 |
+| **1,061 STL files** |  |  |  |  |  |  |
+| Adelaide | 18,204 | 416 | 1,283 | 432 | 5.2° | 0.58 |
+| TetGen, tuned | 10,901 | 1,004 | 1,970 | 854 | 0.34° | 0.46 |
+| Gmsh, tuned | 17,916 | 1,247 | 2,708 | 1,095 | 0.35° | 0.50 |
+
+These are the means of all solids that everyone has meshed right, only the smallest angle is the median. It is the smallest one between two faces of a tetrahedron in the whole mesh. The quality is 1 for a regular tetrahedron and 0 for a flat one.
+
+![An LED, cut open, with the tetrahedra of Adelaide, TetGen and Gmsh](docs/images/led.svg)
+
+The model of this LED is from the [KiCad library](https://gitlab.com/kicad/libraries/kicad-packages3D), by the KiCad Community. Both it and the picture have the licence [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+
+### What to keep in mind
+
+- **Adelaide knew some of the solids.** It was developed with 564 of them. At the first attempt, it failed on 4 of the other 4,115. One of these problems is solved now, the other three are those above. Later, 621 of the solids helped to improve the shapes, which are just as good on the others.
+- **It makes more tetrahedra** than TetGen: 1.5 times as many on the CAD parts, 1.8 with coarse triangles and 1.7 on the STL files. Compared with Gmsh, it is 1.5, 0.9 and 1.0. Away from small triangles its tetrahedra grow more slowly.
+- **It is not always the best.** On the CAD parts, Gmsh leaves a third fewer angles above 150°. On more than one in four solids, the mean quality of its mesh is higher.
+- **The made-up shapes** are mostly from its own tests.
+- **Time was not measured.**
