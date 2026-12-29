@@ -18,6 +18,8 @@ constexpr double FLAT = squared(1e-3);
 
 constexpr double BAD = squared(0.173648177666930); // with an angle of 10 degrees
 
+constexpr double POOR = squared(0.087155742747658); // with an angle of 5 degrees
+
 constexpr double TINY = squared(0.017452406437284); // with an angle of 1 degree
 
 constexpr double SWAP = squared(0.7); // swaps can make those better that are below this
@@ -40,8 +42,9 @@ constexpr int LAST_ROUNDS = 16;  // for the worst ones, with each price
 /// So often one can fail to get better before it is given up.
 constexpr int mostFailures(double quality) { return quality < squared(0.25) ? 12 : 3; }
 
-/// So many get better in each of the last rounds, and in those at any price. If a solid has many
-/// needles on its surface, all of them would cost the others too much.
+/// So many get better in each of the last rounds. At any price it is only a few if the worst one is
+/// poor: then a solid may have many needles on its surface, and all of them would cost the others
+/// too much.
 constexpr std::size_t WORST = 100, VERY_WORST = 10;
 
 /// If more faces are around a point, the time that a bad shape there takes is not worth it. It is
@@ -572,13 +575,13 @@ void Improver::run(int rounds)
         repair(bad, true);
     }
     mostFaces_ = MOST_FACES;
-    repairWorst(Price::Squares, WORST, TINY);
-    repairWorst(Price::Any, VERY_WORST, 0);
+    repairWorst(Price::Squares, TINY);
+    repairWorst(Price::Any, 0);
 }
 
-/// Repairs up to `most` of the worst ones, several times: those below `limit`, and those whose
-/// angles are less than twice the smallest one. This may cost the others more than before.
-void Improver::repairWorst(Price price, std::size_t most, double limit)
+/// Repairs the worst ones several times: those below `limit`, and those whose angles are less than
+/// twice the smallest one. This may cost the others more than before.
+void Improver::repairWorst(Price price, double limit)
 {
     price_ = price;
     failures_.assign(failures_.size(), {});
@@ -587,7 +590,8 @@ void Improver::repairWorst(Price price, std::size_t most, double limit)
     for (int round = 0; round < LAST_ROUNDS; ++round) {
         std::vector<int> bad = worstFirst(GOOD);
         if (bad.empty()) return;
-        const double end = std::max(limit, 4 * quality_[bad[0]]);
+        const double worst = quality_[bad[0]], end = std::max(limit, 4 * worst);
+        const std::size_t most = price == Price::Any && worst < POOR ? VERY_WORST : WORST;
         bad.resize(std::min(bad.size(), most));
         while (bad.size() > 1 && quality_[bad.back()] >= end) bad.pop_back();
         repair(bad, true);

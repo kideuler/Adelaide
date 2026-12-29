@@ -80,7 +80,7 @@ private:
     bool areTooMany(const std::vector<int>& bad) const;
     void repair(const std::vector<int>& bad, bool canAdd);
     void repair(int t, bool canAdd);
-    void repairWorst(Price price, std::size_t most, double limit);
+    void repairWorst(Price price, double limit);
 
     Tets& mesh_;
     const std::vector<Region3>& regions_;

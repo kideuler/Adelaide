@@ -240,6 +240,26 @@ TEST(RandomTetrahedra, ShapesWithGoodSurfaces)
     EXPECT_LT(double(below[30]), 0.03 * double(count));
 }
 
+// Sixteen rings with several bad places each. All of them have to get better, not only some.
+TEST(RandomTetrahedra, ManyEqualPlaces)
+{
+    std::size_t below = 0, count = 0;
+    runCases(10, [&](Random& random) {
+        const Motion move(random);
+        Mesh2D surface;
+        for (int k = 0; k < 16; ++k) {
+            const Point3 at{3.0 * (k % 3), 3.0 * (k / 3 % 3), 3.0 * (k / 9)};
+            add(surface, mapped(torus(24, 8), [&](Point3 p) { return move(at + p); }));
+        }
+        const TetMesh mesh = tetrahedralize(surface, 0.35 * move.scale);
+        checkSolid(surface, mesh, volumeOf(surface));
+        below += measure(mesh).below.at(30);
+        ++count;
+    });
+    if (std::getenv("ADELAIDE_TEST_CASE")) return;
+    EXPECT_LT(below, 3 * count);
+}
+
 TEST(RandomTetrahedra, ThinLayers)
 {
     runCases(60, [](Random& random) {
