@@ -319,6 +319,22 @@ TEST(Tetrahedralize, LongNeedlesEndInNarrowPlaces)
         }
 }
 
+// Along the long edges of these rings two triangles of the surface meet at nearly 180 degrees, and
+// a tetrahedron that is alone behind such an edge is as flat as that. A new point only helps if its
+// neighbours make way, too, but that was once tried only for angles of nearly 0. And if nothing
+// helped the worst one, the last rounds did nothing at all. The smallest angles were half as large.
+TEST(Tetrahedralize, NarrowTrianglesThatMeetAlmostFlat)
+{
+    for (const auto& [n, m, least] :
+         {std::tuple(96, 8, 12.5), std::tuple(192, 8, 7.5), std::tuple(12, 48, 7.5)}) {
+        SCOPED_TRACE(std::to_string(n) + " x " + std::to_string(m));
+        const Mesh2D surface = torus(n, m);
+        const TetMesh mesh = tetrahedralize(surface, 0.2);
+        checkSolid(surface, mesh, volumeOf(surface));
+        EXPECT_GT(measure(mesh).minAngle, least);
+    }
+}
+
 // Swaps once only looked at the worst of the tetrahedra that they change. Quite often they made
 // that one better, but all together worse.
 TEST(Tetrahedralize, GoodOnAverage)

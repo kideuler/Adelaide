@@ -42,10 +42,10 @@ constexpr int LAST_ROUNDS = 16;  // for the worst ones, with each price
 /// So often one can fail to get better before it is given up.
 constexpr int mostFailures(double quality) { return quality < squared(0.25) ? 12 : 3; }
 
-/// So many get better in each of the last rounds. At any price it is only a few if the worst one is
-/// poor: then a solid may have many needles on its surface, and all of them would cost the others
-/// too much.
-constexpr std::size_t WORST = 100, VERY_WORST = 10;
+/// So many get better in each of the last rounds. At any price there are fewer, because the others
+/// around them pay for it, and only a few if the worst one is poor: then a solid may have thousands
+/// of needles on its surface.
+constexpr std::size_t WORST = 100, WORST_AT_ANY_PRICE = 30, VERY_WORST = 10;
 
 /// If more faces are around a point, the time that a bad shape there takes is not worth it. It is
 /// in the last rounds.
@@ -396,14 +396,16 @@ bool Improver::addVertex(int t)
             if (mesh_.dig(v, t, {{}, mostFaces_}) && settle(v, h)) return finish();
         }
     }
-    if (quality_[t] < FLAT) {
+    if (quality_[t] < FLAT || price_ == Price::Any) {
         // Its middle is on the surface, or so close to it that a vertex there makes no sense.
         for (const Link link : mesh_.T[t].n) {
             if (link.isLocked()) continue;
             mesh_.move(v, middleOf(link.tet()));
             if (mesh_.dig(v, link.tet(), {{t}, mostFaces_}) && settle(v, h)) return finish();
         }
-        // Perhaps there are several flat ones on top of each other.
+        // Now everything makes way that is not well in sight of the vertex. Perhaps there are
+        // several flat ones on top of each other, or t is all there is behind an edge of the
+        // surface.
         Point3 normal;
         double reach = 0;
         for (int i = 0; i < 4; ++i) {
@@ -413,14 +415,20 @@ bool Improver::addVertex(int t)
             reach = std::max(reach, norm(a - middle));
         }
         normal = 1 / norm(normal) * normal;
-        const auto canJoin = [&](const Tets::Face& f) {
-            return quality(mesh_.at(f[0]), mesh_.at(f[1]), mesh_.at(f[2]), mesh_.at(v)) > FLAT;
+        const auto makeRoom = [&](double least) {
+            const auto canJoin = [&](const Tets::Face& f) {
+                return quality(mesh_.at(f[0]), mesh_.at(f[1]), mesh_.at(f[2]), mesh_.at(v)) > least;
+            };
+            for (double height = 0.5 * reach; height > 1e-4 * reach; height *= 0.4)
+                for (const double side : {height, -height}) {
+                    mesh_.move(v, middle + side * normal);
+                    if (mesh_.clear({t}, canJoin, mostFaces_) && settle(v, h)) return true;
+                }
+            return false;
         };
-        for (double height = 0.5 * reach; height > 1e-4 * reach; height *= 0.4)
-            for (const double side : {height, -height}) {
-                mesh_.move(v, middle + side * normal);
-                if (mesh_.clear({t}, canJoin, mostFaces_) && settle(v, h)) return finish();
-            }
+        const double much = std::max(FLAT, 4 * quality_[t]),
+                     little = std::max(FLAT, 1.2 * quality_[t]);
+        if (makeRoom(much) || (little < much && makeRoom(little))) return finish();
     }
     mesh_.popVertex();
     return false;
@@ -513,6 +521,17 @@ void Improver::swapAll()
     }
 }
 
+/// Makes the shapes around these vertices better, all together.
+void Improver::relax(const std::vector<int>& vertices)
+{
+    for (const int v : vertices) smooth(v, 6, Goal::Sum);
+    for (const int v : vertices) {
+        const std::vector<int> around = mesh_.star(v);
+        for (const int t : around)
+            if (quality_[t] < SWAP && mesh_.isUsed(t)) swap(t, Goal::Sum);
+    }
+}
+
 /// If a solid is thin compared to the triangles of its surface, or if these are thin, many are bad
 /// and stay so.
 bool Improver::areTooMany(const std::vector<int>& bad) const
@@ -564,13 +583,7 @@ void Improver::run(int rounds)
         const double before = double(bad.size());
         bad = worstFirst(GOOD);
         const bool isLast = areTooMany(bad) && double(bad.size()) > 0.95 * before;
-        const std::vector<int> vertices = verticesAround(bad);
-        for (const int v : vertices) smooth(v, 6, Goal::Sum);
-        for (const int v : vertices) {
-            const std::vector<int> around = mesh_.star(v);
-            for (const int t : around)
-                if (quality_[t] < SWAP && mesh_.isUsed(t)) swap(t, Goal::Sum);
-        }
+        relax(verticesAround(bad));
         if (isLast) break;
         repair(bad, true);
     }
@@ -580,7 +593,8 @@ void Improver::run(int rounds)
 }
 
 /// Repairs the worst ones several times: those below `limit`, and those whose angles are less than
-/// twice the smallest one. This may cost the others more than before.
+/// twice the smallest one. This may cost the others more than before, so these get better again
+/// after each round.
 void Improver::repairWorst(Price price, double limit)
 {
     price_ = price;
@@ -591,10 +605,17 @@ void Improver::repairWorst(Price price, double limit)
         std::vector<int> bad = worstFirst(GOOD);
         if (bad.empty()) return;
         const double worst = quality_[bad[0]], end = std::max(limit, 4 * worst);
-        const std::size_t most = price == Price::Any && worst < POOR ? VERY_WORST : WORST;
+        const std::size_t most = price != Price::Any ? WORST
+                                 : worst < POOR      ? VERY_WORST
+                                                     : WORST_AT_ANY_PRICE;
         bad.resize(std::min(bad.size(), most));
         while (bad.size() > 1 && quality_[bad.back()] >= end) bad.pop_back();
+        const int before = mesh_.clock;
         repair(bad, true);
+        std::vector<int> changed;
+        for (int v = 0; v < int(mesh_.V.size()); ++v)
+            if (mesh_.touched[v] > before && mesh_.V[v].isMovable()) changed.push_back(v);
+        for (int k = 0; k < 2; ++k) relax(changed);
     }
 }
 

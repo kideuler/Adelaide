@@ -77,6 +77,7 @@ private:
     bool settle(int v, double h);
     double nearest(int v);
     void swapAll();
+    void relax(const std::vector<int>& vertices);
     bool areTooMany(const std::vector<int>& bad) const;
     void repair(const std::vector<int>& bad, bool canAdd);
     void repair(int t, bool canAdd);
