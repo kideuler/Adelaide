@@ -2,6 +2,7 @@
 #include "cad.hpp"
 #include "middle.hpp"
 #include "patchwork.hpp"
+#include "stop.hpp"
 #include "striptree.hpp"
 #include "triangulate.hpp"
 
@@ -38,6 +39,7 @@ UvSurface uvSurfaceOf(const TopoDS_Face& face)
 {
     const auto surface = std::make_shared<const BRepAdaptor_Surface>(face, false);
     return [surface](Vec2 x) {
+        checkStop();
         gp_Pnt p;
         gp_Vec du, dv;
         try {
@@ -787,6 +789,7 @@ Patchwork Shell::assemble(Cuts cuts) const
             if ((areaOf(polygon.part) < 0) != faces_[f].isReversed)
                 throw Error(ErrorCode::WrongLoops, "", {polygon.part.segments[0].edge});
         } catch (const Error& e) {
+            if (e.code() == ErrorCode::Stopped) throw;
             // A hole can lie between a curve and its chords, for example.
             std::set<int> changed;
             for (const auto& [k, node] : polygon.pieces) {

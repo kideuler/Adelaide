@@ -1,4 +1,5 @@
 #include "front3.hpp"
+#include "stop.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -157,8 +158,10 @@ bool Front3::advance(double most)
 {
     isDone_.assign(mesh_.T.size(), true);
     born_.assign(mesh_.T.size(), 0);
-    for (int t = 0; t < int(mesh_.T.size()); ++t)
+    for (int t = 0; t < int(mesh_.T.size()); ++t) {
+        checkStop(t);
         if (mesh_.isUsed(t) && isInside(t)) isDone_[t] = isFinished(t);
+    }
     std::vector<Side> front;
     for (int t = 0; t < int(mesh_.T.size()); ++t)
         if (!isDone_[t]) open(t, front);
@@ -190,6 +193,7 @@ bool Front3::advance(double most)
             }
         front.clear();
         for (const int t : changed) {
+            checkStop(t);
             if (!isDone_[t]) {
                 open(t, front);
                 continue;
@@ -210,6 +214,7 @@ bool Front3::fillLarge(double most)
     for (int t = 0; t < int(mesh_.T.size()); ++t)
         if (mesh_.isUsed(t) && isInside(t)) created_.push_back(t);
     for (std::size_t k = 0; k < created_.size(); ++k) { // it grows
+        checkStop(k);
         const int t = created_[k];
         if (!mesh_.isUsed(t)) continue;
         const auto& v = mesh_.T[t].v;

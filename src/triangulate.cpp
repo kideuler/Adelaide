@@ -5,6 +5,7 @@
 #include "environment.hpp"
 #include "front.hpp"
 #include "smooth.hpp"
+#include "stop.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -205,7 +206,7 @@ std::vector<std::array<Point3, 3>> trianglesIfPossible(const Mesh1D& boundary, c
     try {
         return trianglesIn(boundary, sizes, options);
     } catch (const Error& e) {
-        if (e.code() == ErrorCode::InvalidInput) throw;
+        if (isFinal(e)) throw;
         return {};
     }
 }
@@ -234,6 +235,7 @@ Mesh1D detail::cutSegments(const Mesh1D& boundary, const Sizes& sizes,
                                                  rounded(expected) + " segments");
 
     for (int index = 0; index < int(boundary.segments.size()); ++index) {
+        checkStop();
         const Segment& s = boundary.segments[index];
         // A line that is used in both directions must get the same points twice.
         Point3 p = boundary.points[s.a], q = boundary.points[s.b];
@@ -324,6 +326,7 @@ std::vector<int> detail::weld(const std::vector<Point3>& points, double toleranc
     std::iota(order.begin(), order.end(), 0);
     const BoxTree tree(order, [&](int k) { return Box{points[k], points[k]}; });
     for (int i = 0; i < int(order.size()); ++i) {
+        checkStop();
         const int k = first[order[i]] = order[i];
         double reach = std::max(2 * tolerance, 1e-300);
         tree.search(points[k], reach, [&](int j) {
@@ -439,23 +442,25 @@ TriMesh detail::triangulate(const Mesh1D& boundary, const Sizes& sizes, const Op
 TriMesh triangulate(const Mesh1D& boundary, const SizeField& h, const Options& options)
 {
     const PlainArithmetic plain;
+    const StopGuard guard(options.shouldStop);
     return detail::triangulate(boundary, limitSizes(boundary, h, options), options);
 }
 
-Mesh1D splitLongSegments(const Mesh1D& boundary, const SizeField& h)
+Mesh1D splitLongSegments(const Mesh1D& boundary, const SizeField& h, const Options& options)
 {
     const PlainArithmetic plain;
+    const StopGuard guard(options.shouldStop);
     validate(boundary);
     // How long a segment may be also depends on how small the triangles near it are.
-    Options options;
-    options.interior = Interior::EvenOdd; // so the direction of the segments does not matter
-    options.planeTolerance = std::numeric_limits<double>::infinity();
-    Sizes sizes = limitSizes(boundary, h, options);
+    Options loose;
+    loose.interior = Interior::EvenOdd; // so the direction of the segments does not matter
+    loose.planeTolerance = std::numeric_limits<double>::infinity();
+    Sizes sizes = limitSizes(boundary, h, loose);
     for (int round = 0;; ++round) {
         std::vector<Sample> surprises;
         Mesh1D fine = cutSegments(boundary, sizes, surprises);
         if (surprises.empty() || round == MOST_ROUNDS) return fine;
-        sizes.lookAgain(trianglesIfPossible(fine, sizes, options), std::move(surprises));
+        sizes.lookAgain(trianglesIfPossible(fine, sizes, loose), std::move(surprises));
     }
 }
 

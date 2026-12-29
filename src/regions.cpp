@@ -1,4 +1,5 @@
 #include "regions.hpp"
+#include "stop.hpp"
 
 #include <string>
 #include <utility>
@@ -44,6 +45,7 @@ std::vector<Region3> findRegions(Tets& mesh, Skin& skin, Interior rule)
         todo.assign(1, first);
         mesh.T[first].region = number;
         while (!todo.empty()) {
+            checkStop();
             const int t = todo.back();
             todo.pop_back();
             for (int i = 0; i < 4; ++i) {

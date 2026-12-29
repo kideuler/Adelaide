@@ -21,6 +21,12 @@ inline double samePlace(double largest, double least, double error = 0)
 /// the line shows that. Then there is another look, and everything is cut again, at most so often.
 constexpr int MOST_ROUNDS = 10;
 
+/// Whether there is no use in trying something else after this error.
+inline bool isFinal(const Error& e)
+{
+    return e.code() == ErrorCode::InvalidInput || e.code() == ErrorCode::Stopped;
+}
+
 /// Throws InvalidInput if an option makes no sense.
 void validate(const Options& options);
 /// Throws InvalidInput if a number is not finite, or if a segment refers to no point.

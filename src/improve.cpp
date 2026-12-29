@@ -1,4 +1,5 @@
 #include "improve.hpp"
+#include "stop.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -171,8 +172,10 @@ Improver::Improver(Tets& mesh, const std::vector<Region3>& regions, std::vector<
     tried_.assign(mesh_.T.size(), {NONE, NONE});
     failures_.assign(mesh_.T.size(), {});
     smoothed_.assign(mesh_.V.size(), NONE);
-    for (int t = 0; t < int(mesh_.T.size()); ++t)
+    for (int t = 0; t < int(mesh_.T.size()); ++t) {
+        checkStop(t);
         if (mesh_.isUsed(t) && isInside(t)) quality_[t] = quality(mesh_, mesh_.T[t].v);
+    }
 }
 
 void Improver::noteCreated()

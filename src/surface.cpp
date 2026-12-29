@@ -4,6 +4,7 @@
 #include "middle.hpp"
 #include "patchwork.hpp"
 #include "ruler.hpp"
+#include "stop.hpp"
 #include "triangulate.hpp"
 
 #include <algorithm>
@@ -26,6 +27,7 @@ auto inPatch(const std::vector<Patch>& patches, std::size_t k, const Given& give
     try {
         return step();
     } catch (const Error& e) {
+        if (e.code() == ErrorCode::Stopped) throw;
         std::vector<int> segments;
         for (const int s : e.segments()) segments.push_back(given(s));
         const std::string patch = patches.size() > 1 ? "patch " + std::to_string(k) + ": " : "";
@@ -41,6 +43,7 @@ bool isFinite(Point3 p)
 
 SurfacePoint evaluate(const Surface& surface, Vec2 x)
 {
+    checkStop();
     const SurfacePoint s = surface(x.x, x.y);
     if (isFinite(s.p)) return s;
     char text[120];
@@ -600,6 +603,7 @@ Mesh1D rectangle(double u0, double u1, double v0, double v1)
 TriMesh triangulate(const std::vector<Patch>& patches, const SizeField& h, const Options& options)
 {
     const PlainArithmetic plain;
+    const StopGuard guard(options.shouldStop);
     validate(options);
     if (patches.empty()) throw Error(ErrorCode::InvalidInput, "there are no patches");
     const Quilt quilt(patches, h, options);

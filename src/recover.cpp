@@ -1,4 +1,5 @@
 #include "recover.hpp"
+#include "stop.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -14,6 +15,7 @@ Recovery::Recovery(Tets& mesh, const std::vector<Tets::Face>& facets, RecoveryLi
     edgeAt_.reserve(facets.size() * 3 / 2);
     facetAt_.reserve(facets.size());
     for (int g = 0; g < int(facets.size()); ++g) {
+        checkStop(g);
         std::array<int, 3> edges;
         for (int i = 0; i < 3; ++i) {
             const auto ends = sorted(facets[g][i], facets[g][(i + 1) % 3]);
@@ -41,6 +43,7 @@ void Recovery::findEdges()
     mesh_.lockedEdges.clear();
     mesh_.lockedEdges.reserve(edges_.size());
     for (const Tet& t : mesh_.T) {
+        checkStop();
         if (t.v[0] == NONE) continue;
         for (const auto& [i, j] : EDGE)
             if (const int e = edgeAt_[sorted(t.v[i], t.v[j])]; e != NONE && !edges_[e].isDone)
@@ -194,6 +197,7 @@ void Recovery::run()
 
     // Now the triangles.
     for (int t = 0; t < int(mesh_.T.size()); ++t) {
+        checkStop(t);
         if (!mesh_.isUsed(t)) continue;
         for (int i = 0; i < 4; ++i) {
             if (mesh_.T[t].n[i].isLocked()) continue;

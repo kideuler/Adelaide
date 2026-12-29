@@ -2,6 +2,7 @@
 // which planes have points that are off by rounding (docs/algorithm.md, section 12).
 #include "program.hpp"
 #include "recover.hpp"
+#include "stop.hpp"
 
 #include <algorithm>
 #include <array>
@@ -61,7 +62,8 @@ Recovery::Patch Recovery::grow(int first, double limit, std::vector<int>& patchO
     // Thin triangles can be turned by the same errors a lot more than others.
     Point3 up = normalOf(first);
     double most = 0; // how far the corners are off
-    for (std::size_t k = 0; k < patch.facets.size(); ++k)
+    for (std::size_t k = 0; k < patch.facets.size(); ++k) {
+        checkStop(k);
         visitBeside(patch.facets[k], [&, g = patch.facets[k]](int h, int e) {
             if (patchOf[h] != NONE) return;
             const auto [a, b] = edges_[e].ends;
@@ -79,6 +81,7 @@ Recovery::Patch Recovery::grow(int first, double limit, std::vector<int>& patchO
             up = dot(up, n) < 0 ? up - n : up + n;
             add(h);
         });
+    }
     fit(patch);
     return patch;
 }

@@ -281,6 +281,10 @@ struct Options {
     /// that only places with bad ones get some more work. More rounds take longer and make the
     /// mean better, but hardly the worst. 0 turns all of this off.
     int improvementRounds = 4;
+    /// Called at the start and then about ten times a second, in the same thread. When it returns
+    /// true, the function ends with the error Stopped. What it throws is passed on. So a run can
+    /// end after some time, or when somebody closes a window.
+    std::function<bool()> shouldStop;
 };
 
 enum class ErrorCode {
@@ -293,9 +297,10 @@ enum class ErrorCode {
     WrongMaterials, ///< Nothing separates two materials, or one is given for the outside.
     TooCoarse,      ///< The triangles are too large for the bends of a surface.
     NoRoom,         ///< Parts of the surface of a solid are too close to each other.
+    Stopped,        ///< Options::shouldStop has returned true.
 };
 
-/// Everything the library throws, apart from std::bad_alloc and what your own h throws.
+/// Everything the library throws, apart from std::bad_alloc and what your own functions throw.
 class Error : public std::runtime_error {
 public:
     Error(ErrorCode code, const std::string& message, std::vector<int> edges = {},
@@ -327,8 +332,8 @@ private:
 TriMesh triangulate(const Mesh1D& boundary, const SizeField& h, const Options& options = {});
 
 /// Cuts every segment that is longer than h into pieces of at most h. The old points keep their
-/// indices.
-Mesh1D splitLongSegments(const Mesh1D& boundary, const SizeField& h);
+/// indices. Only one of the options matters here, shouldStop.
+Mesh1D splitLongSegments(const Mesh1D& boundary, const SizeField& h, const Options& options = {});
 
 /// Covers a piece of a surface with triangles whose edges are about h long. All points of the mesh
 /// are on the surface.
@@ -351,8 +356,8 @@ TriMesh triangulate(const std::vector<Patch>& patches, const SizeField& h,
 /// the new triangles have the face number and the materials of the one that they are in.
 ///
 /// Thin triangles stay as thin as they are. Flat ones are left out, and those beside them are cut
-/// to fit.
-Mesh2D splitLongEdges(const Mesh2D& surface, const SizeField& h);
+/// to fit. Only one of the options matters here, shouldStop.
+Mesh2D splitLongEdges(const Mesh2D& surface, const SizeField& h, const Options& options = {});
 
 /// Fills a solid with tetrahedra whose edges are about h long.
 ///

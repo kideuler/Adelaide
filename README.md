@@ -235,12 +235,25 @@ For **other surfaces**, `Patch{surface, boundary, STEEL}` is the material where 
 | `maxTurn` | 45 | By how many degrees a curved surface may turn along one edge. Where `h` is too long for that, the edges are shorter |
 | `keepSegments` | `false` | Keeps the segments of a `Patch` as they are, instead of cutting them |
 | `improvementRounds` | 4 | How often all tetrahedra get better shapes. With 0 some of them are flat |
+| `shouldStop` | none | A function that can [stop a run](#stop-a-run) |
 
-CAD faces ignore the first two, since they have a direction, and a `Patch` ignores `normal`: its triangles face the side that `du × dv` points to if its boundary runs counter-clockwise. Solids only use `interior` and `improvementRounds`.
+CAD faces ignore the first two, since they have a direction, and a `Patch` ignores `normal`: its triangles face the side that `du × dv` points to if its boundary runs counter-clockwise. Solids only use `interior`, `improvementRounds` and `shouldStop`.
+
+### Stop a run
+
+```cpp
+std::atomic<bool> isCancelled{false}; // another thread sets it, for example that of a window
+
+adelaide::Options options;
+options.shouldStop = [&] { return isCancelled.load(); };
+adelaide::TetMesh mesh = adelaide::tetrahedralize(surface, h, options);
+```
+
+`shouldStop` is called at the start and then about ten times a second. When it returns `true`, the function throws the error `Stopped`. It is called in the thread that makes the mesh, so it can also look at a clock, or handle the events of a window. All functions that make a mesh have this option.
 
 ### Errors
 
-Every error is an `adelaide::Error` with a message in `what()` and a `code()`. `segments()` or, for solids, `facets()` are the indices of those that it is about. `edges()` are the numbers `edge` of these segments, or for CAD faces the indices of the edges. What your own `h` throws is passed on, and too little memory is a `std::bad_alloc`.
+Every error is an `adelaide::Error` with a message in `what()` and a `code()`. `segments()` or, for solids, `facets()` are the indices of those that it is about. `edges()` are the numbers `edge` of these segments, or for CAD faces the indices of the edges. What your own functions throw is passed on, and too little memory is a `std::bad_alloc`.
 
 | `ErrorCode` | |
 | --- | --- |
@@ -253,6 +266,7 @@ Every error is an `adelaide::Error` with a message in `what()` and a `code()`. `
 | `SamplingFailed` | A surface jumps, folds back on itself or has far too many bends, or a CAD edge is broken |
 | `TooCoarse` | The triangles are too large for a sharp bend of the surface, and smaller ones do not help or are not allowed |
 | `NoRoom` | Walls of a solid are so close to each other that no numbers are left between them |
+| `Stopped` | [`shouldStop`](#stop-a-run) has returned `true` |
 
 The functions have no global state, so faces and solids can be meshed in several threads at once. 128 KB of stack are enough, however large the mesh is.
 
@@ -307,6 +321,7 @@ Names and meanings are those of C++, so all of the above applies. What is differ
 - The members of a mesh are read-only. `np.array` copies them, and `np.asarray` does not. Without NumPy they work like lists: `mesh.triangles[0]` is a tuple. What you give can be a list or an array.
 - Options are named arguments: `triangulate(boundary, h, interior="EvenOdd", maxGrowth=1.1)`.
 - `adelaide.Error` has a `code`, such as `"Crossing"`, `segments`, `facets` and `edges`.
+- Ctrl+C [stops a run](#stop-a-run). Other threads go on in the meantime. They can stop it, too, if you give the function `shouldStop=event.is_set`, where `event` is a `threading.Event`.
 - The function of a `Patch` returns `(x, y, z)`, or `((x, y, z), (xu, yu, zu), (xv, yv, zv))` with the derivatives.
 - CAD faces come from a BREP file of Open CASCADE. For faces in one plane, `sampleFaces` gives only the 1D mesh.
 

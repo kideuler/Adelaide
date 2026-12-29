@@ -2,6 +2,7 @@
 #pragma once
 
 #include "point3.hpp"
+#include "stop.hpp"
 
 #include <algorithm>
 #include <vector>
@@ -89,6 +90,7 @@ private:
     template <class Thing, class BoxOf>
     int grow(std::vector<Thing>& things, const BoxOf& boxOf, int from, int to)
     {
+        checkStop();
         Box all = boxOf(things[from]);
         for (int k = from + 1; k < to; ++k) {
             const Box box = boxOf(things[k]);

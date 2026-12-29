@@ -3,6 +3,7 @@
 #include "index.hpp"
 #include "predicates.hpp"
 #include "predicates3.hpp"
+#include "stop.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -286,6 +287,7 @@ std::vector<std::array<int, 2>> findCrossings(const std::vector<Point3>& points,
     const Pieces around(std::move(all));
     std::vector<Piece> own;
     for (int k = 0; k < int(triangles.size()) && found.size() < most; ++k) {
+        checkStop();
         own.clear();
         cut(k, own);
         ++clock;
@@ -312,6 +314,7 @@ std::vector<std::array<int, 2>> findCrossings(const std::vector<Point3>& points,
         }
         const Pieces tree(arcs);
         for (const Piece& arc : arcs) {
+            checkStop();
             ++clock;
             tree.findTouching(arc.box, [&](int l) { look(arc.triangle, l, hub); });
         }
@@ -334,6 +337,7 @@ std::array<int, 2> findPointOnTriangle(const std::vector<Point3>& points,
     std::vector<Piece> pieces;
     std::array<int, 2> found{NONE, NONE};
     for (std::size_t k = 0; k < triangles.size() && found[0] == NONE; ++k) {
+        checkStop();
         const auto& [a, b, c] = triangles[k];
         const Triangle3 t{points[a], points[b], points[c]};
         pieces.clear();

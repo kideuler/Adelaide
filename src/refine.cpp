@@ -3,6 +3,7 @@
 #include "index.hpp"
 #include "sizes.hpp"
 #include "skin.hpp"
+#include "stop.hpp"
 #include "triangulate.hpp"
 
 #include <algorithm>
@@ -157,7 +158,7 @@ private:
             mesh = triangulate(boundary, sizes_, options, {},
                                countTriangles(area, std::sqrt(sum / density)));
         } catch (const Error& e) {
-            if (e.code() == ErrorCode::InvalidInput) throw;
+            if (isFinal(e)) throw;
             return false;
         }
         const auto isSide = [&](const Segment& s) {
@@ -213,9 +214,10 @@ private:
 
 } // namespace
 
-Mesh2D splitLongEdges(const Mesh2D& surface, const SizeField& h)
+Mesh2D splitLongEdges(const Mesh2D& surface, const SizeField& h, const Options& options)
 {
     const PlainArithmetic plain;
+    const StopGuard guard(options.shouldStop);
     validate(surface);
     const Skin skin = tidied(surface);
     Sizes sizes(h, trianglesOf(skin));

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "predicates.hpp"
+#include "stop.hpp"
 
 #include <algorithm>
 #include <array>
@@ -83,6 +84,7 @@ private:
     template <class Thing, class StripOf>
     int grow(std::vector<Thing>& things, const StripOf& stripOf, int from, int to)
     {
+        checkStop();
         // The ends in an order that does not depend on the direction of the line.
         const auto endsOf = [&](const Thing& thing) {
             const Strip s = stripOf(thing);

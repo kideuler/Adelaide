@@ -1,6 +1,7 @@
 #include "tets.hpp"
 
 #include "predicates.hpp"
+#include "stop.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -238,6 +239,7 @@ bool Tets::isAbove(const Plane& floor, int t) const
 
 void Tets::ring(int a, int b, int t, Ring& r, int most) const
 {
+    checkStop();
     r.tets.assign(1, t);
     r.isClosed = r.isLocked = false;
     const int i = T[t].indexOf(a), j = T[t].indexOf(b);
@@ -261,6 +263,7 @@ void Tets::ring(int a, int b, int t, Ring& r, int most) const
 
 const std::vector<int>& Tets::star(int v, std::size_t most)
 {
+    checkStop();
     const int stamp = newStamp();
     star_.assign(1, V[v].tet);
     T[V[v].tet].mark = stamp;
@@ -297,6 +300,7 @@ bool Tets::turnToward(Walk& walk, int a, int b)
 
 int Tets::toward(int a, int b)
 {
+    checkStop();
     Walk walk{V[a].tet};
     while (turnToward(walk, a, b)) {
     }
@@ -305,6 +309,7 @@ int Tets::toward(int a, int b)
 
 int Tets::between(int a, int b)
 {
+    checkStop();
     // At the same time, because one of them can have thousands of tetrahedra.
     Walk fromA{V[a].tet}, fromB{V[b].tet};
     for (;;) {
@@ -326,6 +331,7 @@ int Tets::findFace(int a, int b, int c)
 
 int Tets::locate(int p, int t, bool stopsAtLocks)
 {
+    checkStop();
     // This too needs random choices. If it stops at locked faces, there may be no way at all.
     int arrived = NONE;
     for (int step = 0; !stopsAtLocks || step < 10000; ++step) {
@@ -534,6 +540,7 @@ bool Tets::dig(int p, int t)
 
 bool Tets::dig(int p, int t, const Rules& rules)
 {
+    checkStop();
     const auto isTooClose = [&](int v) { return !(norm(at(v) - at(p)) >= rules.apart); };
     const auto isJustAbove = [&](const Face& f) {
         if (rules.aboveWall == 0) return false;
@@ -805,6 +812,7 @@ std::vector<int> Tets::tidy()
     used.clear();
     places.clear();
     for (int t = 0; t < int(T.size()); ++t) {
+        checkStop(t);
         if (!isUsed(t)) continue;
         const auto& [a, b, c, d] = T[t].v;
         used.push_back(t);
@@ -814,6 +822,7 @@ std::vector<int> Tets::tidy()
     std::vector<Tet> tets;
     tets.reserve(T.capacity());
     for (const int k : sortedAlongCurve(places)) {
+        checkStop(tets.size());
         tetNumber[used[k]] = int(tets.size());
         tets.push_back(T[used[k]]);
     }
@@ -854,6 +863,7 @@ std::vector<std::uint64_t> alongCurve(const std::vector<Point3>& points)
     std::vector<std::uint64_t> numbers;
     numbers.reserve(points.size());
     for (const Point3& p : points) {
+        checkStop();
         const Point3 q = cells * (p - low);
         std::array<std::uint32_t, 3> x{std::uint32_t(q.x), std::uint32_t(q.y), std::uint32_t(q.z)};
         // The Hilbert curve, see Skilling: Programming the Hilbert curve (2004)

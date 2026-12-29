@@ -6,6 +6,7 @@
 #include "regions.hpp"
 #include "sizes.hpp"
 #include "skin.hpp"
+#include "stop.hpp"
 #include "tets.hpp"
 #include "triangulate.hpp"
 
@@ -76,6 +77,7 @@ Volume inside(const Tets& mesh, const std::vector<Region3>& regions,
     }
     volume.fixed = atSurface.size();
     for (int t = 0; t < int(mesh.T.size()); ++t) {
+        checkStop(t);
         if (!mesh.isUsed(t) || !regions[mesh.T[t].region].isInside) continue;
         Tets::Corners corners = mesh.T[t].v;
         for (int& v : corners) {
@@ -104,6 +106,7 @@ const char* audit(const Skin& skin, const Tets& mesh, const std::vector<Region3>
     }
     std::vector<std::array<int, 2>> uses(skin.facets.size(), {NONE, NONE}); // behind, in front
     for (std::size_t t = 0; t < mesh.T.size(); ++t) {
+        checkStop(t);
         if (!mesh.isUsed(int(t)) || !regions[mesh.T[t].region].isInside) continue;
         const Tet& tet = mesh.T[t];
         const auto& [a, b, c, d] = tet.v;
@@ -149,6 +152,7 @@ TetMesh output(const Skin& skin, const Tets& mesh, const std::vector<Region3>& r
     std::vector<bool> isUsed(mesh.V.size(), false);
     std::vector<int> tets;
     for (int t = 0; t < int(mesh.T.size()); ++t) {
+        checkStop(t);
         if (!mesh.isUsed(t) || !regions[mesh.T[t].region].isInside) continue;
         tets.push_back(t);
         for (const int v : mesh.T[t].v) isUsed[v] = true;
@@ -183,6 +187,7 @@ TetMesh output(const Skin& skin, const Tets& mesh, const std::vector<Region3>& r
     for (const int k : sortedAlongCurve(places)) add(inside[k], -1);
     places.clear();
     for (const int t : tets) {
+        checkStop(places.size());
         const auto& [a, b, c, d] = mesh.T[t].v;
         places.push_back(0.25 * mesh.at(a) + 0.25 * mesh.at(b) + 0.25 * mesh.at(c) +
                          0.25 * mesh.at(d));
@@ -190,6 +195,7 @@ TetMesh output(const Skin& skin, const Tets& mesh, const std::vector<Region3>& r
     out.tets.reserve(tets.size());
     out.matID.reserve(tets.size());
     for (const int k : sortedAlongCurve(places)) {
+        checkStop(out.tets.size());
         const int t = tets[k];
         const auto& [a, b, c, d] = mesh.T[t].v;
         out.tets.push_back({index[a], index[b], index[c], index[d]});
@@ -209,6 +215,7 @@ TetMesh output(const Skin& skin, const Tets& mesh, const std::vector<Region3>& r
 TetMesh tetrahedralize(const Mesh2D& surface, const SizeField& h, const Options& options)
 {
     const PlainArithmetic plain;
+    const StopGuard guard(options.shouldStop);
     detail::validate(options);
     validate(surface);
     const Sizes wanted(h); // checks h

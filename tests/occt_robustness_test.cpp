@@ -2,7 +2,10 @@
 // could take very long. Most of these went wrong once.
 #include "occt_support.hpp"
 
+#include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
 #include <GeomAPI_Interpolate.hxx>
 #include <GeomConvert.hxx>
 #include <Geom_BezierSurface.hxx>
@@ -418,6 +421,34 @@ TEST(FaceLimits, FloatingPointTraps)
     });
 }
 #endif
+
+TEST(FaceLimits, StoppedAtAnyTime)
+{
+    const TopoDS_Shape drilled =
+        BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(gp_Pnt(-1, -1, 0), gp_Pnt(1, 1, 0.5)).Shape(),
+                        BRepPrimAPI_MakeCylinder(0.4, 2).Shape())
+            .Shape();
+    const TopoDS_Wire disk = circleWire(0.3, 3, 1, -0.5);
+    const std::vector<MaterialFace> faces{{faceOf(rectangleWire(-1, -1, 1, 1), {disk}), 1},
+                                          {faceOf(disk), 2}};
+    const TopoDS_Face ring = faceOf(circleWire(1, 1, 1), {circleWire(1 - 1e-3, 4, 2)});
+    const SizeField fine([](Point3 p) { return 0.1 + 0.1 * p.x * p.x; });
+    checkStops([&] { return triangulate(drilled, 0.3); });
+    checkStops([&] { return triangulate(drilled, fine); });
+    checkStops([&] { return triangulate(faces, 0.2); });
+    checkStops([&] { return triangulate(ring, fine); });
+
+    Options options;
+    options.shouldStop = [] { return true; };
+    for (const std::function<void()>& run : std::vector<std::function<void()>>{
+             [&] { triangulate(ring, 1, options); },
+             [&] { triangulate(faces, 1, options); },
+             [&] { triangulate(drilled, 1, options); },
+             [&] { sampleFace(ring, 1, options); },
+             [&] { sampleFaces(faces, 1, options); },
+         })
+        expectError(ErrorCode::Stopped, "shouldStop returned true", run);
+}
 
 TEST(FaceLimits, SeveralThreads)
 {

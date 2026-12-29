@@ -86,6 +86,7 @@ const char* nameOf(ErrorCode code)
     case ErrorCode::WrongMaterials: return "WrongMaterials";
     case ErrorCode::TooCoarse: return "TooCoarse";
     case ErrorCode::NoRoom: return "NoRoom";
+    case ErrorCode::Stopped: return "Stopped";
     }
     return "";
 }
@@ -487,20 +488,45 @@ Patch patchFrom(PyObject* object)
             boundary, matID};
 }
 
-/// The result of run(). If that does not use Python, other threads can go on in the meantime.
+/// The result of run(options). If that does not use Python, other threads can go on in the
+/// meantime. Ctrl+C ends it, and so does this function of Python, unless it is None.
 template <class Run>
-auto compute(bool usesPython, const Run& run)
+auto compute(bool usesPython, PyObject* shouldStop, Options options, const Run& run)
 {
-    if (usesPython) return run();
-    std::optional<decltype(run())> result;
+    if (shouldStop != Py_None && !PyCallable_Check(shouldStop))
+        fail(PyExc_TypeError, "shouldStop must be a function, not %s",
+             Py_TYPE(shouldStop)->tp_name);
+    PyThreadState* thread = nullptr; // this one, while others can go on
+    const auto leavePython = [&] {
+        if (!usesPython) thread = PyEval_SaveThread();
+    };
+    const auto enterPython = [&] {
+        if (!usesPython) PyEval_RestoreThread(thread);
+    };
+    options.shouldStop = [&] {
+        enterPython();
+        int answer = PyErr_CheckSignals(); // -1 after Ctrl+C
+        if (answer == 0 && shouldStop != Py_None) {
+            const Object object(PyObject_CallNoArgs(shouldStop));
+            answer = object ? PyObject_IsTrue(object.get()) : -1;
+        }
+        leavePython();
+        check(answer);
+        return answer == 1;
+    };
+
+    std::optional<decltype(run(options))> result;
     std::exception_ptr exception;
-    PyThreadState* const thread = PyEval_SaveThread();
+    leavePython();
     try {
-        result.emplace(run());
-    } catch (...) {
+        result.emplace(run(options));
+    } catch (const Raised&) {
+        exception = std::current_exception();
+    } catch (const std::exception&) {
+        // Not (...): enterPython() can end the thread if Python shuts down. Nobody may catch that.
         exception = std::current_exception();
     }
-    PyEval_RestoreThread(thread);
+    enterPython();
     if (exception) std::rethrow_exception(exception);
     return std::move(*result);
 }
@@ -550,13 +576,14 @@ PyObject* newMesh2D(PyTypeObject*, PyObject* arguments, PyObject* named)
 PyObject* splitLongSegments(PyObject*, PyObject* arguments, PyObject* named)
 {
     return guarded([&] {
-        PyObject *boundary, *h;
+        PyObject *boundary, *h, *shouldStop = Py_None;
         double maxGrowth = MAX_GROWTH;
-        parse(arguments, named, "O!O|$d:splitLongSegments", {"boundary", "h", "maxGrowth"},
-              typeOf<Mesh1D>, &boundary, &h, &maxGrowth);
+        parse(arguments, named, "O!O|$dO:splitLongSegments",
+              {"boundary", "h", "maxGrowth", "shouldStop"}, typeOf<Mesh1D>, &boundary, &h,
+              &maxGrowth, &shouldStop);
         const Size size = sizeFrom(h, maxGrowth);
-        return box(compute(size.usesPython, [&] {
-            return adelaide::splitLongSegments(valueOf<Mesh1D>(boundary), size.h);
+        return box(compute(size.usesPython, shouldStop, {}, [&](const Options& options) {
+            return adelaide::splitLongSegments(valueOf<Mesh1D>(boundary), size.h, options);
         }));
     });
 }
@@ -648,10 +675,12 @@ PyObject* readFaces(PyObject*, PyObject* file)
 PyObject* sampleFaces(PyObject*, PyObject* arguments, PyObject* named)
 {
     return guarded([&] {
-        PyObject *object, *h;
+        PyObject *object, *h, *shouldStop = Py_None;
         double maxGrowth = MAX_GROWTH;
-        parse(arguments, named, "OO|$d:sampleFaces", {"faces", "h", "maxGrowth"}, &object, &h,
-              &maxGrowth);
+        Options options;
+        parse(arguments, named, "OO|$ddO:sampleFaces",
+              {"faces", "h", "maxGrowth", "planeTolerance", "shouldStop"}, &object, &h, &maxGrowth,
+              &options.planeTolerance, &shouldStop);
         std::vector<MaterialFace> faces;
         const auto add = [&](PyObject* face, const std::string& name) {
             faces.push_back(faceFrom(face, name, "a Face or (Face, matID)"));
@@ -661,7 +690,9 @@ PyObject* sampleFaces(PyObject*, PyObject* arguments, PyObject* named)
         else
             forEach(object, "faces", "a Face or a list of (Face, matID)", add);
         const Size size = sizeFrom(h, maxGrowth);
-        return box(compute(size.usesPython, [&] { return adelaide::sampleFaces(faces, size.h); }));
+        return box(compute(size.usesPython, shouldStop, options, [&](const Options& all) {
+            return adelaide::sampleFaces(faces, size.h, all);
+        }));
     });
 }
 #endif
@@ -669,24 +700,26 @@ PyObject* sampleFaces(PyObject*, PyObject* arguments, PyObject* named)
 PyObject* triangulate(PyObject*, PyObject* arguments, PyObject* named)
 {
     return guarded([&] {
-        PyObject *domain, *h, *normal = Py_None;
+        PyObject *domain, *h, *normal = Py_None, *shouldStop = Py_None;
         double maxGrowth = MAX_GROWTH;
         const char* interior = "Oriented";
         int keepSegments = 0;
         Options options;
-        parse(arguments, named, "OO|$dsOididp:triangulate",
+        parse(arguments, named, "OO|$dsOididpO:triangulate",
               {"domain", "h", "maxGrowth", "interior", "normal", "smoothingSweeps",
-               "planeTolerance", "maxHalvings", "maxTurn", "keepSegments"},
+               "planeTolerance", "maxHalvings", "maxTurn", "keepSegments", "shouldStop"},
               &domain, &h, &maxGrowth, &interior, &normal, &options.smoothingSweeps,
-              &options.planeTolerance, &options.maxHalvings, &options.maxTurn, &keepSegments);
+              &options.planeTolerance, &options.maxHalvings, &options.maxTurn, &keepSegments,
+              &shouldStop);
         options.keepSegments = keepSegments != 0;
         options.interior = interiorFrom(interior);
         if (normal != Py_None) options.normal = pointFrom(normal, "normal");
 
         const Size size = sizeFrom(h, maxGrowth);
         const auto run = [&](const auto& what, bool usesPython) {
-            return box(
-                compute(usesPython, [&] { return adelaide::triangulate(what, size.h, options); }));
+            return box(compute(usesPython, shouldStop, options, [&](const Options& all) {
+                return adelaide::triangulate(what, size.h, all);
+            }));
         };
         if (is<Mesh1D>(domain)) return run(valueOf<Mesh1D>(domain), size.usesPython);
 
@@ -737,14 +770,15 @@ PyObject* withSurface(PyObject* surface, const Run& run)
 PyObject* splitLongEdges(PyObject*, PyObject* arguments, PyObject* named)
 {
     return guarded([&] {
-        PyObject *object, *h;
+        PyObject *object, *h, *shouldStop = Py_None;
         double maxGrowth = MAX_GROWTH;
-        parse(arguments, named, "OO|$d:splitLongEdges", {"surface", "h", "maxGrowth"}, &object, &h,
-              &maxGrowth);
+        parse(arguments, named, "OO|$dO:splitLongEdges",
+              {"surface", "h", "maxGrowth", "shouldStop"}, &object, &h, &maxGrowth, &shouldStop);
         const Size size = sizeFrom(h, maxGrowth);
         return withSurface(object, [&](const Mesh2D& surface) {
-            return box(compute(size.usesPython,
-                               [&] { return adelaide::splitLongEdges(surface, size.h); }));
+            return box(compute(size.usesPython, shouldStop, {}, [&](const Options& options) {
+                return adelaide::splitLongEdges(surface, size.h, options);
+            }));
         });
     });
 }
@@ -752,18 +786,19 @@ PyObject* splitLongEdges(PyObject*, PyObject* arguments, PyObject* named)
 PyObject* tetrahedralize(PyObject*, PyObject* arguments, PyObject* named)
 {
     return guarded([&] {
-        PyObject *object, *h;
+        PyObject *object, *h, *shouldStop = Py_None;
         double maxGrowth = MAX_GROWTH;
         const char* interior = "Oriented";
         Options options;
-        parse(arguments, named, "OO|$dsi:tetrahedralize",
-              {"surface", "h", "maxGrowth", "interior", "improvementRounds"}, &object, &h,
-              &maxGrowth, &interior, &options.improvementRounds);
+        parse(arguments, named, "OO|$dsiO:tetrahedralize",
+              {"surface", "h", "maxGrowth", "interior", "improvementRounds", "shouldStop"}, &object,
+              &h, &maxGrowth, &interior, &options.improvementRounds, &shouldStop);
         options.interior = interiorFrom(interior);
         const Size size = sizeFrom(h, maxGrowth);
         return withSurface(object, [&](const Mesh2D& surface) {
-            return box(compute(size.usesPython,
-                               [&] { return adelaide::tetrahedralize(surface, size.h, options); }));
+            return box(compute(size.usesPython, shouldStop, options, [&](const Options& all) {
+                return adelaide::tetrahedralize(surface, size.h, all);
+            }));
         });
     });
 }
@@ -781,7 +816,7 @@ PyObject* interpolate(PyObject*, PyObject* arguments, PyObject* named)
                 [&](PyObject* value, const std::string& name) {
                     values.push_back(numberFrom(value, name + " must be a number"));
                 });
-        return box(compute(false, [&] {
+        return box(compute(false, Py_None, {}, [&](const Options&) {
             return is<TetMesh>(mesh) ? adelaide::interpolate(valueOf<TetMesh>(mesh), values)
                                      : adelaide::interpolate(valueOf<TriMesh>(mesh), values);
         }));
@@ -825,6 +860,10 @@ advancing-front Delaunay method.
 h is the wanted length of the edges: a number, a function of the position, or what interpolate
 returns. A function gets as many arguments as it needs: x and y, or x, y and z, or a point p with
 p.x, p.y and p.z.
+
+Whatever makes a mesh also takes shouldStop, a function without arguments. It is called about ten
+times a second. If it returns something true, that ends with the error 'Stopped'. For another thread
+use threading.Event().is_set. Ctrl+C works without it.
 
 Names and meanings are the same as in C++, see adelaide.hpp.)";
 
@@ -882,7 +921,7 @@ const char ARRAY[] = "Numbers of a mesh, to be read by numpy.array, or like a li
 const char INTERPOLATION[] = "A function of the position, made by interpolate: f(x, y, z=0).";
 
 const char TRIANGULATE[] =
-    R"(triangulate($module, domain, h, *, maxGrowth=1.3, interior='Oriented', normal=None, smoothingSweeps=3, planeTolerance=0.001, maxHalvings=20, maxTurn=45, keepSegments=False)
+    R"(triangulate($module, domain, h, *, maxGrowth=1.3, interior='Oriented', normal=None, smoothingSweeps=3, planeTolerance=0.001, maxHalvings=20, maxTurn=45, keepSegments=False, shouldStop=None)
 --
 
 Fills a domain with triangles whose edges are about h long. Returns a TriMesh.
@@ -894,16 +933,17 @@ interior: 'EvenOdd' ignores the direction of the segments of a Mesh1D or Patch.
 normal: (x, y, z), the side of the plane that the triangles of a Mesh1D are to face.
 maxTurn: by how much a curved surface may turn along one edge, in degrees.
 keepSegments: whether the segments of a Patch stay as they are. Else long ones are cut.
-smoothingSweeps, planeTolerance, maxHalvings: see Options in adelaide.hpp.)";
+smoothingSweeps, planeTolerance, maxHalvings: see Options in adelaide.hpp.
+shouldStop: a function that returns something true if the mesh is no longer wanted.)";
 
-const char SPLIT[] = R"(splitLongSegments($module, boundary, h, *, maxGrowth=1.3)
+const char SPLIT[] = R"(splitLongSegments($module, boundary, h, *, maxGrowth=1.3, shouldStop=None)
 --
 
 Cuts every segment that is longer than h into pieces of at most h. Returns a Mesh1D, in which the
 old points keep their indices.)";
 
 const char TETRAHEDRALIZE[] =
-    R"(tetrahedralize($module, surface, h, *, maxGrowth=1.3, interior='Oriented', improvementRounds=4)
+    R"(tetrahedralize($module, surface, h, *, maxGrowth=1.3, interior='Oriented', improvementRounds=4, shouldStop=None)
 --
 
 Fills a solid with tetrahedra whose edges are about h long. Returns a TetMesh.
@@ -913,9 +953,10 @@ about h long, too.
 h: a number, a function of the position, or what interpolate returns.
 maxGrowth: how much longer than its neighbours an edge may be, about.
 interior: 'EvenOdd' ignores the direction of the triangles.
-improvementRounds: how often all tetrahedra get better shapes. 0 turns that off.)";
+improvementRounds: how often all tetrahedra get better shapes. 0 turns that off.
+shouldStop: a function that returns something true if the mesh is no longer wanted.)";
 
-const char SPLIT_EDGES[] = R"(splitLongEdges($module, surface, h, *, maxGrowth=1.3)
+const char SPLIT_EDGES[] = R"(splitLongEdges($module, surface, h, *, maxGrowth=1.3, shouldStop=None)
 --
 
 Cuts every edge of a Mesh2D or a TriMesh that is longer than h, and the triangles beside it. Returns
@@ -933,7 +974,8 @@ const char READ_FACES[] = R"(readFaces($module, path)
 
 The faces in a BREP file of Open CASCADE, as a list of Face.)";
 
-const char SAMPLE_FACES[] = R"(sampleFaces($module, faces, h, *, maxGrowth=1.3)
+const char SAMPLE_FACES[] =
+    R"(sampleFaces($module, faces, h, *, maxGrowth=1.3, planeTolerance=0.001, shouldStop=None)
 --
 
 Turns the edges of a Face, or of a list with (Face, matID) for each face, into a Mesh1D whose
@@ -942,7 +984,7 @@ segments are at most h long.)";
 const char ERROR[] = R"(Why there is no mesh.
 
 code: one of 'InvalidInput', 'OpenBoundary', 'NotPlanar', 'Crossing', 'WrongLoops',
-'SamplingFailed', 'WrongMaterials', 'TooCoarse' and 'NoRoom'.
+'SamplingFailed', 'WrongMaterials', 'TooCoarse', 'NoRoom' and 'Stopped'.
 segments: the indices of the segments that the message is about. If there are several patches, the
 segments of all boundaries are counted, one patch after the other.
 edges: the number `edge` of each of them, or the numbers of the edges of CAD faces.

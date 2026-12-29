@@ -1,4 +1,5 @@
 #include "front.hpp"
+#include "stop.hpp"
 
 #include <algorithm>
 #include <array>
@@ -146,6 +147,7 @@ int Front::advance(int t)
 
 bool Front::step()
 {
+    checkStop();
     int t = NONE;
     while (t == NONE) {
         if (queue_.empty()) return false;

@@ -1,5 +1,5 @@
 #include "sheet.hpp"
-
+#include "stop.hpp"
 #include "striptree.hpp"
 
 #include <algorithm>
@@ -278,6 +278,7 @@ void Sheet::flipAll(bool inSpace)
 {
     const auto isBetter = [=](int t, int i) { return isBetterFlipped(t, i, inSpace); };
     for (int round = 0; round < 10; ++round) {
+        checkStop();
         mesh_.flipAll(isBetter);
         bool isDone = true;
         for (int t = 0; t < int(mesh_.T.size()); ++t)

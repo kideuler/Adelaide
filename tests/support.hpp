@@ -3,10 +3,12 @@
 
 #include "adelaide/adelaide.hpp"
 #include "cdt.hpp"
+#include "stop.hpp"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <ctime>
 #include <functional>
@@ -158,6 +160,33 @@ void expectError(ErrorCode code, const std::string& text, const Run& run)
     } catch (const Error& e) {
         EXPECT_EQ(e.code(), code) << e.what();
         EXPECT_NE(std::string(e.what()).find(text), std::string::npos) << e.what();
+    }
+}
+
+/// Runs this again and again, and stops it at another check each time. That must always be the end,
+/// with this error and no other. A run that nobody stops must have the same mesh as ever.
+template <class Run>
+void checkStops(const Run& run)
+{
+    const auto expected = run();
+    int checks = 0, last = 0; // so far, and the one at which to stop
+    const std::function<bool()> shouldStop = [&] { return ++checks == last; };
+    const auto runWithChecks = [&] {
+        checks = 0;
+        const detail::StopGuard guard(shouldStop, std::chrono::milliseconds(0));
+        return run();
+    };
+    EXPECT_TRUE(isSame(runWithChecks(), expected));
+    const int all = checks;
+    EXPECT_GT(all, 100);
+    for (last = 1; last <= all; last += 1 + last / 10) {
+        try {
+            runWithChecks();
+            ADD_FAILURE() << "check " << last << " of " << all << " did not stop the run";
+        } catch (const Error& e) {
+            EXPECT_EQ(e.code(), ErrorCode::Stopped);
+            EXPECT_STREQ(e.what(), "stopped, because shouldStop returned true");
+        }
     }
 }
 

@@ -1,4 +1,5 @@
 #include "smooth.hpp"
+#include "stop.hpp"
 
 #include <algorithm>
 #include <vector>
@@ -20,6 +21,7 @@ void smooth(Cdt& mesh, int first, int sweeps)
     for (int sweep = 0; sweep < std::min(sweeps, 100) && !isDone; ++sweep) {
         isDone = true;
         for (int v = first; v < int(mesh.P.size()); ++v) {
+            checkStop();
             ring.clear();
             Vec2 sum;
             int t = mesh.v2t[v];

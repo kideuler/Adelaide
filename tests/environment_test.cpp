@@ -1,5 +1,5 @@
-// What must work wherever the library runs: other rounding modes, traps, too little memory, several
-// threads, small stacks, and calls from within h.
+// What must work wherever the library runs: other rounding modes, traps, too little memory, a stop
+// at any time, several threads, small stacks, and calls from within h.
 #include "solid_support.hpp"
 #include "support.hpp"
 #include "surface_support.hpp"
@@ -161,6 +161,11 @@ TEST(Environment, TooLittleMemory)
         EXPECT_GT(failures, 50);
 #endif
     });
+}
+
+TEST(Environment, StoppedAtAnyTime)
+{
+    forAll([](const auto& use) { checkStops(use); });
 }
 
 TEST(Environment, SeveralThreads)

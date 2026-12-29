@@ -4,6 +4,7 @@
 #include "environment.hpp"
 #include "middle.hpp"
 #include "shell.hpp"
+#include "stop.hpp"
 #include "striptree.hpp"
 #include "triangulate.hpp"
 
@@ -39,8 +40,10 @@ namespace {
 using detail::operator+;
 using detail::operator-;
 using detail::operator*;
+using detail::checkStop;
 using detail::EdgeCurve;
 using detail::failTooManyPieces;
+using detail::isFinal;
 using detail::nameOf;
 using detail::placeOf;
 using detail::requireSurface;
@@ -52,9 +55,11 @@ using Edge = detail::CadEdge;
 
 /// Runs f. What Open CASCADE throws becomes an Error.
 template <class F>
-auto guarded(const F& f)
+auto guarded(const Options& options, const F& f)
 {
     const detail::PlainArithmetic plain;
+    const detail::StopGuard guard(options.shouldStop);
+    detail::validate(options);
     try {
         return f();
     } catch (const Standard_OutOfMemory&) {
@@ -163,6 +168,7 @@ Domain collect(const std::vector<TopoDS_Face>& faces, const std::vector<bool>& t
         if (left[id] == 0 && right[id] == 0) left[id] = right[id] = f;
 
     for (int id = 1; id <= domain.edges.Extent(); ++id) {
+        checkStop();
         if (left[id] == 0 && right[id] == 0) continue; // degenerated or EXTERNAL
         const TopoDS_Edge edge = TopoDS::Edge(domain.edges(id).Oriented(TopAbs_FORWARD));
         // An edge with a face on both sides is a line inside the domain, like an INTERNAL one.
@@ -314,6 +320,7 @@ void connect(Domain& domain, const Sizes& sizes, bool severalFaces)
     all.add(vertices);
     std::vector<int> first(places.size()); // of the vertices in the same place
     for (int v = 0; v < int(places.size()); ++v) {
+        checkStop();
         first[v] = v;
         all.anyNear({places[v], places[v], touching}, [&](const PointTree::Place& other) {
             const bool isSame = other.owner < v && norm(other.x - places[v]) <= touching;
@@ -345,6 +352,7 @@ void connect(Domain& domain, const Sizes& sizes, bool severalFaces)
         const auto isOther = [&](int v) { return lastUse[v] != &edge; };
         const std::function<void(double, Vec2, double, Vec2, double)> follow =
             [&](double s, Vec2 p, double t, Vec2 q, double most) {
+                checkStop();
                 most = std::min(most, 1.25 * (t - s));
                 const Strip strip = stripOf(p, q, most + 2 * touching);
                 if (!tree.anyNear(strip, [&](const PointTree::Place& vertex) {
@@ -381,10 +389,12 @@ void connect(Domain& domain, const Sizes& sizes, bool severalFaces)
             if (span.to - span.from <= 4 * touching) continue;
             const auto ends = std::minmax(edge.stops[k - 1].second, edge.stops[k].second);
             std::vector<Span>& others = spans[ends];
-            for (const Span& other : others)
+            for (const Span& other : others) {
+                checkStop();
                 if (areTorn(domain, span, other, touching))
                     throw explain(ErrorCode::Crossing,
                                   {other.edge->segment.edge, edge.segment.edge}, severalFaces);
+            }
             others.push_back(span);
         }
     }
@@ -588,6 +598,7 @@ Sampling::Sampling(const Domain& domain, const Sizes& sizes, const Range& range)
 
 Sampling::Node Sampling::nodeAt(const Line& line, double along) const
 {
+    checkStop();
     Node node;
     node.along = along;
     node.point = line.edge->curve.at(along);
@@ -772,6 +783,7 @@ bool Sampling::isCutOff(const Line& line, int k, Vec2 x, bool strict) const
 /// can go wrong (docs/algorithm.md, section 3.2).
 int Sampling::inTheWay(int l, int k, bool strict) const
 {
+    checkStop();
     const Line& line = lines_[l];
     if (line.isStraight()) return NOTHING;
     const Node &a = line.nodes[k], &b = line.nodes[k + 1];
@@ -839,7 +851,8 @@ std::set<int> Sampling::findCoarse(const std::vector<int>& changed,
 
     if (!added.empty() && fresh < pieces) {
         if (pieces > 2 * stretches_.size()) plantTree();
-        for (const PointTree::Place& p : added)
+        for (const PointTree::Place& p : added) {
+            checkStop();
             tree_.anyNear({p.x, p.x}, [&](int i) {
                 const Stretch& s = stretches_[i];
                 std::vector<Node>& nodes = lines_[s.line].nodes;
@@ -852,6 +865,7 @@ std::set<int> Sampling::findCoarse(const std::vector<int>& changed,
                     coarse.insert(s.line);
                 return false; // go on with the others
             });
+        }
     }
     for (const int l : changed)
         for (Node& node : lines_[l].nodes) node.isNew = false;
@@ -920,6 +934,7 @@ Sampling::Place Sampling::between(const EdgeCurve& curve, const Place& a, const 
 double Sampling::bulge(const EdgeCurve& curve, const Place& a, const Place& x, const Place& b,
                        double parts) const
 {
+    checkStop();
     const auto area = [](const Place& p, const Place& q, const Place& r) {
         return 0.5 * cross(q.x - p.x, r.x - p.x);
     };
@@ -1084,7 +1099,7 @@ std::vector<std::array<Point3, 3>> trianglesIn(const Domain& domain, Sampling sa
         return detail::trianglesIn(sampling.mesh(), sizes, onThisSide(domain, options),
                                    sampling.tolerance());
     } catch (const Error& e) {
-        if (e.code() == ErrorCode::InvalidInput) throw;
+        if (isFinal(e)) throw;
         return {};
     }
 }
@@ -1104,7 +1119,7 @@ Sizes limitSizes(const std::vector<MaterialFace>& faces, const SizeField& h, con
             if (!triangles.empty()) return Sizes(h, triangles);
         }
     } catch (const Error& e) {
-        if (e.code() == ErrorCode::InvalidInput) throw;
+        if (isFinal(e)) throw;
     }
     return wanted;
 }
@@ -1194,8 +1209,7 @@ std::vector<MaterialFace> turnedAlike(std::vector<MaterialFace> faces, const Siz
 
 Mesh1D sampleFace(const TopoDS_Face& face, const SizeField& h, const Options& options)
 {
-    return guarded([&] {
-        detail::validate(options);
+    return guarded(options, [&] {
         requireSurface(face);
         Sizes sizes = limitSizes({{face, 0}}, h, options);
         const Domain domain = collect({face}, {false}, sizes);
@@ -1208,8 +1222,7 @@ Mesh1D sampleFace(const TopoDS_Face& face, const SizeField& h, const Options& op
 Mesh1D sampleFaces(const std::vector<MaterialFace>& faces, const SizeField& h,
                    const Options& options)
 {
-    return guarded([&] {
-        detail::validate(options);
+    return guarded(options, [&] {
         Sizes sizes = limitSizes(faces, h, options);
         const Domain domain = collect(faces, sizes, options.planeTolerance, true);
         Mesh1D mesh = sample(domain, sizes, options).mesh();
@@ -1240,8 +1253,7 @@ TriMesh triangulate(const TopoDS_Face& face, const SizeField& h, const Options& 
 TriMesh triangulate(const std::vector<MaterialFace>& faces, const SizeField& h,
                     const Options& options)
 {
-    return guarded([&] {
-        detail::validate(options);
+    return guarded(options, [&] {
         try {
             return fillPlane(faces, h, options);
         } catch (const Error& e) {

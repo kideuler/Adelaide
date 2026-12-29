@@ -41,6 +41,7 @@ add_library(adelaide
     src/skin.cpp
     src/smooth.cpp
     src/snap.cpp
+    src/stop.cpp
     src/surface.cpp
     src/survey.cpp
     src/swaps.cpp

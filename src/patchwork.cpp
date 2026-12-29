@@ -1,4 +1,5 @@
 #include "patchwork.hpp"
+#include "stop.hpp"
 #include "triangulate.hpp"
 
 #include <algorithm>
@@ -35,6 +36,7 @@ Shape flatten(const UvSurface& surface, Vec2 scale, Vec2 size, double noise)
                  farthest = std::max(needed, LEAST), shortest = needed * norm(size);
     const auto at = [surface, back](Vec2 x) { return surface({back.x * x.x, back.y * x.y}); };
     return [at, back, size, farthest, shortest](Vec2 x, Vec2 b, Vec2 c) {
+        checkStop();
         SurfacePoint s = at(x);
         if (isFinite(s.du) && isFinite(s.dv)) {
             s.du = back.x * s.du;
@@ -179,8 +181,10 @@ std::vector<Tip> findTips(const Patchwork& surface)
             for (const Tip::Ring& ring : looks[k].rings) tip.rings.push_back({ring.distance, 0});
         std::sort(tip.rings.begin(), tip.rings.end(),
                   [](const Tip::Ring& a, const Tip::Ring& b) { return a.distance < b.distance; });
-        for (Tip::Ring& ring : tip.rings)
+        for (Tip::Ring& ring : tip.rings) {
+            checkStop();
             for (const Look& look : looks) ring.length += Tip::lengthOf(look.rings, ring.distance);
+        }
         tips.push_back(std::move(tip));
     }
     return tips;
@@ -255,6 +259,7 @@ std::vector<Flaw> findFlaws(const std::vector<SurfaceMesh>& meshes)
         const std::vector<Triangle>& T = meshes[k].flat.T;
         std::vector<bool> isUsed(meshes[k].spots.size(), false);
         for (int t = 0; t < int(T.size()); ++t) {
+            checkStop(t);
             if (meshes[k].poleSideOf(t) != NONE) continue;
             for (const int v : T[t].v) isUsed[v] = true;
             const auto spot = [&](int i) -> const Spot& { return meshes[k].spots[T[t].v[i]]; };
@@ -818,6 +823,7 @@ TriMesh join(const std::vector<SurfaceMesh>& meshes, const std::vector<Place>& p
         for (const Segment& s : mesh.flat.S)
             sides.push_back({{vertex[s.a], vertex[s.b], s.edge, s.side}});
         for (int t = 0; t < int(mesh.flat.T.size()); ++t) {
+            checkStop(t);
             if (mesh.poleSideOf(t) != NONE) continue;
             const Triangle& tri = mesh.flat.T[t];
             const std::array<int, 3> v{vertex[tri.v[0]], vertex[tri.v[1]], vertex[tri.v[2]]};

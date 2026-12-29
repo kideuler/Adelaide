@@ -69,6 +69,8 @@ The first three must return the exact sign. `src/predicates.cpp` follows Shewchu
 
 New triangles reuse the slots of deleted ones, so the triangle array has no gaps.
 
+Every loop that can take long calls `checkStop()` (`src/stop.hpp`) again and again. That looks at the clock now and then, and asks `Options::shouldStop` about ten times a second. A stop is an error like any other, so whatever catches errors to try something else must let this one pass.
+
 | Constant | Value | Meaning |
 | --- | --- | --- |
 | `R_LIM` | √½ ≈ 0.7071 | largest circumradius of a DONE triangle, in units of `h` (equilateral: 0.577) |
@@ -641,7 +643,7 @@ lift(O, U, V):
 | Layers of 1/1000 of the width | shapes that cannot get better (§12.7) |
 | Points that nearly touch the surface, short edges on it | places for new points (§12.7) |
 
-**Limits.** `robustness_test.cpp`, `occt_robustness_test.cpp`, `surface_robustness_test.cpp` and `tetrahedralize_test.cpp` have a test for each problem that was found by going to the limits: the largest and smallest numbers, an `h` that is far too small, curves that Open CASCADE cannot evaluate, and shapes that took quadratic time. `environment_test.cpp` has the same few meshes made with other rounding modes, floating-point traps, little memory, a small stack and several threads. `fast_math` builds the library within a project that is compiled with `-ffast-math`.
+**Limits.** `robustness_test.cpp`, `occt_robustness_test.cpp`, `surface_robustness_test.cpp` and `tetrahedralize_test.cpp` have a test for each problem that was found by going to the limits: the largest and smallest numbers, an `h` that is far too small, curves that Open CASCADE cannot evaluate, and shapes that took quadratic time. `environment_test.cpp` has the same few meshes made with other rounding modes, floating-point traps, little memory, a small stack and several threads, and stops them at any of the places where they look whether to stop. `fast_math` builds the library within a project that is compiled with `-ffast-math`.
 
 **Random input.** `random_test.cpp` and `occt_random_test.cpp` make up plane domains: loops on a grid, segments anywhere, regions of any shape, thin layers, plates with holes, overlapping faces cut by `BRepAlgoAPI_BuilderAlgo`, and shapes of any size, at any distance from the origin, with any `h`. `surface_random_test.cpp` does the same with surfaces: known ones with any parameterization, quilts of patches, holes and lines on them, and functions that nobody has seen before. `occt_random_test.cpp` also cuts and joins solids. `tetrahedralize_random_test.cpp` fills solids: groups of random tetrahedra that share walls, thin layers, and bodies with good surfaces, of any size and anywhere, with any `h`, and with errors in their surfaces. Each result must be valid in the sense of the list above, or there must be a good reason for the error. The tests try the same few thousand cases every time. The environment variable `ADELAIDE_TEST_SECONDS` makes each of them go on for that long, and `ADELAIDE_TEST_CASE` is the number of the case to start with.
 

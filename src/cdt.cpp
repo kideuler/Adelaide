@@ -1,4 +1,5 @@
 #include "cdt.hpp"
+#include "stop.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -62,6 +63,7 @@ using Item = std::pair<std::uint32_t, int>; // a cell of a grid, and the number 
 void sortAlongCurve(const std::vector<Vec2>& points, Item* first, Item* last)
 {
     if (last - first < 2) return;
+    checkStop();
     Bounds box(points[first->second]);
     for (const Item* item = first; item != last; ++item) box.add(points[item->second]);
     if (!(box.size() > 0)) return;
@@ -126,6 +128,7 @@ Cdt::Cdt(std::vector<Vec2> points, std::vector<Segment> segments, double toleran
     std::vector<int> vertexOf(n); // k, or an earlier point in the same place
     int last = 0;
     for (const int k : order) {
+        checkStop();
         const int t = locate(P[k], last);
         vertexOf[k] = k;
         const auto compare = [&](int v) {
@@ -147,12 +150,16 @@ Cdt::Cdt(std::vector<Vec2> points, std::vector<Segment> segments, double toleran
     // Many segments are edges already. The others follow in random order: one by one through a
     // stack of thin layers, for example, can take quadratic time.
     std::vector<int> rest;
-    for (int s = 0; s < int(S.size()); ++s)
+    for (int s = 0; s < int(S.size()); ++s) {
+        checkStop(s);
         if (!setIfEdge(s)) rest.push_back(s);
+    }
     std::minstd_rand random;
     for (std::size_t k = rest.size(); k > 1; --k) std::swap(rest[k - 1], rest[random() % k]);
-    for (std::size_t k = 0; k < rest.size() && crossings_.size() < MANY_CROSSINGS; ++k)
+    for (std::size_t k = 0; k < rest.size() && crossings_.size() < MANY_CROSSINGS; ++k) {
+        checkStop();
         while (!recover(rest[k])) rest.push_back(int(S.size()) - 1); // it was split
+    }
     joinLayers();
     if (!crossings_.empty()) reportCrossings();
 }
@@ -186,6 +193,7 @@ Cdt::Cdt(std::vector<Vec2> chain)
     T.push_back({{order[0], 0, last}});
     std::vector<Edge> stack;
     for (std::size_t k = 1; k < order.size(); ++k) {
+        checkStop();
         const int i = order[k], a = before[i], b = after[i];
         const Side e = findEdge(a, b); // it is at the end of the mesh
         if (orient(P[i], P[a], P[b]) >= 0) {
@@ -284,6 +292,7 @@ bool Cdt::dig(Vec2 x, int seed)
     rim_.clear();
     mark_[seed] = stamp_;
     for (std::size_t k = 0; k < cavity_.size(); ++k) {
+        checkStop(k);
         const Triangle& t = T[cavity_[k]];
         for (int i = 0; i < 3; ++i) {
             const int u = t.n[i];
@@ -368,6 +377,7 @@ std::vector<int> Cdt::sort(int first)
     };
     int start = 0;
     for (std::size_t k = 0; k < T.size(); ++k) {
+        checkStop();
         while (k == order.size()) add(start++);
         for (const int t : T[order[k]].n) add(t);
     }
@@ -716,6 +726,7 @@ void Cdt::flipEdges(std::vector<Edge>& stack, const ShouldFlip& shouldFlip,
                     std::vector<int>* changed)
 {
     while (!stack.empty()) {
+        checkStop();
         const auto [t, i, p, q] = stack.back();
         stack.pop_back();
         const Triangle& tri = T[t];
@@ -769,6 +780,7 @@ void Cdt::carve(Interior rule)
     std::vector<int> stack{v2t[super]};
     wind[v2t[super]] = 0;
     while (!stack.empty()) {
+        checkStop();
         const int t = stack.back();
         stack.pop_back();
         for (int i = 0; i < 3; ++i) {
@@ -871,6 +883,7 @@ void Cdt::spreadMaterials(const std::vector<int>& wind)
         region.assign(1, first);
         int mat = 0, source = NONE; // and a segment that names it
         for (std::size_t k = 0; k < region.size(); ++k) {
+            checkStop(k);
             const Triangle& t = T[region[k]];
             for (int i = 0; i < 3; ++i) {
                 const int u = t.n[i], s = t.s[i];

@@ -1,6 +1,7 @@
 #include "sizes.hpp"
 #include "environment.hpp"
 #include "index.hpp"
+#include "stop.hpp"
 
 #include <cstdio>
 #include <limits>
@@ -421,6 +422,7 @@ void Sizes::Look<Shape>::compare(const Part& part)
 template <class Shape>
 void Sizes::Look<Shape>::visit(const Part& part)
 {
+    checkStop();
     compare(part);
     count += countOf(part);
     ++visits_;
@@ -463,6 +465,7 @@ Sizes::Look<Shape>::chooseFromDomain(std::minstd_rand& random) const
     Sample last{{}, std::numeric_limits<double>::quiet_NaN()}; // often the same for two of them
     double size = 0;
     for (std::size_t k = next_; k < domain_.size(); ++k) {
+        checkStop(k);
         const Element& element = domain_[k];
         const Sample& a = element[0];
         if (a.value != last.value || norm(a.p - last.p) > 0) {
@@ -521,6 +524,7 @@ double Sizes::Look<Shape>::guessRest(std::minstd_rand& random, int most, const U
 
     for (const Part& part : ahead_) parts.push_back({part, 1});
     for (const auto& [k, weight] : chooseFromDomain(random)) {
+        checkStop();
         for (const Part& part : startOf(domain_[k])) parts.push_back({part, weight});
         if (parts.size() > 10000) thinOut();
     }
@@ -535,6 +539,7 @@ double Sizes::Look<Shape>::guessRest(std::minstd_rand& random, int most, const U
     double sum = 0;
     std::vector<Weighted> halves;
     while (!parts.empty()) {
+        checkStop();
         if (parts.size() > std::size_t(most)) thinOut();
         halves.clear();
         for (auto& [part, weight] : parts) {
@@ -703,8 +708,10 @@ Sizes::Sizes(const SizeField& h, Volume solid, const std::vector<std::array<int,
 /// Lowers the sizes at the vertices of a mesh after sources have been added.
 void Sizes::lowerInside(Volume& mesh) const
 {
-    for (std::size_t v = mesh.fixed; v < mesh.vertices.size(); ++v)
+    for (std::size_t v = mesh.fixed; v < mesh.vertices.size(); ++v) {
+        checkStop();
         mesh.vertices[v].value = adapt(mesh.vertices[v]);
+    }
 }
 
 /// Guesses the number of triangles if h is a number but the domain has bends.
@@ -735,10 +742,12 @@ bool Sizes::lookAgain(Volume mesh)
     const auto compare = [&](const Sample& s, const Sample& t) {
         findSteep(s, t, Tetrahedra::FACTOR, Tetrahedra::EXTRA_SLOPE, found);
     };
-    for (const auto& t : mesh.tets)
+    for (const auto& t : mesh.tets) {
+        checkStop();
         for (const auto& [i, j] : Tetrahedra::SIDES)
             if (std::min(t[i], t[j]) >= int(mesh.fixed))
                 compare(mesh.vertices[t[i]], mesh.vertices[t[j]]);
+    }
     // Another mesh has told everything that it knows. A function may do more than that in between.
     if (h_->function_ && !h_->mesh_)
         for (std::size_t k = 0; k < mesh.size(); ++k) {
@@ -802,8 +811,10 @@ void Sources::add(std::vector<Sample> found, double slope)
 
     // Many of them are superfluous because of others.
     std::vector<Sample> needed;
-    for (const Sample& s : places_)
+    for (const Sample& s : places_) {
+        checkStop();
         if (lower(s.p, s.value) == s.value) needed.push_back(s);
+    }
     places_ = std::move(needed);
     plantTree();
 }
@@ -828,6 +839,7 @@ double Sizes::wanted(Point3 p) const { return isUniform() ? h_->number_ : limit(
 /// What h is at p.
 Sample Sizes::ask(Point3 p) const
 {
+    checkStop();
     if (!h_->function_) return {p, h_->number_};
     if (!h_->mesh_) return {p, h_->function_(p)};
     // Outside another mesh its sizes go on as they are at the edge of it, lowered ones too.

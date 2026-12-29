@@ -30,6 +30,7 @@ add_executable(adelaide_tests
     robustness_test.cpp
     ruler_test.cpp
     sizes_test.cpp
+    stop_test.cpp
     striptree_test.cpp
     surface_random_test.cpp
     surface_robustness_test.cpp

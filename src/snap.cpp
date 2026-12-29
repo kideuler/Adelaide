@@ -2,6 +2,7 @@
 // (docs/algorithm.md, section 12).
 #include "program.hpp"
 #include "recover.hpp"
+#include "stop.hpp"
 
 #include <algorithm>
 #include <array>
@@ -231,6 +232,7 @@ bool Recovery::replant(int v)
         // First away from these, then towards any place around
         const Point3 way = k == 0 ? Point3{} : 1 / reach * somewhere(star, start);
         for (double size = reach; size > least; size *= 0.4) {
+            checkStop();
             const Point3 step =
                 k > 0 ? size * way
                       : climb(walls, {Point3{size, 0, 0}, {0, size, 0}, {0, 0, size}}, 1).step;

@@ -1,11 +1,15 @@
 """Tests of the Python module. NumPy is tested too if it is there."""
 import gc
 import math
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 import weakref
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import adelaide
@@ -160,6 +164,8 @@ class Triangulate(unittest.TestCase):
         self.assertAlmostEqual(area(adelaide.triangulate(disk, 0.05)), math.pi / 4, 2)
         circle = adelaide.sampleFaces(disk, lambda p: 0.1)
         self.assertEqual(len(circle.points), math.ceil(math.pi / 0.1))
+        with self.assertRaises(adelaide.Error):
+            adelaide.sampleFaces(disk, 0.1, planeTolerance=-1)
         with self.assertRaises(FileNotFoundError):
             adelaide.readFaces("nothing.brep")
 
@@ -354,6 +360,84 @@ class Solids(unittest.TestCase):
         self.assertAlmostEqual(volumes.sum(), 1)
         same = adelaide.tetrahedralize(adelaide.Mesh2D(np.array(cube().points), facets), 0.3)
         self.assertTrue((np.array(same.tets) == tets).all())
+
+
+class Stopping(unittest.TestCase):
+    # Each of them takes many seconds if nothing stops it.
+    RUNS = [lambda **named: adelaide.triangulate(square(1), 0.0005, **named),
+            lambda **named: adelaide.triangulate(square(1), lambda x, y: 0.0005, **named),
+            lambda **named: adelaide.tetrahedralize(cube(), 0.01, **named)]
+
+    def assertStopped(self, run, **named):
+        with self.assertRaises(adelaide.Error) as caught:
+            run(**named)
+        self.assertEqual(caught.exception.code, "Stopped")
+
+    def test_before_the_start(self):
+        sphereMesh = adelaide.triangulate(adelaide.Patch(sphere, Surfaces.WHOLE), 1)
+        functions = [(adelaide.triangulate, square(1)),
+                     (adelaide.triangulate, adelaide.Patch(sphere, Surfaces.WHOLE)),
+                     (adelaide.splitLongSegments, square(1)),
+                     (adelaide.splitLongEdges, cube()),
+                     (adelaide.tetrahedralize, sphereMesh)]
+        if hasattr(adelaide, "readFaces"):
+            plate = [(face, 1) for face in adelaide.readFaces(HERE / "plate.brep")]
+            functions += [(adelaide.triangulate, plate), (adelaide.sampleFaces, plate)]
+        for function, what in functions:
+            for h in (0.5, lambda p: 0.5):
+                self.assertStopped(lambda **named: function(what, h, **named),
+                                   shouldStop=lambda: 1)
+                function(what, h, shouldStop=lambda: 0)
+                function(what, h, shouldStop=None)
+
+    def test_from_another_thread(self):
+        for run in self.RUNS:
+            isOver = threading.Event()
+            with ThreadPoolExecutor() as pool:
+                thread = pool.submit(self.assertStopped, run, shouldStop=isOver.is_set)
+                time.sleep(0.2)
+                isRunning = not thread.done()
+                isOver.set()
+                thread.result(10)  # raises what the thread has raised
+            self.assertTrue(isRunning)
+
+    def test_control_c(self):
+        before = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, before)
+        for run in self.RUNS:
+            timer = threading.Timer(0.2, signal.raise_signal, [signal.SIGINT])
+            start = time.monotonic()
+            with self.assertRaises(KeyboardInterrupt):
+                timer.start()
+                run()
+            self.assertLess(time.monotonic() - start, 10)
+
+    def test_wrong_functions(self):
+        class Neither:
+            def __bool__(self):
+                raise ValueError("neither true nor false")
+
+        for shouldStop, error in [(1, TypeError), (lambda x: False, TypeError),
+                                  (lambda: 1 / 0, ZeroDivisionError), (Neither, ValueError)]:
+            for run in self.RUNS:
+                with self.assertRaises(error):
+                    run(shouldStop=shouldStop)
+
+    def test_end_of_the_program(self):
+        # Python shuts down while a thread is still at work, and that asks whether to stop.
+        program = """
+import adelaide, sys, threading, time
+class Slow:
+    sleep = time.sleep
+    def __del__(self): self.sleep(0.4)
+sys.slow = Slow()
+boundary = adelaide.Mesh1D([(0, 0), (1, 0), (0, 1)], [(0, 1), (1, 2), (2, 0)])
+threading.Thread(target=adelaide.triangulate, args=[boundary, 0.0005], daemon=True).start()
+time.sleep(0.2)
+"""
+        end = subprocess.run([sys.executable, "-c", program], stderr=subprocess.PIPE, text=True,
+                             timeout=30)
+        self.assertEqual((end.returncode, end.stderr), (0, ""))
 
 
 class Arrays(unittest.TestCase):
