@@ -492,14 +492,14 @@ Domain enclose(const std::vector<Vec2>& points, std::vector<Segment> segments, I
         const Vec2 a = points[s.a], b = points[s.b];
         low = {std::min({low.x, a.x, b.x}), std::min({low.y, a.y, b.y})};
         high = {std::max({high.x, a.x, b.x}), std::max({high.y, a.y, b.y})};
-        area += s.w * cross(a - start, b - start);
+        area += s.side * cross(a - start, b - start);
     }
     const Vec2 size = high - low;
     if (!(size.x > 0 && size.y > 0))
         throw Error(ErrorCode::WrongLoops, "the boundary encloses no area");
     Vec2 scale{powerOf2(1 / size.x), powerOf2(1 / size.y)};
     // If they run clockwise, the triangles are to face the other side of the surface.
-    if (rule == Interior::Left && area < 0) scale.x = -scale.x;
+    if (rule == Interior::Oriented && area < 0) scale.x = -scale.x;
 
     std::vector<Vec2> flat;
     std::vector<Point3> places;
@@ -561,7 +561,7 @@ std::vector<Probe> probesIn(const Cdt& mesh)
 Region regionOf(Part part, const std::vector<Place>& places)
 {
     divideAtPoles(part);
-    Domain domain = enclose(part.points, part.segments, Interior::Left);
+    Domain domain = enclose(part.points, part.segments, Interior::Oriented);
     Region region{{std::move(domain.mesh), {}, {}}, {}, {}, part.width, part.height, part.noise};
     Cdt& mesh = region.mesh.flat;
 
@@ -816,7 +816,7 @@ TriMesh join(const std::vector<SurfaceMesh>& meshes, const std::vector<Place>& p
         }
         std::vector<Border> sides;
         for (const Segment& s : mesh.flat.S)
-            sides.push_back({{vertex[s.a], vertex[s.b], s.edge, s.w}});
+            sides.push_back({{vertex[s.a], vertex[s.b], s.edge, s.side}});
         for (int t = 0; t < int(mesh.flat.T.size()); ++t) {
             if (mesh.poleSideOf(t) != NONE) continue;
             const Triangle& tri = mesh.flat.T[t];
@@ -832,29 +832,29 @@ TriMesh join(const std::vector<SurfaceMesh>& meshes, const std::vector<Place>& p
                 (isLeft ? side.s.matLeft : side.s.matRight) = tri.mat;
             }
         }
-        for (Border side : sides) {
-            if (!side.left && !side.right) continue;
+        for (Border own : sides) {
+            if (!own.left && !own.right) continue;
             // If another one is in the same place, the two are one, unless both have triangles on
             // the same side.
-            std::vector<Border>& others = borders[std::minmax(side.s.a, side.s.b)];
+            std::vector<Border>& others = borders[std::minmax(own.s.a, own.s.b)];
             const auto isTwin = [&](Border& other) {
-                if (other.s.a != side.s.a) { // look at it in the same direction
-                    std::swap(side.s.a, side.s.b);
-                    std::swap(side.s.matLeft, side.s.matRight);
-                    std::swap(side.left, side.right);
-                    side.s.w = -side.s.w;
+                if (other.s.a != own.s.a) { // look at it in the same direction
+                    std::swap(own.s.a, own.s.b);
+                    std::swap(own.s.matLeft, own.s.matRight);
+                    std::swap(own.left, own.right);
+                    own.s.side = -own.s.side;
                 }
-                return !(side.left && other.left) && !(side.right && other.right);
+                return !(own.left && other.left) && !(own.right && other.right);
             };
             const auto twin = std::find_if(others.begin(), others.end(), isTwin);
             if (twin == others.end()) {
-                others.push_back(side);
+                others.push_back(own);
                 continue;
             }
-            twin->s.w += side.s.w;
-            (side.left ? twin->s.matLeft : twin->s.matRight) =
-                side.left ? side.s.matLeft : side.s.matRight;
-            (side.left ? twin->left : twin->right) = true;
+            twin->s.side += own.s.side;
+            (own.left ? twin->s.matLeft : twin->s.matRight) =
+                own.left ? own.s.matLeft : own.s.matRight;
+            (own.left ? twin->left : twin->right) = true;
         }
     }
     for (const auto& [ends, sides] : borders)

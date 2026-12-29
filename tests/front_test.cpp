@@ -16,7 +16,7 @@ Cdt start(const Mesh1D& boundary)
     std::vector<Vec2> points;
     for (const Point3& p : boundary.points) points.push_back({p.x, p.y});
     Cdt mesh(points, boundary.segments);
-    mesh.carve(Interior::Left);
+    mesh.carve(Interior::Oriented);
     return mesh;
 }
 

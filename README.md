@@ -73,7 +73,7 @@ The function can be a formula, a spline, or a call to your own CAD kernel. Edges
 
 - **The boundary** is a 1D mesh with points `{u, v}`. It can have holes, lines inside and materials, like any other one. Segments that are too long are cut into pieces.
 - **Sides that meet in space are joined**, so the torus is a closed mesh. This works for several patches as well: `adelaide::triangulate({wall, top, bottom}, h)`. A side can also be a single point, like the poles of a sphere.
-- **The surface has to be smooth.** Where it has a crease, let the sides of two patches meet, or put a line inside the boundary (`w = 0`).
+- **The surface has to be smooth.** Where it has a crease, let the sides of two patches meet, or put a line inside the boundary (`side = 0`).
 - **Derivatives** are not needed. But if the function returns them too, as a `SurfacePoint{p, du, dv}`, it is called only about 4 times per triangle instead of 10.
 
 [tank.cpp](examples/tank.cpp) makes the first picture out of three functions.
@@ -103,7 +103,7 @@ const adelaide::TetMesh solid = adelaide::tetrahedralize(adelaide::triangulate(s
 - **The surface is kept.** No point of it moves, and no point is added to it. So its triangles should have good shapes and edges of about `h`. `splitLongEdges` makes a coarse surface finer. The new points are on the old triangles.
 - **Beside the surface**, edges are as long as those on it. From there on they get longer or shorter, until they are as long as `h`.
 - **Cavities** are closed surfaces, too. All triangles face away from the solid. If yours have no such direction, set `Options::interior` to `Interior::EvenOdd`.
-- **Walls inside** divide a solid into [materials](#materials), or the tetrahedra just follow them (`w = 0`). They may end anywhere. Points without triangles are allowed, too.
+- **Walls inside** divide a solid into [materials](#materials), or the tetrahedra just follow them (`side = 0`). They may end anywhere. Points without triangles are allowed, too.
 
 ![A block with coated balls, and one that is fine around a small ball](docs/images/composite.svg)
 
@@ -158,7 +158,7 @@ In the same way, a mesh becomes fine at the interfaces between materials only:
 ```cpp
 std::vector<double> h = mesh.h;
 for (const adelaide::Segment& s : mesh.segments)
-    if (s.w == 0) h[s.a] = h[s.b] = 0.01;
+    if (s.side == 0) h[s.a] = h[s.b] = 0.01;
 mesh = adelaide::triangulate(faces, adelaide::interpolate(mesh, h));
 ```
 
@@ -170,8 +170,8 @@ mesh = adelaide::triangulate(faces, adelaide::interpolate(mesh, h));
 
 ```cpp
 // Interfaces are lines inside the domain.
-//                          a  b  edge  w  matLeft  matRight
-boundary.segments.push_back({4, 5, 0,    0, STEEL,   COPPER});
+//                          a  b  edge  side  matLeft  matRight
+boundary.segments.push_back({4, 5, 0,    0,    STEEL,   COPPER});
 
 // Or every region has a loop of its own, counter-clockwise. The side that two regions
 // share is used twice, in opposite directions and with the same `edge`.
@@ -184,15 +184,15 @@ It is enough if one segment of a region names its material.
 In the surface of a **solid**, triangles do the same:
 
 ```cpp
-//                        a  b  c  face  w  matBehind  matFront
-surface.facets.push_back({4, 5, 6, 0,    0, STEEL,     COPPER});
+//                        a  b  c  face  side  matBehind  matFront
+surface.facets.push_back({4, 5, 6, 0,    0,    STEEL,     COPPER});
 
 // Or every part has its whole surface, and both use the triangles between them.
 surface.facets.push_back({4, 5, 6, 0, 1, STEEL});
 surface.facets.push_back({6, 5, 4, 0, 1, COPPER});
 ```
 
-The normal of a triangle points to its front, from where `a`, `b` and `c` are counter-clockwise. In a surface from `triangulate(shape, h)`, `face` is the number of the CAD face. So the triangles of a face between two solids are easy to find, and get `w = 0` and both materials.
+The normal of a triangle points to its front, from where `a`, `b` and `c` are counter-clockwise. In a surface from `triangulate(shape, h)`, `face` is the number of the CAD face. So the triangles of a face between two solids are easy to find, and get `side = 0` and both materials.
 
 For **CAD**, give each face its material:
 
@@ -211,7 +211,7 @@ For **other surfaces**, `Patch{surface, boundary, STEEL}` is the material where 
 | `points` | The points on the boundary and on lines inside, then the new ones. Those of a 1D mesh are unchanged and in the same order |
 | `triangles` | Three point indices each, counter-clockwise about the normal |
 | `matID` | The material of each triangle, 0 if you give none |
-| `segments` | The 1D mesh with the new point indices, and the materials on both sides. `w` is 0 on interfaces and where sides are joined. `edge` is your number, or for faces the index of the edge in `TopExp::MapShapes` |
+| `segments` | The 1D mesh with the new point indices, and the materials on both sides. `side` is 0 on interfaces and where sides are joined. `edge` is your number, or for faces the index of the edge in `TopExp::MapShapes` |
 | `source` | For each point its index in the 1D mesh, or -1 for a new one. For several patches the points of all boundaries are counted, one patch after the other |
 | `h` | For each point the edge length that was wanted there |
 
@@ -227,8 +227,8 @@ For **other surfaces**, `Patch{surface, boundary, STEEL}` is the material where 
 
 | `Options` | Default | |
 | --- | --- | --- |
-| `interior` | `Left` | `EvenOdd` ignores the direction of the segments, or of the triangles around a solid |
-| `normal` | from the input | Side of the plane that the triangles face. With `Left` it follows from the loops, and a value only checks them |
+| `interior` | `Oriented` | `EvenOdd` ignores the direction of the segments, or of the triangles around a solid |
+| `normal` | from the input | Side of the plane that the triangles face. With `Oriented` it follows from the loops, and a value only checks them |
 | `smoothingSweeps` | 3 | 0 turns smoothing off |
 | `planeTolerance` | 1e-3 | Allowed distance from the plane, in units of `h`, or of the domain if that is smaller. CAD faces that are farther from one plane count as curved |
 | `maxHalvings` | 20 | How often a piece of a CAD edge may be [halved](docs/algorithm.md#32-chords-that-cross) where `h` is too coarse for it, for example along thin layers |
@@ -240,7 +240,7 @@ CAD faces ignore the first two, since they have a direction, and a `Patch` ignor
 
 ### Errors
 
-Every error is an `adelaide::Error` with a message in `what()`, a `code()`, and in `edges()` the edges that it is about, or in `facets()` the triangles around a solid. What your own `h` throws is passed on, and too little memory is a `std::bad_alloc`.
+Every error is an `adelaide::Error` with a message in `what()` and a `code()`. `segments()` or, for solids, `facets()` are the indices of those that it is about. `edges()` are the numbers `edge` of these segments, or for CAD faces the indices of the edges. What your own `h` throws is passed on, and too little memory is a `std::bad_alloc`.
 
 | `ErrorCode` | |
 | --- | --- |
@@ -306,7 +306,7 @@ Names and meanings are those of C++, so all of the above applies. What is differ
 - `h` is a number, what `interpolate` returns, or a function. The function takes `x` and `y`, or `x`, `y` and `z`, or a point `p` with `p.x`, `p.y` and `p.z`.
 - The members of a mesh are read-only. `np.array` copies them, and `np.asarray` does not. Without NumPy they work like lists: `mesh.triangles[0]` is a tuple. What you give can be a list or an array.
 - Options are named arguments: `triangulate(boundary, h, interior="EvenOdd", maxGrowth=1.1)`.
-- `adelaide.Error` has a `code`, such as `"Crossing"`, `edges` and `facets`.
+- `adelaide.Error` has a `code`, such as `"Crossing"`, `segments`, `facets` and `edges`.
 - The function of a `Patch` returns `(x, y, z)`, or `((x, y, z), (xu, yu, zu), (xv, yv, zv))` with the derivatives.
 - CAD faces come from a BREP file of Open CASCADE. For faces in one plane, `sampleFaces` gives only the 1D mesh.
 

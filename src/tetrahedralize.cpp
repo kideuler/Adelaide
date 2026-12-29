@@ -131,7 +131,7 @@ const char* audit(const Skin& skin, const Tets& mesh, const std::vector<Region3>
     for (std::size_t g = 0; g < uses.size(); ++g) {
         const Facet& f = skin.facets[g];
         const auto [behind, front] = uses[g];
-        const bool isSolidBehind = f.w >= 0, isSolidInFront = f.w <= 0;
+        const bool isSolidBehind = f.side >= 0, isSolidInFront = f.side <= 0;
         if ((behind != NONE) != isSolidBehind || (front != NONE) != isSolidInFront)
             return "a triangle of the surface is missing";
         if ((behind != NONE && regions[behind].matID != f.matBehind) ||

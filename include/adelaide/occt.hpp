@@ -57,14 +57,12 @@ std::vector<MaterialFace> facesOf(const TopoDS_Shape& shape);
 /// point too. The direction in which a face uses an edge does not matter for the points on it, so
 /// faces that share an edge get the same ones if h is a number. A function may have to be lowered
 /// in one face because of what it is in there, see SizeField::maxGrowth: then use sampleFaces.
-/// halvings[e], if there, tells how often to halve the pieces of edge e.
-Mesh1D sampleFace(const TopoDS_Face& face, const SizeField& h,
-                  const std::vector<int>& halvings = {});
+Mesh1D sampleFace(const TopoDS_Face& face, const SizeField& h, const Options& options = {});
 
 /// The same for several faces, with their matID on both sides of the segments. They must be in one
-/// plane, else the error is NotPlanar. The maps are filled with the shapes of one face after the
-/// other.
+/// plane, see Options::planeTolerance, else the error is NotPlanar. The maps are filled with the
+/// shapes of one face after the other.
 Mesh1D sampleFaces(const std::vector<MaterialFace>& faces, const SizeField& h,
-                   const std::vector<int>& halvings = {});
+                   const Options& options = {});
 
 } // namespace adelaide

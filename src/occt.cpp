@@ -461,9 +461,6 @@ class Sampling {
 public:
     Sampling(const Domain& domain, const Sizes& sizes, const Range& range = {});
 
-    /// Halves all pieces of edge e, halvings[e] times.
-    void halve(const std::vector<int>& halvings);
-
     /// Halves pieces until all edges are apart. If maxHalvings are not enough for that, returns an
     /// edge that needs more, and what is in its way: another edge, or 0 for a vertex.
     std::vector<int> keepApart(int maxHalvings);
@@ -693,18 +690,6 @@ void Sampling::raise(int l, int level, std::vector<PointTree::Place>& added)
         for (int k = 0; k < line.pieces(); ++k)
             if (line.nodes[k].halvings < level) line.nodes[k].isCoarse = !(isDone = false);
         if (!isDone) halveCoarse(l, added);
-    }
-}
-
-void Sampling::halve(const std::vector<int>& halvings)
-{
-    std::vector<PointTree::Place> added;
-    for (int l = 0; l < int(lines_.size()); ++l) {
-        const int number = lines_[l].number();
-        if (number >= int(halvings.size()) || halvings[number] <= 0) continue;
-        if (std::ldexp(lines_[l].pieces(), halvings[number]) > detail::MAX_PIECES)
-            failTooManyPieces(number);
-        raise(l, halvings[number], added);
     }
 }
 
@@ -1084,7 +1069,7 @@ void nameMaterials(std::vector<Segment>& segments, const std::vector<MaterialFac
 
 Options onThisSide(const Domain& domain, Options options)
 {
-    options.interior = Interior::Left;
+    options.interior = Interior::Oriented;
     options.normal = domain.normal;
     return options;
 }
@@ -1179,10 +1164,10 @@ TriMesh fillPlane(const std::vector<MaterialFace>& faces, const SizeField& h,
         nameMaterials(mesh.segments, faces);
         for (int& mat : mesh.matID) nameMaterial(mat, faces);
         return mesh;
-    } catch (const Error& e) {
+    } catch (const Error& e) { // its segments are ours, and nobody else knows them
         if (e.code() != ErrorCode::Crossing && e.code() != ErrorCode::WrongLoops &&
             e.code() != ErrorCode::WrongMaterials)
-            throw;
+            throw Error(e.code(), e.what(), e.edges());
         throw explain(e.code(), e.edges(), faces.size() > 1);
     }
 }
@@ -1207,29 +1192,27 @@ std::vector<MaterialFace> turnedAlike(std::vector<MaterialFace> faces, const Siz
 
 } // namespace
 
-Mesh1D sampleFace(const TopoDS_Face& face, const SizeField& h, const std::vector<int>& halvings)
+Mesh1D sampleFace(const TopoDS_Face& face, const SizeField& h, const Options& options)
 {
     return guarded([&] {
+        detail::validate(options);
         requireSurface(face);
-        Sizes sizes = limitSizes({{face, 0}}, h, {});
+        Sizes sizes = limitSizes({{face, 0}}, h, options);
         const Domain domain = collect({face}, {false}, sizes);
-        Sampling sampling = sample(domain, sizes, {});
-        sampling.halve(halvings);
-        Mesh1D mesh = sampling.mesh();
+        Mesh1D mesh = sample(domain, sizes, options).mesh();
         nameMaterials(mesh.segments, {{face, 0}});
         return mesh;
     });
 }
 
 Mesh1D sampleFaces(const std::vector<MaterialFace>& faces, const SizeField& h,
-                   const std::vector<int>& halvings)
+                   const Options& options)
 {
     return guarded([&] {
-        Sizes sizes = limitSizes(faces, h, {});
-        const Domain domain = collect(faces, sizes, Options().planeTolerance, true);
-        Sampling sampling = sample(domain, sizes, {});
-        sampling.halve(halvings);
-        Mesh1D mesh = sampling.mesh();
+        detail::validate(options);
+        Sizes sizes = limitSizes(faces, h, options);
+        const Domain domain = collect(faces, sizes, options.planeTolerance, true);
+        Mesh1D mesh = sample(domain, sizes, options).mesh();
         nameMaterials(mesh.segments, faces);
         return mesh;
     });

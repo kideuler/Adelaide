@@ -184,7 +184,7 @@ TEST(Triangulate, LinesAndPointsInside)
     checkMesh(boundary, mesh, 1, 1);
     double inner[2] = {0, 0};
     for (const Segment& s : mesh.segments) {
-        if (s.w != 0) continue;
+        if (s.side != 0) continue;
         ASSERT_TRUE(s.edge == 5 || s.edge == 6);
         inner[s.edge - 5] += length(mesh.points[s.a], mesh.points[s.b]);
     }
@@ -216,7 +216,7 @@ TEST(Triangulate, HoleTiedToTheOutlineByASlit)
     const TriMesh mesh = triangulate(boundary, 0.25);
     checkMesh(boundary, mesh, 8, 0);
     EXPECT_EQ(std::count_if(mesh.segments.begin(), mesh.segments.end(),
-                            [](Segment s) { return s.w == 0; }),
+                            [](Segment s) { return s.side == 0; }),
               6);
 }
 
@@ -228,7 +228,7 @@ TEST(Triangulate, RegionsThatShareASide)
     checkMesh(boundary, mesh, 2, 1);
     int common = 0;
     for (const Segment& s : mesh.segments)
-        if (s.w == 0) {
+        if (s.side == 0) {
             EXPECT_EQ(mesh.points[s.a].x, 1);
             ++common;
         }
@@ -408,7 +408,7 @@ TEST(TriangulateErrors, InvalidInput)
     bad.points[1].y = nan;
     EXPECT_EQ(errorOf(bad, 0.5), ErrorCode::InvalidInput);
     bad = good;
-    bad.segments[0].w = 2;
+    bad.segments[0].side = 2;
     EXPECT_EQ(errorOf(bad, 0.5), ErrorCode::InvalidInput);
 
     const auto smaller = [](Point3 p) { return 0.1 + 0.1 * p.x; };
@@ -430,6 +430,58 @@ TEST(TriangulateErrors, OpenBoundary)
     Options options;
     options.interior = Interior::EvenOdd;
     EXPECT_EQ(errorOf(open, 0.5, options), ErrorCode::OpenBoundary);
+}
+
+TEST(TriangulateErrors, SegmentsThatTheyAreAbout)
+{
+    // Segment k has the number 100 + k.
+    const auto check = [](Mesh1D boundary, const std::set<int>& segments, const auto& run) {
+        for (std::size_t k = 0; k < boundary.segments.size(); ++k)
+            boundary.segments[k].edge = 100 + int(k);
+        try {
+            run(boundary);
+            ADD_FAILURE() << "nothing was thrown";
+        } catch (const Error& e) {
+            EXPECT_EQ(std::set<int>(e.segments().begin(), e.segments().end()), segments)
+                << e.what();
+            checkSegments(e, boundary.segments);
+        }
+    };
+    const auto mesh = [](const Mesh1D& boundary) { triangulate(boundary, 1); };
+    const Mesh1D good = loops({box(0, 0, 4, 4)}, 4);
+    Mesh1D bad = good;
+    bad.segments[2].b = 4;
+    check(bad, {2}, mesh);
+    bad = good;
+    bad.segments[1].side = -2;
+    check(bad, {1}, mesh);
+
+    bad = good;
+    bad.segments.erase(bad.segments.begin() + 2); // now 1 and 2 do not meet
+    check(bad, {1}, mesh);
+    addInterface(bad, {{4, 4}, {2, 2}}, 0, 0); // that is allowed to end there
+    check(bad, {1}, mesh);
+    bad = good;
+    bad.segments[3].side = -1;
+    check(bad, {0, 3}, mesh);
+
+    // A line that is cut in two by a point, and one that crosses its second part.
+    bad = good;
+    addInterface(bad, {{1, 1}, {3, 3}}, 0, 0);
+    addInterface(bad, {{2.2, 2.8}, {2.8, 2.2}}, 0, 0);
+    bad.points.push_back({2, 2});
+    check(bad, {4, 5}, mesh);
+    std::swap(bad.segments[4], bad.segments[1]);
+    check(bad, {1, 5}, mesh);
+    bad = good;
+    bad.points.push_back({2, 0}); // on segment 0
+    bad.points.push_back({3, 0});
+    bad.segments.push_back({4, 5, 0, 0});
+    check(bad, {0, 4}, mesh);
+
+    // The one that is too long is not the first.
+    bad = loops({box(0, 0, 1e-8, 1)}, 1);
+    check(bad, {1}, [](const Mesh1D& boundary) { splitLongSegments(boundary, 5e-8); });
 }
 
 TEST(TriangulateErrors, NotPlanar)

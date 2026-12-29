@@ -47,6 +47,7 @@ struct Part {
     std::vector<Vec2> points;
     std::vector<int> places; ///< for each point the number of its place
     std::vector<Segment> segments;
+    std::vector<int> given;     ///< for each segment its number for the caller, if that matters
     std::vector<bool> isAtPole; ///< for each segment whether all of it is in one place in space
     int matID = 0;              ///< the material where the segments name none
     /// The box around it is divided in so many parts at least to see what the surface is like.
@@ -65,7 +66,8 @@ struct Region {
     double width, height, noise; ///< see Part
 };
 
-/// Throws an Error if its segments do not enclose a domain. w tells on which side of them it is.
+/// Throws an Error if its segments do not enclose a domain. Segment::side tells where that is, and
+/// Error::segments() are indices in part.segments.
 Region regionOf(Part part, const std::vector<Place>& places);
 /// The area of the surface there, about.
 double areaOf(const Region& region);

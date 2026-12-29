@@ -120,7 +120,7 @@ Error explain(const Error& e, int face, bool areSeveral)
     else if (e.code() == ErrorCode::WrongLoops || e.code() == ErrorCode::OpenBoundary)
         what += "the wires do not enclose a domain";
     else
-        return areSeveral ? Error(e.code(), what + e.what(), e.edges()) : e;
+        return {e.code(), what + e.what(), e.edges()};
     what += " in the (u, v) plane of the surface";
     if (e.code() == ErrorCode::WrongLoops && !e.edges().empty())
         what += ": the one with " + nameOf(e.edges()[0]) +
@@ -134,8 +134,8 @@ double areaOf(const Part& part)
 {
     double area = 0;
     for (const Segment& s : part.segments)
-        area +=
-            0.5 * s.w * cross(part.points[s.a] - part.points[0], part.points[s.b] - part.points[0]);
+        area += 0.5 * s.side *
+                cross(part.points[s.a] - part.points[0], part.points[s.b] - part.points[0]);
     return area;
 }
 
@@ -156,7 +156,7 @@ private:
     /// An edge as a face uses it. At a pole it is a straight line, else a curve.
     struct Use {
         int edge = 0;           ///< its number, or 0 if the face has none at a pole
-        int w = 0;              ///< 1 if the face is on its left, -1 on its right, 0 on both sides
+        int side = 0;           ///< 1 if the face is on its left, -1 on its right, 0 on both sides
         int start = 0, end = 0; ///< points of the face
         opencascade::handle<Geom2d_Curve> curve;
         double first = 0, last = 0;         ///< parameters where the edge starts and ends
@@ -418,19 +418,20 @@ void Shell::addFace(const MaterialFace& f, const Cuts& cuts)
         if (orientation == TopAbs_EXTERNAL) continue;
         Use use;
         use.edge = edges_.FindIndex(edge);
-        use.w = orientation == TopAbs_FORWARD ? 1 : orientation == TopAbs_REVERSED ? -1 : 0;
+        use.side = orientation == TopAbs_FORWARD ? 1 : orientation == TopAbs_REVERSED ? -1 : 0;
         // Only a seam has two curves, one for each direction. On a Moebius strip both uses have the
         // same direction.
         TopoDS_Edge way = edge;
         if (BRep_Tool::IsClosed(edge, shape)) {
             for (const Use& other : face.uses)
-                if (other.edge == use.edge && other.w == use.w) way = TopoDS::Edge(edge.Reversed());
+                if (other.edge == use.edge && other.side == use.side)
+                    way = TopoDS::Edge(edge.Reversed());
         } else {
             const auto known =
                 std::find_if(face.uses.begin(), face.uses.end(),
                              [&](const Use& other) { return other.edge == use.edge; });
             if (known != face.uses.end()) {
-                known->w += use.w;
+                known->side += use.side;
                 continue;
             }
         }
@@ -504,8 +505,8 @@ void Shell::closeGaps(Face& face) const
 {
     std::vector<int> balance(face.points.size(), 0);
     for (const Use& use : face.uses) {
-        balance[use.start] += use.w;
-        balance[use.end] -= use.w;
+        balance[use.start] += use.side;
+        balance[use.end] -= use.side;
     }
     for (std::size_t a = 0; a < balance.size(); ++a)
         for (std::size_t b = 0; b < balance.size() && balance[a] < 0; ++b) {
@@ -527,7 +528,7 @@ void Shell::closeGaps(Face& face) const
                 }
             } else if (away <= std::min(10 * tolerance, 0.02 * h)) {
                 Use use;
-                use.w = 1;
+                use.side = 1;
                 use.start = int(a);
                 use.end = int(b);
                 use.isStraight = use.isAtPole = true;
@@ -630,7 +631,7 @@ Shell::Polygon Shell::polygonOf(const Face& face, const Cuts& cuts) const
     part.height = face.height;
     for (int k = 0; k < int(face.uses.size()); ++k) {
         const Use& use = face.uses[k];
-        Segment segment{use.start, use.end, use.edge, use.w};
+        Segment segment{use.start, use.end, use.edge, use.side};
         const std::vector<Node>& nodes = cuts.nodes[use.edge];
         for (int i = 1; i + 1 < int(nodes.size()) && !use.isAtPole; ++i) {
             segment.b = int(part.points.size());

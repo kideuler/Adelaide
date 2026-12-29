@@ -131,8 +131,8 @@ TriMesh checkFaces(const Faces& faces, const SizeField& h, int euler, double are
         double sumOfLengths = 0;
         for (const Segment& s : chain) {
             std::multiset<int> mats;
-            if (s.w >= 0) mats.insert(s.matLeft);
-            if (s.w <= 0) mats.insert(s.matRight);
+            if (s.side >= 0) mats.insert(s.matLeft);
+            if (s.side <= 0) mats.insert(s.matRight);
             EXPECT_EQ(mats, materials.at(id));
             ++ends[s.a];
             ++ends[s.b];
@@ -249,7 +249,7 @@ TEST(Faces, ThinLayerAroundAFibre)
                                          {disk(0, 0, 1, start), 3}});
             const TriMesh mesh = checkFaces(faces, 0.5, 1, 0.3);
             for (const Segment& s : mesh.segments)
-                if (s.w == 0) {
+                if (s.side == 0) {
                     const std::set<int> sides{s.matLeft, s.matRight};
                     const Point3 a = mesh.points[s.a];
                     EXPECT_NEAR(std::hypot(a.x, a.y), 1 + (sides.count(1) ? thickness : 0), 1e-9);
@@ -328,8 +328,8 @@ TEST(Faces, ZigzagInterface)
         EXPECT_NEAR(areas(mesh).at(2), 0.9375, 1e-9);
         for (const gp_Pnt& c : corners) {
             const auto isThere = [&](const Segment& s) {
-                return s.w == 0 && (length(mesh.points[s.a], {c.X(), c.Y(), 0}) < 1e-12 ||
-                                    length(mesh.points[s.b], {c.X(), c.Y(), 0}) < 1e-12);
+                return s.side == 0 && (length(mesh.points[s.a], {c.X(), c.Y(), 0}) < 1e-12 ||
+                                       length(mesh.points[s.b], {c.X(), c.Y(), 0}) < 1e-12);
             };
             EXPECT_TRUE(std::any_of(mesh.segments.begin(), mesh.segments.end(), isThere));
         }
@@ -375,7 +375,7 @@ TEST(Faces, SeveralWithTheSameMaterial)
             flatten({{rectangleFace(0, 0, 1, 1), mat}, {rectangleFace(1, 0, 2, 1), mat}});
         const TriMesh mesh = checkFaces(faces, 0.1, 1);
         int between = 0;
-        for (const Segment& s : mesh.segments) between += s.w == 0;
+        for (const Segment& s : mesh.segments) between += s.side == 0;
         EXPECT_EQ(between, 10);
     }
 }
@@ -505,7 +505,7 @@ TEST(Faces, SampleFacesGivesTheSameMesh)
         const Mesh1D boundary = sampleFaces(faces, h);
         for (const Segment& s : boundary.segments) {
             const std::pair<int, int> sides = std::minmax(s.matLeft, s.matRight);
-            EXPECT_EQ(sides, s.w == 0 ? std::pair(3, 5) : std::pair(0, 3));
+            EXPECT_EQ(sides, s.side == 0 ? std::pair(3, 5) : std::pair(0, 3));
         }
         const TriMesh mesh = triangulate(boundary, h), direct = triangulate(faces, h);
         checkConformity(boundary, direct);

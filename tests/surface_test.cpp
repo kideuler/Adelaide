@@ -367,7 +367,7 @@ TEST(Surfaces, OutputTellsWherePointsAndSegmentsComeFrom)
         const bool isSide = s.edge == 2 || s.edge == 4;
         EXPECT_EQ(std::min(s.matLeft, s.matRight), isSide ? 4 : 0);
         EXPECT_GE(std::max(s.matLeft, s.matRight), isSide ? 5 : 4);
-        EXPECT_EQ(s.w == 0, isSide);
+        EXPECT_EQ(s.side == 0, isSide);
     }
     EXPECT_EQ(count[1] + count[3], 2 * 2 * 11); // pi / 0.3
     EXPECT_EQ(count[2] + count[4], 2 * 7);

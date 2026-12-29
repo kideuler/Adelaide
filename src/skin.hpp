@@ -20,6 +20,8 @@ struct Skin {
     /// For messages. They use the numbers that the caller knows.
     std::string nameOfPoint(int v) const;
     std::string nameOfFacet(int g) const;
+    /// Throws an error that is about these facets.
+    [[noreturn]] void fail(ErrorCode code, const std::string& what, std::vector<int> about) const;
 };
 
 /// Throws InvalidInput if a number is wrong.

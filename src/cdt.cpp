@@ -21,7 +21,7 @@ double distance(Vec2 a, Vec2 b) { return std::sqrt(dot(b - a, b - a)); }
 /// The same segment in the direction from a, which is one of its ends.
 Segment startingAt(int a, const Segment& s)
 {
-    return s.a == a ? s : Segment{s.b, s.a, s.edge, -s.w, s.matRight, s.matLeft};
+    return s.a == a ? s : Segment{s.b, s.a, s.edge, -s.side, s.matRight, s.matLeft};
 }
 
 /// Position of cell (x, y) along a Hilbert curve through a 2^16 x 2^16 grid.
@@ -105,9 +105,10 @@ std::vector<int> insertionOrder(const std::vector<Vec2>& points)
 
 Cdt::Cdt(std::vector<Vec2> points, std::vector<Segment> segments, double tolerance,
          bool zeroIsOutside)
-    : P(std::move(points)), S(std::move(segments)), tolerance_(tolerance),
+    : P(std::move(points)), S(std::move(segments)), given(S.size()), tolerance_(tolerance),
       zeroIsOutside_(zeroIsOutside)
 {
+    std::iota(given.begin(), given.end(), 0);
     Bounds box(P.at(0));
     for (const Vec2& p : P) box.add(p);
     const std::vector<int> order = insertionOrder(P);
@@ -200,6 +201,7 @@ Cdt::Cdt(std::vector<Vec2> chain)
             plant(i, 0);
             for (const int end : {a, b}) {
                 S.push_back({i, end});
+                given.push_back(NONE);
                 recover(int(S.size()) - 1);
             }
             remove(findEdge(a, b).t);
@@ -443,13 +445,13 @@ void Cdt::mergeSegments(int old, int s)
 {
     Segment& into = S[old];
     const Segment from = startingAt(into.a, S[s]);
-    into.w += from.w;
+    into.side += from.side;
     const auto merge = [&](int& mat, int other) {
         if (mat != 0 && other != 0 && mat != other)
-            throw Error(ErrorCode::WrongMaterials,
-                        name(old) + " has both material " + std::to_string(mat) + " and " +
-                            std::to_string(other) + " on one side",
-                        {into.edge});
+            fail(ErrorCode::WrongMaterials,
+                 name(old) + " has both material " + std::to_string(mat) + " and " +
+                     std::to_string(other) + " on one side",
+                 {old, s});
         if (mat == 0) mat = other;
     };
     merge(into.matLeft, from.matLeft);
@@ -525,7 +527,7 @@ void Cdt::joinLayers()
         std::map<int, Sides> materials;
         for (const int s : there) {
             const Segment turned = startingAt(joined.a, S[s]);
-            joined.w += turned.w;
+            joined.side += turned.side;
             materials[turned.matRight].left.push_back(s);
             materials[turned.matLeft].right.push_back(s);
         }
@@ -538,7 +540,7 @@ void Cdt::joinLayers()
             if (left.empty() || right.empty() || (left.size() == 1 && left == right)) continue;
             besideLayers.insert(left.begin(), left.end());
             besideLayers.insert(right.begin(), right.end());
-            layers_.push_back({first, mat, {S[left[0]].edge, S[right[0]].edge}});
+            layers_.push_back({first, mat, {left[0], right[0]}});
         }
         for (const int s : there)
             if (s != first && besideLayers.count(s) + besideLayers.count(first) < 2)
@@ -559,6 +561,7 @@ bool Cdt::recover(int s)
 
     const auto splitAt = [&](int m) {
         S.push_back(S[s]);
+        given.push_back(given[s]);
         if (S[s].a == a)
             S[s].b = S.back().a = m;
         else
@@ -774,17 +777,17 @@ void Cdt::carve(Interior rule)
             wind[u] = wind[t];
             if (s != NONE) {
                 if (rule == Interior::EvenOdd)
-                    wind[u] ^= S[s].w & 1;
+                    wind[u] ^= S[s].side & 1;
                 else
-                    wind[u] += S[s].a == T[t].v[next(i)] ? -S[s].w : S[s].w;
+                    wind[u] += S[s].a == T[t].v[next(i)] ? -S[s].side : S[s].side;
             }
             if (wind[u] != 0 && wind[u] != 1)
-                throw Error(ErrorCode::WrongLoops,
-                            "the loops do not enclose a domain: " + name(s) +
-                                (wind[u] < 0 ? " runs the wrong way or lies outside the others"
-                                             : " runs the same way as a loop around it (with w = 0 "
-                                               "it would be an interface)"),
-                            {S[s].edge});
+                fail(ErrorCode::WrongLoops,
+                     "the loops do not enclose a domain: " + name(s) +
+                         (wind[u] < 0 ? " runs the wrong way or lies outside the others"
+                                      : " runs the same way as a loop around it (with side = 0 it "
+                                        "would be an interface)"),
+                     {s});
             stack.push_back(u);
         }
     }
@@ -808,10 +811,10 @@ void Cdt::carve(Interior rule)
             if (tri.s[i] == NONE) continue;
             Segment& s = S[tri.s[i]];
             if (rule == Interior::EvenOdd) { // now the direction is known
-                if (s.w & 1)
+                if (s.side & 1)
                     s = {tri.v[next(i)], tri.v[prev(i)], s.edge, 1};
                 else
-                    s.w = 0;
+                    s.side = 0;
             }
             (s.a == tri.v[next(i)] ? s.matLeft : s.matRight) = tri.mat;
         }
@@ -847,7 +850,7 @@ void Cdt::rebuild()
     }
 
     Cdt fresh(std::move(points), std::move(lines));
-    fresh.carve(Interior::Left);
+    fresh.carve(Interior::Oriented);
     T = std::move(fresh.T);
     for (Triangle& t : T)
         for (int i = 0; i < 3; ++i) {
@@ -881,16 +884,16 @@ void Cdt::spreadMaterials(const std::vector<int>& wind)
                 const int named = S[s].a == t.v[next(i)] ? S[s].matLeft : S[s].matRight;
                 if (named == 0 || named == mat) continue;
                 if (wind[first] == 0)
-                    throw Error(ErrorCode::WrongMaterials,
-                                name(s) + " has material " + std::to_string(named) +
-                                    " on a side that is outside the domain",
-                                {S[s].edge});
+                    fail(ErrorCode::WrongMaterials,
+                         name(s) + " has material " + std::to_string(named) +
+                             " on a side that is outside the domain",
+                         {s});
                 if (mat != 0)
-                    throw Error(ErrorCode::WrongMaterials,
-                                "no segments separate material " + std::to_string(mat) + " at " +
-                                    name(source) + " from material " + std::to_string(named) +
-                                    " at " + name(s),
-                                {S[source].edge, S[s].edge});
+                    fail(ErrorCode::WrongMaterials,
+                         "no segments separate material " + std::to_string(mat) + " at " +
+                             name(source) + " from material " + std::to_string(named) + " at " +
+                             name(s),
+                         {source, s});
                 mat = named;
                 source = s;
             }
@@ -915,13 +918,13 @@ void Cdt::requireLayers(const std::vector<int>& wind) const
     std::vector<int> found;
     std::vector<bool> isFound(layers_.size(), false);
     for (int k = 0; k < int(layers_.size()); ++k) {
-        const auto& [s, mat, edges] = layers_[k];
+        const auto& [s, mat, sides] = layers_[k];
         for (const int v : {S[s].a, S[s].b}) at[{v, mat}].push_back(k);
         isFound[k] = isAt(S[s].a, mat) || isAt(S[s].b, mat);
         if (isFound[k]) found.push_back(k);
     }
     for (std::size_t i = 0; i < found.size(); ++i) {
-        const auto [s, mat, edges] = layers_[found[i]];
+        const auto [s, mat, sides] = layers_[found[i]];
         for (const int v : {S[s].a, S[s].b})
             for (const int k : at[{v, mat}]) {
                 if (!isFound[k]) found.push_back(k);
@@ -930,18 +933,30 @@ void Cdt::requireLayers(const std::vector<int>& wind) const
     }
     const auto lost = std::find(isFound.begin(), isFound.end(), false) - isFound.begin();
     if (lost == std::ptrdiff_t(layers_.size())) return;
-    const auto [s, mat, edges] = layers_[lost];
-    throw Error(ErrorCode::Crossing,
-                name(s) + " covers another one of edge " +
-                    std::to_string(edges[edges[0] == S[s].edge]) + ": there is nothing left of " +
-                    (mat != 0 ? "material " + std::to_string(mat) : "the gap") + " between them",
-                {edges[0], edges[1]});
+    const auto [s, mat, sides] = layers_[lost];
+    const int other = sides[S[sides[0]].edge == S[s].edge];
+    fail(ErrorCode::Crossing,
+         name(s) + " covers another one of edge " + std::to_string(S[other].edge) +
+             ": there is nothing left of " +
+             (mat != 0 ? "material " + std::to_string(mat) : "the gap") + " between them",
+         {sides[0], sides[1]});
 }
 
 std::string Cdt::name(int s) const
 {
     return "segment " + std::to_string(S[s].a) + "-" + std::to_string(S[s].b) + " (edge " +
            std::to_string(S[s].edge) + ")";
+}
+
+/// Throws an error that is about these segments.
+void Cdt::fail(ErrorCode code, const std::string& what, std::vector<int> segments) const
+{
+    std::vector<int> edges;
+    for (int& s : segments) {
+        edges.push_back(S[s].edge);
+        s = given[s];
+    }
+    throw Error(code, what, std::move(edges), std::move(segments));
 }
 
 /// Whether the inner parts of two segments have a point in common, or they cover each other.
@@ -976,10 +991,10 @@ void Cdt::reportCrossings()
     std::sort(crossings_.begin(), crossings_.end());
     crossings_.erase(std::unique(crossings_.begin(), crossings_.end()), crossings_.end());
 
-    std::vector<int> edges;
+    std::vector<int> segments;
     for (const auto& [s1, s2] : crossings_) {
-        edges.push_back(S[s1].edge);
-        edges.push_back(S[s2].edge);
+        segments.push_back(s1);
+        segments.push_back(s2);
     }
     const auto [first, second] = crossings_[0];
     std::string what = name(first) + " crosses " + name(second);
@@ -989,7 +1004,7 @@ void Cdt::reportCrossings()
     if (crossings_.size() > 1)
         what += "; there are " + std::to_string(crossings_.size() - 1) + " more such pairs";
     if (crossings_.size() >= MANY_CROSSINGS) what += ", or even more";
-    throw Error(ErrorCode::Crossing, what, std::move(edges));
+    fail(ErrorCode::Crossing, what, std::move(segments));
 }
 
 } // namespace adelaide::detail

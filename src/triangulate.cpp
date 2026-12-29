@@ -82,9 +82,9 @@ Frame fitPlane(const Mesh1D& mesh, const std::vector<double>& h, const Options& 
     if (norm(wanted) > 0 && std::abs(dot(unit(normal), wanted)) < 1e-3)
         throw Error(ErrorCode::InvalidInput, "Options::normal lies in the plane of the mesh");
     Point3 area; // the way the loops run
-    if (options.interior == Interior::Left)
+    if (options.interior == Interior::Oriented)
         for (const Segment& s : mesh.segments)
-            area = area + 0.5 * s.w * cross(points[s.a] - start, points[s.b] - start);
+            area = area + 0.5 * s.side * cross(points[s.a] - start, points[s.b] - start);
     if (norm(area) > tiny) {
         if (dot(area, wanted) < 0)
             throw Error(ErrorCode::WrongLoops, "the loops run the wrong way about the normal");
@@ -152,13 +152,13 @@ Domain enclose(const Mesh1D& boundary, const Sizes& sizes, const Options& option
 {
     validate(boundary);
     detail::validate(options);
-    if (sizes.isUniform() && options.interior == Interior::Left) {
+    if (sizes.isUniform() && options.interior == Interior::Oriented) {
         // If h is far too small, there may be millions of segments. Then this saves a long wait.
         Point3 area;
         const Point3 start = boundary.points[boundary.segments[0].a];
         for (const Segment& s : boundary.segments)
             area = area +
-                   0.5 * s.w * cross(boundary.points[s.a] - start, boundary.points[s.b] - start);
+                   0.5 * s.side * cross(boundary.points[s.a] - start, boundary.points[s.b] - start);
         requireFew(countTriangles(norm(area), sizes({})));
     }
     // A point without segments may be outside, where nobody has to know the size.
@@ -233,7 +233,8 @@ Mesh1D detail::cutSegments(const Mesh1D& boundary, const Sizes& sizes,
         throw Error(ErrorCode::InvalidInput, "h is too small: the boundary would have about " +
                                                  rounded(expected) + " segments");
 
-    for (const Segment& s : boundary.segments) {
+    for (int index = 0; index < int(boundary.segments.size()); ++index) {
+        const Segment& s = boundary.segments[index];
         // A line that is used in both directions must get the same points twice.
         Point3 p = boundary.points[s.a], q = boundary.points[s.b];
         const bool backward = before(q, p);
@@ -251,7 +252,7 @@ Mesh1D detail::cutSegments(const Mesh1D& boundary, const Sizes& sizes,
             throw Error(ErrorCode::InvalidInput,
                         "h is too small: a segment would be cut into "
                         "more than 10 million pieces",
-                        {s.edge});
+                        {s.edge}, {index});
         const int n = int(ends.size());
         Segment piece = s;
         for (int k = 1; k < n; ++k) {
@@ -277,11 +278,15 @@ void detail::validate(const Mesh1D& mesh)
             if (!(std::abs(x) <= HUGE_LENGTH))
                 fail(describe(mesh, k) + " has a coordinate that is not a number up to 1e30");
     }
-    for (std::size_t s = 0; s < mesh.segments.size(); ++s) {
-        const Segment& seg = mesh.segments[s];
-        if (seg.a < 0 || seg.a >= n || seg.b < 0 || seg.b >= n)
-            fail("segment " + std::to_string(s) + " refers to a point that does not exist");
-        if (seg.w < -1 || seg.w > 1) fail("segment " + std::to_string(s) + " has w outside -1..1");
+    for (int k = 0; k < int(mesh.segments.size()); ++k) {
+        const Segment& s = mesh.segments[k];
+        const auto failHere = [&](const char* what) {
+            throw Error(ErrorCode::InvalidInput, "segment " + std::to_string(k) + what, {s.edge},
+                        {k});
+        };
+        if (s.a < 0 || s.a >= n || s.b < 0 || s.b >= n)
+            failHere(" refers to a point that does not exist");
+        if (s.side < -1 || s.side > 1) failHere(" has a side that is not -1, 0 or 1");
     }
 }
 
@@ -341,15 +346,22 @@ void detail::requireClosedLoops(const Mesh1D& mesh, Interior rule)
 {
     std::vector<int> balance(mesh.points.size(), 0);
     for (const Segment& s : mesh.segments) {
-        balance[s.a] += s.w;
-        balance[s.b] -= s.w;
+        balance[s.a] += s.side;
+        balance[s.b] -= s.side;
     }
-    for (std::size_t k = 0; k < balance.size(); ++k) {
+    for (int k = 0; k < int(balance.size()); ++k) {
         if (rule == Interior::EvenOdd ? balance[k] % 2 == 0 : balance[k] == 0) continue;
-        std::string what = "the boundary is not closed at " + describe(mesh, int(k));
-        if (rule == Interior::Left && balance[k] % 2 == 0)
+        std::string what = "the boundary is not closed at " + describe(mesh, k);
+        if (rule == Interior::Oriented && balance[k] % 2 == 0)
             what += ", or its segments change direction there (then use Interior::EvenOdd)";
-        throw Error(ErrorCode::OpenBoundary, what);
+        std::vector<int> edges, segments; // those that end there
+        for (int i = 0; i < int(mesh.segments.size()); ++i) {
+            const Segment& s = mesh.segments[i];
+            if (s.side == 0 || (s.a == k) == (s.b == k)) continue;
+            edges.push_back(s.edge);
+            segments.push_back(i);
+        }
+        throw Error(ErrorCode::OpenBoundary, what, std::move(edges), std::move(segments));
     }
 }
 

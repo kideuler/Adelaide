@@ -327,9 +327,9 @@ inline Mesh2D with(Mesh2D surface, const Facet& like)
 }
 
 /// A facet without corners, for `with`.
-inline Facet wall(int w, int matBehind = 0, int matFront = 0)
+inline Facet wall(int side, int matBehind = 0, int matFront = 0)
 {
-    return {0, 0, 0, 0, w, matBehind, matFront};
+    return {0, 0, 0, 0, side, matBehind, matFront};
 }
 
 /// Twelve triangles. Facet::face is 0 below, 1 above, and 2 to 5 for the sides.
@@ -671,9 +671,9 @@ inline double windingNumber(const Mesh2D& surface, Point3 p)
         const Point3 a = surface.points[f.a] - p, b = surface.points[f.b] - p,
                      c = surface.points[f.c] - p;
         const double la = detail::norm(a), lb = detail::norm(b), lc = detail::norm(c);
-        sum += f.w * std::atan2(detail::dot(a, detail::cross(b, c)),
-                                la * lb * lc + detail::dot(a, b) * lc + detail::dot(b, c) * la +
-                                    detail::dot(c, a) * lb);
+        sum += f.side * std::atan2(detail::dot(a, detail::cross(b, c)),
+                                   la * lb * lc + detail::dot(a, b) * lc + detail::dot(b, c) * la +
+                                       detail::dot(c, a) * lb);
     }
     return sum / (2 * PI);
 }
@@ -685,10 +685,10 @@ inline double volumeOf(const Mesh2D& surface, int mat = 0)
     double sum = 0;
     const Point3 start = surface.points.at(surface.facets.at(0).a); // for less rounding
     for (const Facet& f : surface.facets) {
-        const int w = mat == 0 ? f.w : (f.matBehind == mat) - (f.matFront == mat);
+        const int side = mat == 0 ? f.side : (f.matBehind == mat) - (f.matFront == mat);
         const Point3 a = surface.points.at(f.a) - start, b = surface.points.at(f.b) - start,
                      c = surface.points.at(f.c) - start;
-        sum += w * detail::dot(a, detail::cross(b, c)) / 6;
+        sum += side * detail::dot(a, detail::cross(b, c)) / 6;
     }
     return sum;
 }
@@ -822,8 +822,8 @@ inline void checkSolid(const TetMesh& mesh, double volume)
         ASSERT_NE(face, faces.end()) << "a facet is not in the mesh, or twice in the list";
         const int behind = isEven ? face->second.behind : face->second.front;
         const int front = isEven ? face->second.front : face->second.behind;
-        ASSERT_EQ(behind != NONE, f.w >= 0);
-        ASSERT_EQ(front != NONE, f.w <= 0);
+        ASSERT_EQ(behind != NONE, f.side >= 0);
+        ASSERT_EQ(front != NONE, f.side <= 0);
         ASSERT_EQ(f.matBehind, behind == NONE ? 0 : mesh.matID[behind]);
         ASSERT_EQ(f.matFront, front == NONE ? 0 : mesh.matID[front]);
         faces.erase(face);

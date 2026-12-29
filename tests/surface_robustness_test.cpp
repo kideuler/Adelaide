@@ -188,19 +188,43 @@ TEST(SurfaceErrors, Boundaries)
                 [&] { triangulate(PIPE, 0.2, options); });
 }
 
-TEST(SurfaceErrors, EdgesOfSeveralPatches)
+TEST(SurfaceErrors, SegmentsOfSeveralPatches)
 {
-    // The segments that cross are in the second patch.
-    Mesh1D bowTie;
+    // The boundary of the second patch is wrong. The first one has 4 segments, too.
+    const auto check = [](ErrorCode code, Mesh1D boundary, const std::set<int>& segments,
+                          const SizeField& h) {
+        for (int k = 0; k < 4; ++k) boundary.segments[k].edge = 11 + k;
+        std::vector<Segment> all = PIPE.boundary.segments;
+        all.insert(all.end(), boundary.segments.begin(), boundary.segments.end());
+        const Surface plane = [](double u, double v) { return Point3{u, v}; };
+        for (const bool isAlone : {false, true}) {
+            SCOPED_TRACE(isAlone);
+            const Patch tiny{plane, rectangle(5, 5 + 1e-7, 0, 1e-7)}, wrong{plane, boundary};
+            try {
+                triangulate(isAlone ? std::vector<Patch>{wrong} : std::vector<Patch>{tiny, wrong},
+                            h);
+                ADD_FAILURE() << "nothing was thrown";
+            } catch (const Error& e) {
+                EXPECT_EQ(e.code(), code) << e.what();
+                EXPECT_EQ(std::string(e.what()).find("patch 1: ") == 0,
+                          !isAlone && code != ErrorCode::InvalidInput)
+                    << e.what();
+                std::set<int> expected;
+                for (const int s : segments) expected.insert(isAlone ? s : 4 + s);
+                EXPECT_EQ(std::set<int>(e.segments().begin(), e.segments().end()), expected);
+                checkSegments(e, isAlone ? boundary.segments : all);
+            }
+        }
+    };
+    Mesh1D bowTie, open = rectangle(0, 1, 0, 1), wrongWay = open;
     addLoop(bowTie, {{0, 0}, {2, 2}, {2, 0}, {0, 2}});
-    for (int k = 0; k < 4; ++k) bowTie.segments[k].edge = 11 + k;
-    try {
-        triangulate({PIPE, {cylinder(), bowTie}}, 0.2);
-        ADD_FAILURE() << "nothing was thrown";
-    } catch (const Error& e) {
-        EXPECT_EQ(e.code(), ErrorCode::Crossing);
-        EXPECT_EQ(std::set<int>(e.edges().begin(), e.edges().end()), (std::set<int>{11, 13}));
-    }
+    check(ErrorCode::Crossing, bowTie, {0, 2}, 0.2);
+    open.segments[1].b = open.segments[1].a;
+    check(ErrorCode::OpenBoundary, open, {0}, 0.2);
+    addLoop(wrongWay, {{0.2, 0.2}, {0.4, 0.2}, {0.2, 0.4}});
+    wrongWay.segments[5].matRight = 3;
+    check(ErrorCode::WrongLoops, wrongWay, {4}, 0.2);
+    check(ErrorCode::InvalidInput, rectangle(0, 3e-8, 0, 1), {3}, 1e-8); // or segment 1
 }
 
 TEST(SurfaceLimits, VeryFineBoundary)

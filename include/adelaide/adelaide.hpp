@@ -27,9 +27,9 @@ struct Segment {
     int a = 0, b = 0;
     /// Free for the caller, for example the id of the curve that the segment was sampled from.
     int edge = 0;
-    /// 1: the domain is on the left of a -> b. -1: it is on the right.
-    /// 0: it is on both sides; the segment is only a line that the triangles must follow.
-    int w = 1;
+    /// Where the domain is. 1: on the left of a -> b. -1: on the right.
+    /// 0: on both sides; the segment is only a line that the triangles must follow.
+    int side = 1;
     /// The matID on the left and on the right of a -> b, or 0 where you do not give one.
     int matLeft = 0, matRight = 0;
 };
@@ -44,8 +44,8 @@ struct Segment {
 ///
 /// Segments divide the domain into regions. To mesh several materials, let the segments between
 /// them name the matID on either side. Two ways to do that:
-/// - Interfaces are lines inside the domain: w = 0, with matLeft and matRight.
-/// - Every region has its own loops with w = 1 and matLeft. A side that two regions share is then
+/// - Interfaces are lines inside the domain: side = 0, with matLeft and matRight.
+/// - Every region has its own loops with side = 1 and matLeft. A line between two regions is then
 ///   used twice, in opposite directions, with the same `edge` and, if it is curved, with the same
 ///   points.
 /// It is enough if one segment of a region names its material.
@@ -78,9 +78,9 @@ struct Facet {
     int a = 0, b = 0, c = 0;
     /// Free for the caller, for example the id of the CAD face that the triangle belongs to.
     int face = 0;
-    /// 1: the solid is behind the triangle, so the normal points out of it. -1: it is in front.
-    /// 0: it is on both sides; the triangle is only a wall that the tetrahedra must follow.
-    int w = 1;
+    /// Where the solid is. 1: behind the triangle, so the normal points out of it. -1: in front.
+    /// 0: on both sides; the triangle is only a wall that the tetrahedra must follow.
+    int side = 1;
     /// The matID behind the triangle and in front of it, or 0 where you do not give one.
     int matBehind = 0, matFront = 0;
 };
@@ -94,9 +94,9 @@ struct Facet {
 ///
 /// Facets divide the solid into regions. To mesh several materials, let the facets between them
 /// name the matID on either side. Two ways to do that:
-/// - Interfaces are walls inside the solid: w = 0, with matBehind and matFront.
-/// - Every region has its own closed surface with w = 1 and matBehind. A triangle that two regions
-///   share is then used twice, in opposite directions.
+/// - Interfaces are walls inside the solid: side = 0, with matBehind and matFront.
+/// - Every region has its own closed surface with side = 1 and matBehind. A triangle that two
+///   regions share is then used twice, in opposite directions.
 /// It is enough if one facet of a region names its material.
 struct Mesh2D {
     std::vector<Point3> points;
@@ -204,9 +204,9 @@ struct SurfacePoint {
 /// If the function returns a SurfacePoint, it has to be called only a third as often.
 ///
 /// The surface must be smooth, apart from creases that are segments: the sides of a patch, or lines
-/// inside it with w = 0. It may be stretched, bent or closed in any way, but not be folded back on
-/// itself. At poles, where a whole segment is in one place in space, the function may be singular.
-/// It is only called for places in the domain.
+/// inside it with side = 0. It may be stretched, bent or closed in any way, but not be folded back
+/// on itself. At poles, where a whole segment is in one place in space, the function may be
+/// singular. It is only called for places in the domain.
 class Surface {
 public:
     template <class Function, class = std::enable_if_t<
@@ -245,8 +245,9 @@ Mesh1D rectangle(double u0, double u1, double v0, double v1);
 
 /// How the domain follows from the segments of a 1D mesh, or a solid from the facets of a 2D mesh.
 enum class Interior {
-    /// From their directions, see Segment::w and Facet::w. The normal of a 1D mesh follows too.
-    Left,
+    /// From their directions, see Segment::side and Facet::side. The normal of a 1D mesh follows
+    /// too.
+    Oriented,
     /// Directions are ignored: a region is inside if an odd number of loops encloses it, or of
     /// closed surfaces. Without Options::normal the normal of a 1D mesh points up (+z), or for a
     /// vertical plane towards +y, or +x if the plane is x = const.
@@ -255,9 +256,9 @@ enum class Interior {
 
 struct Options {
     /// CAD faces ignore this and the next option: their edges and surface have a direction.
-    Interior interior = Interior::Left;
+    Interior interior = Interior::Oriented;
     /// The side of the plane that the triangles are to face, if you want to choose or check it.
-    /// With Interior::Left, loops that run the wrong way about this normal are an error.
+    /// With Interior::Oriented, loops that run the wrong way about this normal are an error.
     Point3 normal;
     /// Smoothing passes over the new points. 0 turns smoothing off. It ends earlier when nothing
     /// moves far any more.
@@ -298,23 +299,25 @@ enum class ErrorCode {
 class Error : public std::runtime_error {
 public:
     Error(ErrorCode code, const std::string& message, std::vector<int> edges = {},
-          std::vector<int> facets = {})
+          std::vector<int> segments = {}, std::vector<int> facets = {})
         : std::runtime_error(message), code_(code), edges_(std::move(edges)),
-          facets_(std::move(facets))
+          segments_(std::move(segments)), facets_(std::move(facets))
     {}
 
     ErrorCode code() const noexcept { return code_; }
-    /// Segment::edge of the segments that the message is about, if it is about some. For Crossing
-    /// that is every segment that crosses another one, two for each crossing. (If there are more
+    /// The segments that the message is about, if it is about some: their indices in
+    /// Mesh1D::segments. If there are several patches, the segments of all boundaries are counted,
+    /// one patch after the other. For Crossing these are two for each crossing. (If there are more
     /// than a thousand crossings, some can be missing.)
+    const std::vector<int>& segments() const noexcept { return segments_; }
+    /// Segment::edge of each of them. For CAD faces there are only these: the indices of the edges.
     const std::vector<int>& edges() const noexcept { return edges_; }
-    /// For the surface of a solid: the indices in Mesh2D::facets of those that the message is
-    /// about. For Crossing two for each crossing, but no more than a thousand crossings.
+    /// The same for the surface of a solid: indices in Mesh2D::facets.
     const std::vector<int>& facets() const noexcept { return facets_; }
 
 private:
     ErrorCode code_;
-    std::vector<int> edges_, facets_;
+    std::vector<int> edges_, segments_, facets_;
 };
 
 /// Fills a 1D mesh with triangles whose edges are about h long.

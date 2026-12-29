@@ -96,7 +96,8 @@ const char* nameOf(ErrorCode code)
     const Object code = check(PyUnicode_FromString(nameOf(e.code())));
     check(PyObject_SetAttrString(error.get(), "code", code.get()));
     for (const auto& [name, numbers] :
-         {std::pair("edges", &e.edges()), std::pair("facets", &e.facets())}) {
+         {std::pair("edges", &e.edges()), std::pair("segments", &e.segments()),
+          std::pair("facets", &e.facets())}) {
         const Object list = check(PyList_New(0));
         for (const int k : *numbers)
             check(PyList_Append(list.get(), check(PyLong_FromLong(k)).get()));
@@ -324,9 +325,9 @@ Segment segmentFrom(PyObject* object, const std::string& name)
 {
     Segment s;
     const Object row(PySequence_Tuple(object));
-    if (!row ||
-        !PyArg_ParseTuple(row.get(), "ii|iiii", &s.a, &s.b, &s.edge, &s.w, &s.matLeft, &s.matRight))
-        explain(name + " must have two to six integers: (a, b, edge, w, matLeft, matRight)");
+    if (!row || !PyArg_ParseTuple(row.get(), "ii|iiii", &s.a, &s.b, &s.edge, &s.side, &s.matLeft,
+                                  &s.matRight))
+        explain(name + " must have two to six integers: (a, b, edge, side, matLeft, matRight)");
     return s;
 }
 
@@ -334,9 +335,9 @@ Facet facetFrom(PyObject* object, const std::string& name)
 {
     Facet f;
     const Object row(PySequence_Tuple(object));
-    if (!row || !PyArg_ParseTuple(row.get(), "iii|iiii", &f.a, &f.b, &f.c, &f.face, &f.w,
+    if (!row || !PyArg_ParseTuple(row.get(), "iii|iiii", &f.a, &f.b, &f.c, &f.face, &f.side,
                                   &f.matBehind, &f.matFront))
-        explain(name + " must have three to seven integers: (a, b, c, face, w, matBehind, "
+        explain(name + " must have three to seven integers: (a, b, c, face, side, matBehind, "
                        "matFront)");
     return f;
 }
@@ -509,9 +510,9 @@ const double MAX_GROWTH = SizeField(1).maxGrowth;
 Interior interiorFrom(const std::string& name)
 {
     if (name == "EvenOdd") return Interior::EvenOdd;
-    if (name != "Left")
-        fail(PyExc_ValueError, "interior must be 'Left' or 'EvenOdd', not '%s'", name.c_str());
-    return Interior::Left;
+    if (name != "Oriented")
+        fail(PyExc_ValueError, "interior must be 'Oriented' or 'EvenOdd', not '%s'", name.c_str());
+    return Interior::Oriented;
 }
 
 // ---- Functions ----
@@ -670,7 +671,7 @@ PyObject* triangulate(PyObject*, PyObject* arguments, PyObject* named)
     return guarded([&] {
         PyObject *domain, *h, *normal = Py_None;
         double maxGrowth = MAX_GROWTH;
-        const char* interior = "Left";
+        const char* interior = "Oriented";
         int keepSegments = 0;
         Options options;
         parse(arguments, named, "OO|$dsOididp:triangulate",
@@ -753,7 +754,7 @@ PyObject* tetrahedralize(PyObject*, PyObject* arguments, PyObject* named)
     return guarded([&] {
         PyObject *object, *h;
         double maxGrowth = MAX_GROWTH;
-        const char* interior = "Left";
+        const char* interior = "Oriented";
         Options options;
         parse(arguments, named, "OO|$dsi:tetrahedralize",
               {"surface", "h", "maxGrowth", "interior", "improvementRounds"}, &object, &h,
@@ -834,9 +835,9 @@ The boundary of a domain, and lines in it. Lists or arrays will do.
 
 points: (x, y) or (x, y, z), all in one plane.
 segments: (a, b), the indices of two points. The domain is on the left of a -> b. Up to four more
-integers can follow: edge, w, matLeft and matRight. w is 1, or -1 if the domain is on the right, or
-0 for a line inside the domain. The others are 0 where you do not give them: a number of yours for
-the segment, and the materials on its left and on its right.)";
+integers can follow: edge, side, matLeft and matRight. side is 1, or -1 if the domain is on the
+right, or 0 for a line inside the domain. The others are 0 where you do not give them: a number of
+yours for the segment, and the materials on its left and on its right.)";
 
 const char MESH_2D[] = R"(Mesh2D(points, facets)
 --
@@ -845,10 +846,10 @@ The surface of a solid, and walls in it. Lists or arrays will do.
 
 points: (x, y, z).
 facets: (a, b, c), the indices of three points. Seen from outside of the solid they run
-counter-clockwise. Up to four more integers can follow: face, w, matBehind and matFront. w is 1, or
--1 if the solid is in front of the triangle, or 0 for a wall inside the solid. The others are 0
-where you do not give them: a number of yours for the triangle, and the materials behind it and in
-front of it.)";
+counter-clockwise. Up to four more integers can follow: face, side, matBehind and matFront. side is
+1, or -1 if the solid is in front of the triangle, or 0 for a wall inside the solid. The others are
+0 where you do not give them: a number of yours for the triangle, and the materials behind it and
+in front of it.)";
 
 const char PATCH[] = R"(Patch(surface, boundary, matID=0)
 --
@@ -881,7 +882,7 @@ const char ARRAY[] = "Numbers of a mesh, to be read by numpy.array, or like a li
 const char INTERPOLATION[] = "A function of the position, made by interpolate: f(x, y, z=0).";
 
 const char TRIANGULATE[] =
-    R"(triangulate($module, domain, h, *, maxGrowth=1.3, interior='Left', normal=None, smoothingSweeps=3, planeTolerance=0.001, maxHalvings=20, maxTurn=45, keepSegments=False)
+    R"(triangulate($module, domain, h, *, maxGrowth=1.3, interior='Oriented', normal=None, smoothingSweeps=3, planeTolerance=0.001, maxHalvings=20, maxTurn=45, keepSegments=False)
 --
 
 Fills a domain with triangles whose edges are about h long. Returns a TriMesh.
@@ -902,7 +903,7 @@ Cuts every segment that is longer than h into pieces of at most h. Returns a Mes
 old points keep their indices.)";
 
 const char TETRAHEDRALIZE[] =
-    R"(tetrahedralize($module, surface, h, *, maxGrowth=1.3, interior='Left', improvementRounds=4)
+    R"(tetrahedralize($module, surface, h, *, maxGrowth=1.3, interior='Oriented', improvementRounds=4)
 --
 
 Fills a solid with tetrahedra whose edges are about h long. Returns a TetMesh.
@@ -942,17 +943,19 @@ const char ERROR[] = R"(Why there is no mesh.
 
 code: one of 'InvalidInput', 'OpenBoundary', 'NotPlanar', 'Crossing', 'WrongLoops',
 'SamplingFailed', 'WrongMaterials', 'TooCoarse' and 'NoRoom'.
-edges: the number `edge` of the segments that the message is about.
+segments: the indices of the segments that the message is about. If there are several patches, the
+segments of all boundaries are counted, one patch after the other.
+edges: the number `edge` of each of them, or the numbers of the edges of CAD faces.
 facets: the indices of the facets that the message is about.)";
 
 PyGetSetDef mesh1DArrays[] = {{"points", get<Mesh1D, &Mesh1D::points>, nullptr, "x, y, z", nullptr},
                               {"segments", get<Mesh1D, &Mesh1D::segments>, nullptr,
-                               "a, b, edge, w, matLeft, matRight", nullptr},
+                               "a, b, edge, side, matLeft, matRight", nullptr},
                               {}};
 
 PyGetSetDef mesh2DArrays[] = {{"points", get<Mesh2D, &Mesh2D::points>, nullptr, "x, y, z", nullptr},
                               {"facets", get<Mesh2D, &Mesh2D::facets>, nullptr,
-                               "a, b, c, face, w, matBehind, matFront", nullptr},
+                               "a, b, c, face, side, matBehind, matFront", nullptr},
                               {}};
 
 PyGetSetDef patchMembers[] = {
@@ -981,7 +984,7 @@ PyGetSetDef triMeshArrays[] = {
     {"matID", get<TriMesh, &TriMesh::matID>, nullptr,
      "The material of every triangle, 0 if none is given", nullptr},
     {"segments", get<TriMesh, &TriMesh::segments>, nullptr,
-     "The 1D mesh in the triangle mesh: a, b, edge, w, matLeft, matRight", nullptr},
+     "The 1D mesh in the triangle mesh: a, b, edge, side, matLeft, matRight", nullptr},
     {"source", get<TriMesh, &TriMesh::source>, nullptr,
      "For every point its index in the 1D mesh, or -1 if it is new", nullptr},
     {"h", get<TriMesh, &TriMesh::h>, nullptr,
@@ -997,7 +1000,7 @@ PyGetSetDef tetMeshArrays[] = {
     {"matID", get<TetMesh, &TetMesh::matID>, nullptr,
      "The material of every tetrahedron, 0 if none is given", nullptr},
     {"facets", get<TetMesh, &TetMesh::facets>, nullptr,
-     "The triangles of the surface in the mesh: a, b, c, face, w, matBehind, matFront", nullptr},
+     "The triangles of the surface in the mesh: a, b, c, face, side, matBehind, matFront", nullptr},
     {"source", get<TetMesh, &TetMesh::source>, nullptr,
      "For every point its index in the surface, or -1 if it is new", nullptr},
     {"h", get<TetMesh, &TetMesh::h>, nullptr,
@@ -1069,9 +1072,9 @@ PyMODINIT_FUNC PyInit_adelaide()
         const PyType_Slot noNew{Py_tp_new, slot(refuse)};
         addRow<Point3>(module.get(), "adelaide.Point3", {"x", "y", "z"});
         addRow<Segment>(module.get(), "adelaide.Segment",
-                        {"a", "b", "edge", "w", "matLeft", "matRight"});
+                        {"a", "b", "edge", "side", "matLeft", "matRight"});
         addRow<Facet>(module.get(), "adelaide.Facet",
-                      {"a", "b", "c", "face", "w", "matBehind", "matFront"});
+                      {"a", "b", "c", "face", "side", "matBehind", "matFront"});
         addType<Array>(module.get(), "adelaide.Array", ARRAY,
                        {noNew,
                         {Py_sq_length, slot(lengthOf)},

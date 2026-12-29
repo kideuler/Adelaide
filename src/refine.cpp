@@ -78,8 +78,8 @@ private:
     {
         Mesh1D edges{skin_.points, {}}, pieces;
         for (std::size_t g = 0; g < skin_.facets.size(); ++g) {
-            const auto& [a, b, c, face, w, behind, front] = skin_.facets[g];
-            for (const auto& [u, v] : {std::pair(a, b), std::pair(b, c), std::pair(c, a)})
+            const Facet& f = skin_.facets[g];
+            for (const auto& [u, v] : {std::pair(f.a, f.b), {f.b, f.c}, {f.c, f.a}})
                 if (edgeAt_[sorted(u, v)] == NONE) {
                     edgeAt_.add(sorted(u, v), int(edges.segments.size()));
                     edges.segments.push_back({u, v, skin_.given[g]});
@@ -88,7 +88,7 @@ private:
         try {
             pieces = cutSegments(edges, sizes_, surprises);
         } catch (const Error& e) {
-            throw Error(e.code(), e.what(), {}, e.edges());
+            throw Error(e.code(), e.what(), {}, {}, e.edges());
         }
         fine_.points = pieces.points;
         fine_.source.resize(fine_.points.size(), NONE);

@@ -18,7 +18,7 @@ struct Dot {
 
 struct Line {
     Dot a, b;
-    int w, edge;
+    int side, edge;
 };
 
 /// Twice the area of a triangle: > 0 if it turns to the left, 0 if it is flat.
@@ -34,6 +34,15 @@ bool isDivided(Dot c, Dot d, Dot a, Dot b)
 {
     const int left = turn(a, b, c), right = turn(a, b, d);
     return (left > 0 && right < 0) || (left < 0 && right > 0);
+}
+
+/// Whether two lines cross, or run in the same place for a while.
+bool doCross(const Line& s, const Line& t)
+{
+    if (isDivided(s.a, s.b, t.a, t.b) && isDivided(t.a, t.b, s.a, s.b)) return true;
+    return turn(s.a, s.b, t.a) == 0 && turn(s.a, s.b, t.b) == 0 &&
+           std::max(std::min(s.a, s.b), std::min(t.a, t.b)) <
+               std::min(std::max(s.a, s.b), std::max(t.a, t.b));
 }
 
 /// What the library must make of the lines: a mesh, or one of these errors.
@@ -53,9 +62,9 @@ Answer answerTo(const std::vector<Line>& lines, const std::vector<Dot>& points, 
     int doubled = 0; // the area within the loops, if they do not overlap
     for (const Line& s : lines) {
         dots.insert({s.a, s.b});
-        balance[s.a] += s.w;
-        balance[s.b] -= s.w;
-        doubled += s.w * (s.a.x * s.b.y - s.a.y * s.b.x);
+        balance[s.a] += s.side;
+        balance[s.b] -= s.side;
+        doubled += s.side * (s.a.x * s.b.y - s.a.y * s.b.x);
     }
     answer.isClockwise = !isEvenOdd && doubled < 0;
     for (const auto& [p, sum] : balance)
@@ -64,7 +73,7 @@ Answer answerTo(const std::vector<Line>& lines, const std::vector<Dot>& points, 
 
     // The points divide the lines into pieces. Here is each of them once.
     struct Use {
-        int w = 0;
+        int side = 0;
         std::set<int> edges;
     };
     std::map<std::pair<Dot, Dot>, Use> pieces;
@@ -73,7 +82,7 @@ Answer answerTo(const std::vector<Line>& lines, const std::vector<Dot>& points, 
         for (const Dot p : dots) {
             if (!isOn(p, s.a, s.b) || p == last) continue;
             Use& use = pieces[{last, p}];
-            use.w += s.a < s.b ? s.w : -s.w;
+            use.side += s.a < s.b ? s.side : -s.side;
             use.edges.insert(s.edge);
             last = p;
         }
@@ -103,8 +112,8 @@ Answer answerTo(const std::vector<Line>& lines, const std::vector<Dot>& points, 
             const Dot p{1000 * ends.first.x, 1000 * ends.first.y},
                 q{1000 * ends.second.x, 1000 * ends.second.y};
             if ((p.y > x.y) == (q.y > x.y)) continue;
-            if (q.y > p.y && turn(p, q, x) > 0) sum += use.w;
-            if (q.y < p.y && turn(p, q, x) < 0) sum -= use.w;
+            if (q.y > p.y && turn(p, q, x) > 0) sum += use.side;
+            if (q.y < p.y && turn(p, q, x) < 0) sum -= use.side;
         }
         return isEvenOdd ? std::abs(sum % 2) : answer.isClockwise ? -sum : sum;
     };
@@ -136,9 +145,9 @@ TEST(Random, LoopsOnAGrid)
                 });
             else if (random.oneIn(2))
                 dots = {o, {p.x, o.y}, p, {o.x, p.y}};
-            const int w = random.oneIn(10) ? random.below(2) - 1 : 1, edge = random.below(edges);
+            const int side = random.oneIn(10) ? random.below(2) - 1 : 1, edge = random.below(edges);
             for (std::size_t k = 0; k < dots.size(); ++k)
-                lines.push_back({dots[k], dots[(k + 1) % dots.size()], w, edge});
+                lines.push_back({dots[k], dots[(k + 1) % dots.size()], side, edge});
         }
         if (random.oneIn(15)) lines.pop_back();
         for (int k = random.below(4); k > 0; --k)
@@ -158,7 +167,8 @@ TEST(Random, LoopsOnAGrid)
             boundary.points.push_back(place(p.x, p.y));
             return int(boundary.points.size()) - 1;
         };
-        for (const Line& s : lines) boundary.segments.push_back({add(s.a), add(s.b), s.edge, s.w});
+        for (const Line& s : lines)
+            boundary.segments.push_back({add(s.a), add(s.b), s.edge, s.side});
         for (const Dot p : points) add(p);
 
         Options options;
@@ -177,10 +187,13 @@ TEST(Random, LoopsOnAGrid)
             EXPECT_EQ(mesh.segments.size(), answer.segments);
         } catch (const Error& e) {
             EXPECT_EQ(answer.errors.count(e.code()), 1u) << e.what();
+            checkSegments(e, boundary.segments);
             if (e.code() != ErrorCode::Crossing) return;
             std::set<std::pair<int, int>> crossings;
-            for (std::size_t k = 1; k < e.edges().size(); k += 2)
+            for (std::size_t k = 1; k < e.edges().size(); k += 2) {
                 crossings.insert(std::minmax(e.edges()[k - 1], e.edges()[k]));
+                EXPECT_TRUE(doCross(lines[e.segments()[k - 1]], lines[e.segments()[k]]));
+            }
             EXPECT_EQ(crossings, answer.crossings);
         }
     });
@@ -300,7 +313,7 @@ TEST(Random, RegionsOfAnyShape)
             const bool isLine = left == right && left != 0 && random.oneIn(10);
             if ((other != matAt.end() && a > b) || (left == right && !isLine)) continue;
             Segment s{a, b, random.below(3), (left != 0) - (right != 0), left, right};
-            if (random.oneIn(2)) s = {b, a, s.edge, -s.w, right, left};
+            if (random.oneIn(2)) s = {b, a, s.edge, -s.side, right, left};
             boundary.segments.push_back(s);
         }
         random.shuffle(boundary.segments);

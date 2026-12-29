@@ -18,15 +18,18 @@ namespace {
 
 using namespace detail;
 
-/// Runs a step for patch k. If there are several, messages tell which one they are about.
-template <class Step>
-auto inPatch(const std::vector<Patch>& patches, std::size_t k, const Step& step)
+/// Runs a step for patch k. If that throws an error, this turns the numbers of its segments into
+/// what the caller knows, and if there are several patches, the message tells which one it is.
+template <class Step, class Given>
+auto inPatch(const std::vector<Patch>& patches, std::size_t k, const Given& given, const Step& step)
 {
     try {
         return step();
     } catch (const Error& e) {
-        if (patches.size() == 1) throw;
-        throw Error(e.code(), "patch " + std::to_string(k) + ": " + e.what(), e.edges());
+        std::vector<int> segments;
+        for (const int s : e.segments()) segments.push_back(given(s));
+        const std::string patch = patches.size() > 1 ? "patch " + std::to_string(k) + ": " : "";
+        throw Error(e.code(), patch + e.what(), e.edges(), std::move(segments));
     }
 }
 
@@ -211,6 +214,7 @@ private:
     void findSeams();
     bool areTogether(const Stretch& a, const Stretch& b) const;
     void findThinParts();
+    Region regionOf(const Part& part, int patch, const std::vector<Place>& places) const;
     Patchwork assemble(const std::vector<Part>& parts, std::vector<Place> places) const;
 
     const std::vector<Patch>& patches_;
@@ -236,9 +240,10 @@ Quilt::Quilt(const std::vector<Patch>& patches, const SizeField& h, const Option
         largest = std::max({largest, std::abs(p.x), std::abs(p.y), std::abs(p.z)});
         return p;
     };
-    int before = 0; // the number of points in the patches before this one
+    int before = 0, segmentsBefore = 0; // the numbers of points and segments in the last patches
+    const auto given = [&](int s) { return segmentsBefore + s; };
     for (std::size_t k = 0; k < patches.size(); ++k)
-        inPatch(patches, k, [&] {
+        inPatch(patches, k, given, [&] {
             const Mesh1D& boundary = patches[k].boundary;
             validate(boundary);
             std::vector<Vec2> points;
@@ -280,11 +285,12 @@ Quilt::Quilt(const std::vector<Patch>& patches, const SizeField& h, const Option
                         const int side = s.a == tri.v[next(i)] ? 1 : -1;
                         int& known = number[tri.s[i]];
                         if (known != NONE) { // the other side of it is in this part, too
-                            part.segments[known].w += side;
+                            part.segments[known].side += side;
                             continue;
                         }
                         known = int(part.segments.size());
                         part.segments.push_back({index[s.a], index[s.b], s.edge, side});
+                        part.given.push_back(given(mesh.given[tri.s[i]]));
                     }
                 for (const int t : piece) {
                     for (const int v : mesh.T[t].v) index[v] = NONE;
@@ -295,6 +301,7 @@ Quilt::Quilt(const std::vector<Patch>& patches, const SizeField& h, const Option
                 patchOf_.push_back(int(k));
             }
             before += int(boundary.points.size());
+            segmentsBefore += int(boundary.segments.size());
         });
     requireExact(largest, least);
 
@@ -486,7 +493,7 @@ void Quilt::findThinParts()
     for (const Seam& seam : seams_) {
         std::map<int, int> balance;
         for (const Stretch& s : seam.sides)
-            balance[s.part] += (s.from < s.to ? 1 : -1) * parts_[s.part].segments[s.segment].w;
+            balance[s.part] += (s.from < s.to ? 1 : -1) * parts_[s.part].segments[s.segment].side;
         for (const auto& [part, sum] : balance)
             if (sum != 0) isThin_[part] = false;
         for (const Stretch& s : seam.sides) {
@@ -498,10 +505,8 @@ void Quilt::findThinParts()
     }
     for (std::size_t k = 0; k < parts_.size(); ++k)
         if (isThin_[k])
-            isThin_[k] = inPatch(patches_, patchOf_[k], [&] {
-                return areaOf(regionOf(parts_[k], places_)) <=
-                       tolerance_ * (length[k] + 16 * tolerance_);
-            });
+            isThin_[k] = areaOf(regionOf(parts_[k], patchOf_[k], places_)) <=
+                         tolerance_ * (length[k] + 16 * tolerance_);
     if (std::find(isThin_.begin(), isThin_.end(), false) == isThin_.end())
         throw Error(ErrorCode::SamplingFailed, "the surface has no area");
 }
@@ -528,10 +533,12 @@ Patchwork Quilt::cut(const Sizes& sizes, const std::vector<Tip>& tips,
     std::vector<std::vector<std::vector<Joint>>> cuts = joints_;
     for (std::size_t k = 0; k < seams_.size(); ++k) {
         const std::vector<Stretch>& sides = seams_[k].sides;
-        if (ends[k].empty())
+        if (ends[k].empty()) {
+            const auto& [part, segment, from, to] = sides[0];
             throw Error(ErrorCode::InvalidInput,
                         "h is too small: a segment would be cut into more than 10 million pieces",
-                        {parts_[sides[0].part].segments[sides[0].segment].edge});
+                        {parts_[part].segments[segment].edge}, {parts_[part].given[segment]});
+        }
         for (std::size_t i = 0; i + 1 < ends[k].size(); ++i) {
             const int place = int(places.size());
             places.push_back({lines[k].at(ends[k][i])});
@@ -560,6 +567,7 @@ Patchwork Quilt::cut(const Sizes& sizes, const std::vector<Tip>& tips,
                 last.b = piece.a = point;
                 piece.b = end;
                 part.segments.push_back(piece);
+                part.given.push_back(part.given[s]);
                 part.isAtPole.push_back(false);
             }
         }
@@ -571,11 +579,15 @@ Patchwork Quilt::assemble(const std::vector<Part>& parts, std::vector<Place> pla
 {
     Patchwork patchwork;
     for (std::size_t k = 0; k < parts.size(); ++k)
-        if (!isThin_[k])
-            patchwork.regions.push_back(
-                inPatch(patches_, patchOf_[k], [&] { return regionOf(parts[k], places); }));
+        if (!isThin_[k]) patchwork.regions.push_back(regionOf(parts[k], patchOf_[k], places));
     patchwork.places = std::move(places);
     return patchwork;
+}
+
+Region Quilt::regionOf(const Part& part, int patch, const std::vector<Place>& places) const
+{
+    const auto given = [&](int s) { return part.given[s]; };
+    return inPatch(patches_, patch, given, [&] { return detail::regionOf(part, places); });
 }
 
 } // namespace

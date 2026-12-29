@@ -113,7 +113,7 @@ class Triangulate(unittest.TestCase):
                 adelaide.triangulate(square(0.1), h)
 
     def test_materials(self):
-        line = (0, 2, 0, 0, 7, 8)  # a, b, edge, w, matLeft, matRight: a diagonal of the square
+        line = (0, 2, 0, 0, 7, 8)  # a, b, edge, side, matLeft, matRight: a diagonal
         boundary = square(1)
         boundary = adelaide.Mesh1D(boundary.points, [*boundary.segments, line])
         mesh = adelaide.triangulate(adelaide.splitLongSegments(boundary, 0.1), 0.1)
@@ -147,6 +147,8 @@ class Triangulate(unittest.TestCase):
             adelaide.triangulate(crossing, 1)
         self.assertEqual(caught.exception.code, "Crossing")
         self.assertEqual(sorted(caught.exception.edges), [10, 12])
+        self.assertEqual(sorted(caught.exception.segments), [0, 2])
+        self.assertEqual(caught.exception.facets, [])
         self.assertIn("crosses", str(caught.exception))
 
     @unittest.skipUnless(hasattr(adelaide, "readFaces"), "built without Open CASCADE")
@@ -294,12 +296,12 @@ class Solids(unittest.TestCase):
         self.assertEqual(len(mesh.facets), len(surface.triangles))
 
     def test_materials(self):
-        # A diagonal wall: a, b, c, face, w, matBehind, matFront
+        # A diagonal wall: a, b, c, face, side, matBehind, matFront
         surface = cube((0, 2, 6, 5, 0, 1, 2), (0, 6, 4, 5, 0, 1, 2))
         mesh = adelaide.tetrahedralize(surface, 0.3)
         self.assertAlmostEqual(volumeOfTets(mesh, 1), 0.5)
         self.assertAlmostEqual(volumeOfTets(mesh, 2), 0.5)
-        walls = [f for f in mesh.facets if f.w == 0]
+        walls = [f for f in mesh.facets if f.side == 0]
         self.assertEqual({f.face for f in walls}, {5})
 
     def test_interpolate(self):
@@ -324,6 +326,7 @@ class Solids(unittest.TestCase):
             adelaide.tetrahedralize(cube((0, 2, 6, 0, 0), (1, 2, 7, 0, 0)), 1)
         self.assertEqual(caught.exception.code, "Crossing")
         self.assertEqual(sorted(caught.exception.facets), [12, 13])
+        self.assertEqual(caught.exception.segments, [])
         with self.assertRaises(adelaide.Error) as caught:
             adelaide.tetrahedralize(adelaide.Mesh2D(cube().points, list(cube().facets)[1:]), 1)
         self.assertEqual(caught.exception.code, "OpenBoundary")

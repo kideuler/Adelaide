@@ -547,7 +547,7 @@ TEST(SolidMaterials, SolidsWithTheirWholeSurface)
     checkSolid(mesh, 2);
     EXPECT_NEAR(volumes(mesh).at(1), 1, 1e-12);
     EXPECT_NEAR(volumes(mesh).at(2), 1, 1e-12);
-    const auto isWall = [](const Facet& f) { return f.w == 0; };
+    const auto isWall = [](const Facet& f) { return f.side == 0; };
     const auto walls = std::count_if(mesh.facets.begin(), mesh.facets.end(), isWall);
     EXPECT_EQ(std::size_t(walls), wallFacets);
     EXPECT_EQ(mesh.facets.size() + std::size_t(walls), surface.facets.size());
@@ -594,7 +594,7 @@ TEST(SolidMaterials, WallsThatEndInside)
 TEST(SolidMaterials, WallsOutside)
 {
     // They have no part in the mesh, whether they are far away or touch the solid.
-    for (const Interior rule : {Interior::Left, Interior::EvenOdd}) {
+    for (const Interior rule : {Interior::Oriented, Interior::EvenOdd}) {
         Mesh2D surface = with(block(), wall(1, 5));
         surface.points.insert(surface.points.end(), {{3, 0, 0}, {4, 0, 0}, {3, 1, 0}, {2, 2, 1}});
         surface.facets.push_back({8, 9, 10, 77, 0});
@@ -603,7 +603,7 @@ TEST(SolidMaterials, WallsOutside)
         Options options;
         options.interior = rule;
         if (rule == Interior::EvenOdd)
-            for (Facet& f : surface.facets) f.w = f.w != 0;
+            for (Facet& f : surface.facets) f.side = f.side != 0;
         expectError(ErrorCode::Crossing, "", [&] { tetrahedralize(surface, 1, options); });
         surface.facets.pop_back();
         const TetMesh mesh = tetrahedralize(surface, 1, options);
@@ -713,7 +713,7 @@ TEST(SolidErrors, SurfacesThatEncloseNothing)
                 [] { tetrahedralize(with(block(), wall(0)), 1); });
     Mesh2D surface = sphere(1);
     add(surface, sphere(1, 0.5));
-    expectError(ErrorCode::WrongLoops, "with w = 0 it would be an interface",
+    expectError(ErrorCode::WrongLoops, "with side = 0 it would be an interface",
                 [&] { tetrahedralize(surface, 1); });
     // The same solid twice
     surface = block();
@@ -757,7 +757,7 @@ TEST(SolidErrors, WrongNumbers)
     fails("facet 2 (points 4, 5 and 8, face 1) refers to a point that does not exist",
           [](Mesh2D& s) { s.facets[2].c = 8; });
     fails("refers to a point that does not exist", [](Mesh2D& s) { s.facets[2].a = -1; });
-    fails("has w outside -1..1", [](Mesh2D& s) { s.facets[7].w = 2; });
+    fails("has a side that is not -1, 0 or 1", [](Mesh2D& s) { s.facets[7].side = 2; });
     for (const double x : {INF, -INF, std::nan(""), 1e31})
         fails("point 5", [&](Mesh2D& s) { s.points[5].y = x; });
     for (const double h : {0.0, -1.0, INF, std::nan(""), 1e31, 1e-31})
@@ -778,13 +778,13 @@ TEST(SolidEvenOdd, AnyDirections)
     Mesh2D shuffled = surface;
     for (Facet& f : shuffled.facets) {
         if (random.oneIn(2)) std::swap(f.b, f.c);
-        f.w = random.oneIn(2) ? 1 : -1;
+        f.side = random.oneIn(2) ? 1 : -1;
     }
     Options options;
     options.interior = Interior::EvenOdd;
     const TetMesh mesh = tetrahedralize(shuffled, 0.4, options);
     checkSolid(mesh, volume); // the facets have a direction now
-    for (const Facet& f : mesh.facets) EXPECT_EQ(f.w, 1);
+    for (const Facet& f : mesh.facets) EXPECT_EQ(f.side, 1);
     expectError(ErrorCode::OpenBoundary, "Interior::EvenOdd ignores directions",
                 [&] { tetrahedralize(shuffled, 0.4); });
 }
@@ -1203,6 +1203,7 @@ TEST(SplitLongEdges, FarTooSmallSizes)
         EXPECT_NE(std::string(e.what()).find("into more than 10 million pieces"), std::string::npos)
             << e.what();
         EXPECT_TRUE(e.edges().empty());
+        EXPECT_TRUE(e.segments().empty());
         EXPECT_EQ(e.facets(), std::vector<int>{0});
     }
 }
@@ -1403,7 +1404,7 @@ TEST(Mesh2DFrom, TriMesh)
         const Facet& f = surface.facets[t];
         EXPECT_EQ((std::array<int, 3>{f.a, f.b, f.c}), mesh.triangles[t]);
         EXPECT_EQ(f.face, 4);
-        EXPECT_EQ(f.w, 1);
+        EXPECT_EQ(f.side, 1);
     }
 }
 

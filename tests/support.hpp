@@ -161,6 +161,14 @@ void expectError(ErrorCode code, const std::string& text, const Run& run)
     }
 }
 
+/// Checks that the edges of an error are those of its segments, which are some of these.
+inline void checkSegments(const Error& e, const std::vector<Segment>& segments)
+{
+    ASSERT_EQ(e.segments().size(), e.edges().size()) << e.what();
+    for (std::size_t k = 0; k < e.segments().size(); ++k)
+        EXPECT_EQ(segments.at(e.segments()[k]).edge, e.edges()[k]) << e.what();
+}
+
 /// The CPU time in seconds that this takes.
 template <class Run>
 double secondsOf(const Run& run)
@@ -214,9 +222,9 @@ inline void checkMesh(const TriMesh& mesh, double area, int euler, Point3 normal
     // Every edge has two triangles, or one if it is on the boundary, and then it is a segment.
     // Only at a segment can the material change.
     ASSERT_EQ(mesh.matID.size(), mesh.triangles.size());
-    std::map<std::pair<int, int>, int> segments; // -> |w|
+    std::map<std::pair<int, int>, int> segments; // -> |side|
     for (const Segment& s : mesh.segments)
-        ASSERT_TRUE(segments.emplace(std::minmax(s.a, s.b), std::abs(s.w)).second);
+        ASSERT_TRUE(segments.emplace(std::minmax(s.a, s.b), std::abs(s.side)).second);
     int edges = 0;
     for (const auto& [e, t] : triangleAt) {
         const auto other = triangleAt.find({e.second, e.first});
@@ -231,8 +239,8 @@ inline void checkMesh(const TriMesh& mesh, double area, int euler, Point3 normal
     for (const Segment& s : mesh.segments) {
         const auto left = triangleAt.find({s.a, s.b}), right = triangleAt.find({s.b, s.a});
         const bool isLeft = left != triangleAt.end(), isRight = right != triangleAt.end();
-        ASSERT_EQ(isLeft, s.w >= 0) << "segment " << s.a << "-" << s.b;
-        ASSERT_EQ(isRight, s.w <= 0) << "segment " << s.a << "-" << s.b;
+        ASSERT_EQ(isLeft, s.side >= 0) << "segment " << s.a << "-" << s.b;
+        ASSERT_EQ(isRight, s.side <= 0) << "segment " << s.a << "-" << s.b;
         ASSERT_EQ(s.matLeft, isLeft ? mesh.matID[left->second] : 0);
         ASSERT_EQ(s.matRight, isRight ? mesh.matID[right->second] : 0);
     }
@@ -285,10 +293,10 @@ inline void checkConformity(const Mesh1D& boundary, const TriMesh& mesh)
         const auto left = matAt.find({a->second, b->second});
         const auto right = matAt.find({b->second, a->second});
         ASSERT_TRUE(left != matAt.end() || right != matAt.end()) << "a segment is not an edge";
-        if (s.w >= 0) {
+        if (s.side >= 0) {
             ASSERT_NE(left, matAt.end());
         }
-        if (s.w <= 0) {
+        if (s.side <= 0) {
             ASSERT_NE(right, matAt.end());
         }
         if (s.matLeft != 0) {

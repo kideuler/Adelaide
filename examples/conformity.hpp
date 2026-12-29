@@ -51,8 +51,8 @@ inline bool checkConformity(const adelaide::TriMesh& mesh, const adelaide::Mesh1
         const auto isWrong = [&](auto side, int mat) { // the segment can leave its material open: 0
             return side == none || (mat != 0 && side->second != mat);
         };
-        if (s.w >= 0 && isWrong(left, s.matLeft)) ++wrong;
-        if (s.w <= 0 && isWrong(right, s.matRight)) ++wrong;
+        if (s.side >= 0 && isWrong(left, s.matLeft)) ++wrong;
+        if (s.side <= 0 && isWrong(right, s.matRight)) ++wrong;
         (left != none && right != none ? interfaces : boundary).insert(std::min(edge, back));
     }
     for (const auto& [edge, mat] : matOnLeft) {

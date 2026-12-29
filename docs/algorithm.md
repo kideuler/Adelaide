@@ -50,7 +50,7 @@ triangle t    v[0..2]  vertices, counter-clockwise
               mat      material id
               state    OPEN | DONE | FROZEN
 edge i of t   opposite v[i], directed v[i+1] → v[i+2] (indices mod 3); t is on its left
-segment s     a, b (vertices), edge (id of its curve), w (winding jump, §3)
+segment s     a, b (vertices), edge (id of its curve), side (where the domain is, §3)
               matLeft, matRight (material ids on the left and on the right of a → b, 0 if not given)
 ```
 
@@ -99,7 +99,7 @@ collect(faces, h):
         FORWARD:   left[e] = f                      // WrongLoops if another face is there: they overlap
         REVERSED:  right[e] = f                     // the same
         INTERNAL:  left[e] = right[e] = f           // unless e is on the boundary of a face
-    w[e] = 1 if only left[e] is a face, −1 if only right[e] is one, 0 if both are
+    side[e] = 1 if only left[e] is a face, −1 if only right[e] is one, 0 if both are
     add the corners inside each edge to verts and to the vertices of that edge
     connect()
 
@@ -116,7 +116,7 @@ sample(D, h):
         for each part of e between two of its vertices:
             N = ∫ ds / min(h, longest) along the part           // its length in units of h
             n = max(1, ceil(N − 1e-6))
-            add n segments with equal shares of N, with this edge, w[e], left[e] and right[e]
+            add n segments with equal shares of N, with this edge, side[e], left[e] and right[e]
 ```
 
 - **The integral.** If `h` is a constant, the segments have equal arc lengths. For a function, the integral takes steps of `h`/4, and `h` counts as linear in each of them. `splitLongSegments` cuts the segments of a 1D mesh in the same way. It starts from the same end in whichever direction a segment runs, so a side that two regions use in opposite directions gets the same points twice.
@@ -129,7 +129,7 @@ sample(D, h):
 - **Edge order is irrelevant.** The result is an unordered set of segments, so `BRepTools_WireExplorer` is not needed.
 - **Broken edges** are an error, `SamplingFailed`: one that is infinitely long, that does not go through its vertices, or that Open CASCADE cannot evaluate.
 - **Versions.** The code compiles unchanged on OCCT 7.6.3 and 8.0.2. Each header has the name of its class.
-- **`w` is the winding number left of `a → b` minus the one right of it.** Where it is 0 the domain is on both sides: between two faces, on slits (edges that a face uses in both directions) and on INTERNAL edges. Such segments stay in the mesh as constraints but do not separate inside from outside.
+- **`side` is 1 if the domain is on the left of `a → b`, and −1 if it is on the right.** So it is the winding number on the left minus the one on the right. Where it is 0 the domain is on both sides: between two faces, on slits (edges that a face uses in both directions) and on INTERNAL edges. Such segments stay in the mesh as constraints but do not separate inside from outside.
 - **An edge between two faces is sampled once.** The triangles on both sides use the same segments, so the mesh conforms to the interface.
 - **`left` and `right` are the numbers of the faces.** They take the place of `matLeft` and `matRight` until the mesh is finished, then the material ids of the faces replace them. So nothing goes unnoticed because two faces are made of the same material.
 
@@ -245,12 +245,12 @@ What can be missed is a spot that is smaller than the distance between those pla
 ```
 toPlane(B, h):
     weld points that are closer than tol            // they get the position of the first one
-    at each point require Σ w of starting segments = Σ w of ending ones   // else OpenBoundary
+    at each point require Σ side of starting segments = Σ side of ending ones   // else OpenBoundary
     c = mean of B.points;  s = one of them;  f = the one that is farthest from s
     require |f − s| ≥ 1e-30                             // else WrongLoops: all points are in one place
     M = the longest of the vectors (f − s) × (p − s)
     require |M| > 1e-12 · |f − s|²                      // else WrongLoops: all points are on a line
-    A = ½ Σ_segments w · (a − s) × (b − s)              // 3D area vector: outer loop minus holes
+    A = ½ Σ_segments side · (a − s) × (b − s)           // 3D area vector: outer loop minus holes
     require A · wanted normal ≥ 0, if there is one      // else WrongLoops
     N = A / |A|                                         // the oriented face normal
     require |(p − c)·N| ≤ planeTolerance · min(h, |f − s|) for all points      // else NotPlanar
@@ -266,7 +266,7 @@ toPlane(B, h):
 - **Coordinate planes are exact.** In a plane such as z = 5 the projection only drops a coordinate. In other planes it rounds by far less than `tol`.
 - **`h` can be too small for the coordinates.** Numbers next to 1 are 1e-16 apart, so no point can be closer to another one. An `h` of less than 2e-15 of the largest coordinate in a coordinate plane is an error; how far that plane is from the origin does not matter. In other planes, and if `h` is a function, the limit is 1e-12.
 - **Faces.** The wanted normal is that of the first face. The surfaces have to be planes too: if one is not a `Geom_Plane`, 9 × 9 of its points are checked. So a dome bounded by a flat circle is not in one plane, and §11 takes over.
-- **`Interior::EvenOdd`.** For a 1D mesh whose segments have no direction, `N` comes from the points alone, and all sums of `w` only have to be even.
+- **`Interior::EvenOdd`.** For a 1D mesh whose segments have no direction, `N` comes from the points alone, and all sums of `side` only have to be even.
 
 ## 5. CDT of the boundary
 
@@ -377,7 +377,7 @@ split(m):                                           // vertex m lies on segment 
     recover(s);  recover(s2)
 
 merge(s, s2):                                       // s, s2 join the same vertices; if in opposite
-    s2.w += s.w                                     // directions, turn s around first: −w, left ↔ right
+    s2.side += s.side                               // directions, turn s around first: −side, left ↔ right
     for each side: s2 takes the material of s if it names none; two different ones: throw WrongMaterials
 ```
 
@@ -396,7 +396,7 @@ joinLayers():
             there is a layer of m between those two, which has to go on somewhere (§6)
         if there is none beside one of them: note a crossing
         put one segment in their place:
-            w = Σ w of all
+            side = Σ side of all
             matLeft = the material that is named more often on the left than on the right
             matRight = the other way round
 ```
@@ -430,8 +430,8 @@ carve():
     flood over all triangles from t0; when crossing edge i from t into u:
         s = t.s[i]
         wind[u] = wind[t]                 if s = NONE
-                  wind[t] − s.w           if edge i runs s.a → s.b
-                  wind[t] + s.w           otherwise
+                  wind[t] − s.side        if edge i runs s.a → s.b
+                  wind[t] + s.side        otherwise
         if wind[u] ∉ {0, 1}: throw WrongLoops(edge of s)
 
     for each region, that is all triangles that can be reached without crossing a segment:
@@ -449,16 +449,16 @@ carve():
 
 A winding number other than 0 or 1 means that a loop runs the wrong way, or that a hole is outside the outer loop. A layer of which nothing is left is an error as well: then two regions cover each other, or one is too thin everywhere.
 
-With `Interior::EvenOdd`, crossing a segment with odd `w` turns 0 into 1 and 1 into 0. Afterwards every segment gets the direction that it should have had.
+With `Interior::EvenOdd`, crossing a segment with odd `side` turns 0 into 1 and 1 into 0. Afterwards every segment gets the direction that it should have had.
 
 **Interfaces** can be given in two ways, which can be mixed:
 
-| | Segments between regions 1 and 2 | `w` |
+| | Segments between regions 1 and 2 | `side` |
 | --- | --- | --- |
 | Lines inside the domain | one, with `matLeft` and `matRight` | 0 |
 | A loop around every region, with its material on the left | two in opposite directions with the same `edge`; §5.3 merges them | 1 − 1 = 0 |
 
-Either way an interface is a segment with `w = 0`. No cavity and no flip crosses it, its points do not move, and it is an edge of one triangle on each side. So the mesh conforms to it as it does to the boundary, and from here on every new triangle takes over the material of the ones that it replaces.
+Either way an interface is a segment with `side = 0`. No cavity and no flip crosses it, its points do not move, and it is an edge of one triangle on each side. So the mesh conforms to it as it does to the boundary, and from here on every new triangle takes over the material of the ones that it replaces.
 
 ## 7. Advance the front
 
@@ -606,7 +606,7 @@ lift(O, U, V):
 | Lens of two arcs, `h` larger than the chord | two edges between the same vertices (§3.2) |
 | Small hole between a coarse arc and its chord, or under a wave | a point between a chord and its curve (§3.2) |
 | Circles and arcs that touch | the same in a cusp, with a thin domain and with a thin hole |
-| Hole tied to the outline by a slit edge, INTERNAL edges and vertices | segments with `w = 0` |
+| Hole tied to the outline by a slit edge, INTERNAL edges and vertices | segments with `side = 0` |
 | Polylines that are one edge | corners inside an edge (§3.1) |
 | Layers, overlapping disks, coatings of 1/1000 of the radius, a shaft that touches its bearing | interfaces, points where three materials meet (§6) |
 | Regions that differ by rounding errors, or have different points on a common side | `tol` (§5) |
@@ -824,7 +824,7 @@ At a flaw, `size` becomes half of what it was, and everything from §11.4 on is 
 
 If a surface folds back on itself, smaller triangles do not help. At a fold `Su × Sv` is 0, and beside it the normals point to opposite sides. Newton's method finds that place, and `SamplingFailed` names it. The same goes for a pinch.
 
-At last, `join` puts the points on the lines first, each of them once, and leaves out the triangles that are only lines. Where two sides are joined, one segment with `w = 0` stands for both.
+At last, `join` puts the points on the lines first, each of them once, and leaves out the triangles that are only lines. Where two sides are joined, one segment with `side = 0` stands for both.
 
 ### 11.7 CAD faces
 
@@ -881,11 +881,11 @@ tetrahedralize(S, h):                               // src/tetrahedralize.cpp
 
 - **Points in the same place** become one. The tolerance only has to cover rounding errors. It is 1e-12 times the largest coordinate, but at most a thousandth of the longest edge of any triangle.
 - **Flat triangles**, those with all corners exactly in one line, are left out. The triangle beside the longest side is cut in two where the third corner is, so the surface stays closed.
-- **Copies.** Triangles with the same corners become one, and their `w` are added. So solids can be given with their whole surfaces, one beside the other. The sides that they share turn into walls with `w = 0`.
+- **Copies.** Triangles with the same corners become one, and their `side` are added. So solids can be given with their whole surfaces, one beside the other. The sides that they share turn into walls with `side = 0`.
 
 `check` throws an error if this is not the surface of a solid.
 
-- **Closed.** At every edge, the triangles that run along it in one direction must have the same sum of `w` as those in the other direction. Otherwise it is `OpenBoundary`. Triangles with `w = 0` do not count, so a wall can end anywhere inside.
+- **Closed.** At every edge, the triangles that run along it in one direction must have the same sum of `side` as those in the other direction. Otherwise it is `OpenBoundary`. Triangles with `side = 0` do not count, so a wall can end anywhere inside.
 - **No crossings.** Triangles may meet at the corners and edges that they share, and nowhere else. A tree of boxes finds those that are close to each other, and then the signs of `orient` decide.
 - **Speed.** The box around a long thin triangle can be almost empty and still touch many others. So such triangles are cut into as many as 32 parts for this. If more than 50 triangles share a corner, all of their boxes touch there. So these are compared by their directions, as seen from the corner.
 
@@ -965,7 +965,7 @@ How long the exact points take is a matter of luck. With some random numbers a s
 
 ### 12.4 Regions and materials
 
-This works as in §6. A region is what can be reached without going through a locked face. The first one is around everything and has the winding number 0. Behind each triangle the number is larger by `w` than in front of it. It must be 0 or 1, otherwise it is `WrongLoops`.
+This works as in §6. A region is what can be reached without going through a locked face. The first one is around everything and has the winding number 0. Behind each triangle the number is larger by `side` than in front of it. It must be 0 or 1, otherwise it is `WrongLoops`.
 
 A region has the material that the triangles around it name on this side, or 0 if none does. If two of them differ, or if one names a material outside, it is `WrongMaterials`. Walls outside are dropped.
 

@@ -133,15 +133,15 @@ Facet merged(const Skin& skin, int g, int k, Interior rule)
     Facet f = skin.facets[g], other = turned(skin.facets[k], f.a);
     if (other.b != f.b) {
         std::swap(other.matBehind, other.matFront);
-        other.w = -other.w;
+        other.side = -other.side;
     }
     const auto fail = [&](ErrorCode code, const std::string& what) {
-        throw Error(code,
-                    skin.nameOfFacet(k) + " is in the same place as " + skin.nameOfFacet(g) + what,
-                    {}, {skin.given[g], skin.given[k]});
+        skin.fail(code,
+                  skin.nameOfFacet(k) + " is in the same place as " + skin.nameOfFacet(g) + what,
+                  {g, k});
     };
-    f.w = rule == Interior::EvenOdd ? (f.w ^ other.w) & 1 : f.w + other.w;
-    if (f.w < -1 || f.w > 1)
+    f.side = rule == Interior::EvenOdd ? (f.side ^ other.side) & 1 : f.side + other.side;
+    if (f.side < -1 || f.side > 1)
         fail(ErrorCode::WrongLoops, " and faces the same way, so two solids overlap");
     for (int Facet::*const mat : {&Facet::matBehind, &Facet::matFront}) {
         if (f.*mat != 0 && other.*mat != 0 && f.*mat != other.*mat)
@@ -190,10 +190,16 @@ std::string Skin::nameOfFacet(int g) const
     return describe(given[g], source[f.a], source[f.b], source[f.c], f.face);
 }
 
+void Skin::fail(ErrorCode code, const std::string& what, std::vector<int> about) const
+{
+    for (int& g : about) g = given[g];
+    throw Error(code, what, {}, {}, std::move(about));
+}
+
 void validate(const Mesh2D& surface)
 {
     const auto fail = [](const std::string& what, std::vector<int> facets = {}) {
-        throw Error(ErrorCode::InvalidInput, what, {}, std::move(facets));
+        throw Error(ErrorCode::InvalidInput, what, {}, {}, std::move(facets));
     };
     if (surface.facets.empty()) fail("the surface has no facets");
     if (surface.points.size() > MOST_FACETS || surface.facets.size() > MOST_FACETS)
@@ -211,8 +217,8 @@ void validate(const Mesh2D& surface)
             if (v < 0 || v >= n)
                 fail(describe(k, f.a, f.b, f.c, f.face) + " refers to a point that does not exist",
                      {k});
-        if (f.w < -1 || f.w > 1)
-            fail(describe(k, f.a, f.b, f.c, f.face) + " has w outside -1..1", {k});
+        if (f.side < -1 || f.side > 1)
+            fail(describe(k, f.a, f.b, f.c, f.face) + " has a side that is not -1, 0 or 1", {k});
     }
 }
 
@@ -274,20 +280,20 @@ void requireClosed(const Skin& skin, Interior rule)
         for (const auto& [a, b] : edgesOf(skin.facets[g])) {
             const int e = at.add(sorted(a, b), int(edges.size()));
             if (e == int(edges.size())) edges.push_back({a, b, g});
-            edges[e].balance += edges[e].a == a ? skin.facets[g].w : -skin.facets[g].w;
+            edges[e].balance += edges[e].a == a ? skin.facets[g].side : -skin.facets[g].side;
         }
     for (const Edge& e : edges) {
         const bool isEven = e.balance % 2 == 0;
         if (rule == Interior::EvenOdd ? isEven : e.balance == 0) continue;
-        throw Error(ErrorCode::OpenBoundary,
-                    isEven ? "the facets do not all face outwards: " + skin.nameOfFacet(e.facet) +
-                                 " and the next one beyond the edge from " + skin.nameOfPoint(e.a) +
-                                 " to " + skin.nameOfPoint(e.b) +
-                                 " do not agree (Interior::EvenOdd ignores directions)"
-                           : "the surface is not closed: something is missing at the edge from " +
-                                 skin.nameOfPoint(e.a) + " to " + skin.nameOfPoint(e.b) + " of " +
-                                 skin.nameOfFacet(e.facet),
-                    {}, {skin.given[e.facet]});
+        skin.fail(ErrorCode::OpenBoundary,
+                  isEven ? "the facets do not all face outwards: " + skin.nameOfFacet(e.facet) +
+                               " and the next one beyond the edge from " + skin.nameOfPoint(e.a) +
+                               " to " + skin.nameOfPoint(e.b) +
+                               " do not agree (Interior::EvenOdd ignores directions)"
+                         : "the surface is not closed: something is missing at the edge from " +
+                               skin.nameOfPoint(e.a) + " to " + skin.nameOfPoint(e.b) + " of " +
+                               skin.nameOfFacet(e.facet),
+                  {e.facet});
     }
 }
 
@@ -297,24 +303,21 @@ void requireNoCrossings(const Skin& skin)
     const auto crossings = findCrossings(skin.points, triangles, MOST_CROSSINGS);
     if (!crossings.empty()) {
         std::vector<int> facets;
-        for (const auto& [g, k] : crossings) {
-            facets.push_back(skin.given[g]);
-            facets.push_back(skin.given[k]);
-        }
+        for (const auto& [g, k] : crossings) facets.insert(facets.end(), {g, k});
         const auto [g, k] = crossings[0];
         std::string what = skin.nameOfFacet(g) + " crosses or touches " + skin.nameOfFacet(k) +
                            " near " + skin.nameOfPoint(skin.facets[g].a);
         if (const std::size_t more = crossings.size() - 1; more > 0)
             what += "; there are " + std::to_string(more) + " more such pairs" +
                     (crossings.size() >= MOST_CROSSINGS ? " or even more" : "");
-        throw Error(ErrorCode::Crossing, what, {}, facets);
+        skin.fail(ErrorCode::Crossing, what, std::move(facets));
     }
     const auto [point, facet] = findPointOnTriangle(skin.points, triangles);
     if (point != NONE)
-        throw Error(ErrorCode::Crossing,
-                    skin.nameOfPoint(point) + " is on " + skin.nameOfFacet(facet) +
-                        " but is not one of its corners",
-                    {}, {skin.given[facet]});
+        skin.fail(ErrorCode::Crossing,
+                  skin.nameOfPoint(point) + " is on " + skin.nameOfFacet(facet) +
+                      " but is not one of its corners",
+                  {facet});
 }
 
 } // namespace detail

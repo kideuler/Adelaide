@@ -106,6 +106,7 @@ public:
     std::vector<int> v2t;    ///< a triangle at each vertex, NONE if the vertex is not used
     std::vector<Triangle> T; ///< no gaps: every entry is a triangle of the mesh
     std::vector<Segment> S;  ///< a segment that no triangle refers to is not in use
+    std::vector<int> given;  ///< for each segment the index of the one that it is a part of
 
 private:
     struct Edge { // edge i of triangle t, which ran p -> q when it was recorded
@@ -127,11 +128,11 @@ private:
         }
     };
 
-    /// A layer of material `mat` between two edges, or a gap if that is 0, which is too thin to
+    /// A layer of material `mat` between two segments, or a gap if that is 0, which is too thin to
     /// see. Segment s is there.
     struct Layer {
         int s, mat;
-        std::array<int, 2> edges;
+        std::array<int, 2> sides;
     };
 
     bool dig(Vec2 x, int seed);
@@ -160,6 +161,8 @@ private:
     Edge edge(int t, int i) const { return {t, i, T[t].v[next(i)], T[t].v[prev(i)]}; }
     double inCircumcircle(int t, Vec2 x) const;
     std::string name(int s) const;
+    [[noreturn]] void fail(ErrorCode code, const std::string& what,
+                           std::vector<int> segments) const;
     bool doCross(int s, int t) const;
     [[noreturn]] void reportCrossings();
 

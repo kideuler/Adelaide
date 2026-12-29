@@ -153,7 +153,7 @@ TEST(RandomTetrahedra, FacetsWithoutADirection)
                 std::swap(f.b, f.c);
                 std::swap(f.matBehind, f.matFront);
             }
-            if (f.w != 0) f.w = random.oneIn(2) ? 1 : -1;
+            if (f.side != 0) f.side = random.oneIn(2) ? 1 : -1;
         }
         Options options;
         options.interior = Interior::EvenOdd;
@@ -170,8 +170,8 @@ TEST(RandomTetrahedra, WallsThatEndInside)
         Mesh2D surface = anyCells(random, 60);
         if (surface.facets.empty()) return;
         const double volume = volumeOf(surface), keep = random.number(0, 1);
-        surface = thinned(surface,
-                          [&](const Facet& f) { return f.w != 0 || random.number(0, 1) < keep; });
+        surface = thinned(
+            surface, [&](const Facet& f) { return f.side != 0 || random.number(0, 1) < keep; });
         for (Facet& f : surface.facets) f.matBehind = f.matFront = 0;
         const double h = sizeFor(surface, random.size(1, 3000));
         if (random.oneIn(3)) surface = splitLongEdges(surface, h);
@@ -218,7 +218,7 @@ TEST(RandomTetrahedra, ShapesWithGoodSurfaces)
             add(surface, random.oneIn(2) ? with(reversed(inner), wall(1, 1, 0))
                                          : with(inner, wall(0, 2, 1)));
             for (Facet& f : surface.facets)
-                if (f.w == 1 && f.matFront != 0) std::swap(f.matBehind, f.matFront);
+                if (f.side == 1 && f.matFront != 0) std::swap(f.matBehind, f.matFront);
         }
         const Motion move(random);
         surface = mapped(surface, move);
@@ -447,7 +447,7 @@ TEST(RandomTetrahedra, WrongInput)
             switch (random.below(11)) {
             case 0: std::swap(f.a, f.b); break;
             case 1: f.a = point(); break;
-            case 2: f.w = random.below(4) - 2; break;
+            case 2: f.side = random.below(4) - 2; break;
             case 3: f.matBehind = random.below(3); break;
             case 4: f.matFront = random.below(3); break;
             case 5: p = p + random.size(1e-17, 1) * Point3{x(), x(), x()}; break;

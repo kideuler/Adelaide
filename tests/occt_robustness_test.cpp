@@ -333,19 +333,13 @@ TEST(FaceLimits, FunctionsThatAreNotPositive)
 
 TEST(FaceLimits, FarTooManyHalvings)
 {
-    const int most = std::numeric_limits<int>::max();
-    const TopoDS_Face disk = faceOf(wireOf({circleEdge(0, 0, 1)}));
-    expectError(ErrorCode::InvalidInput, "or they are halved too often",
-                [&] { sampleFace(disk, 0.1, {0, most}); });
-    EXPECT_NO_THROW(sampleFace(disk, 0.1, {most, -most, most})); // there is no edge 0 and no edge 2
-
     // Arcs that cross cannot be kept apart, however often they are halved.
     const auto lens = [](double height, double depth) {
         return faceOf(wireOf(
             {arc({2, 0, 0}, {1, height, 0}, {0, 0, 0}), arc({0, 0, 0}, {1, depth, 0}, {2, 0, 0})}));
     };
     Options options;
-    options.maxHalvings = most;
+    options.maxHalvings = std::numeric_limits<int>::max();
     EXPECT_LT(secondsOf([&] {
                   expectError(ErrorCode::Crossing, "crosses or covers", [&] {
                       triangulate({{lens(0.3, -1), 1}, {lens(1, 0.29999999), 2}}, 0.1, options);
@@ -389,7 +383,7 @@ void runInAnyEnvironment(const std::function<void(const std::function<void()>&)>
         expect([&] { triangulate(plate, [](Point3) { return NOT_A_NUMBER; }); });
         expect([&] { triangulate(plate, 0.1, options); });
         expect([&] { triangulate(far, 0.1); });
-        expect([&] { sampleFace(ring, 0.1, {0, std::numeric_limits<int>::max()}); });
+        expect([&] { sampleFace(ring, 0.1, options); });
     });
     EXPECT_EQ(errors, 5);
 }
@@ -523,7 +517,7 @@ TEST(ThinLayers, CurveThroughOnePointTwice)
         const TriMesh mesh = triangulate(face, h);
         checkMesh(mesh, 9, 1);
         const auto lines = std::count_if(mesh.segments.begin(), mesh.segments.end(),
-                                         [](const Segment& s) { return s.w == 0; });
+                                         [](const Segment& s) { return s.side == 0; });
         EXPECT_GE(lines, 5);
     }
 }

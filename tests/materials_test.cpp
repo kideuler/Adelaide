@@ -131,7 +131,7 @@ TEST(Materials, InclusionsWithCoatings)
     // The result names both materials of every interface.
     std::map<int, int> count;
     for (const Segment& s : mesh.segments)
-        if (s.w == 0) {
+        if (s.side == 0) {
             ++count[s.edge];
             if (s.edge == 7) {
                 EXPECT_EQ(std::pair(s.matLeft, s.matRight), std::pair(2, 1));
@@ -165,7 +165,7 @@ TEST(Materials, RegionsAsLoops)
             const Point3 a = mesh.points[s.a], b = mesh.points[s.b];
             const bool outline =
                 std::max(std::abs(a.x + b.x - 3), std::abs(a.y + b.y) + 1) > 3 - 1e-9;
-            EXPECT_EQ(s.w, outline ? 1 : 0) << a.x << ' ' << a.y;
+            EXPECT_EQ(s.side, outline ? 1 : 0) << a.x << ' ' << a.y;
             EXPECT_EQ(s.matLeft != s.matRight, true);
         }
     }
@@ -428,7 +428,7 @@ TEST(Materials, SegmentsWithTheirOwnEnds)
             const Point3 p = shared.points[k];
             own.points.push_back({p.x * (1 + 1e-15 * u(random)), p.y * (1 + 1e-15 * u(random))});
         }
-        own.segments.push_back({first, first + 1, s.edge, s.w, s.matLeft, s.matRight});
+        own.segments.push_back({first, first + 1, s.edge, s.side, s.matLeft, s.matRight});
     }
     const TriMesh mesh = triangulate(own, h);
     checkMesh(own, mesh, outer, 1);
@@ -460,8 +460,9 @@ TEST(Materials, SplitLongSegmentsKeepsThem)
     const Mesh1D coarse = twoMaterials(8, 9), fine = splitLongSegments(coarse, 0.3);
     int pieces = 0;
     for (const Segment& s : fine.segments) {
-        EXPECT_EQ(std::pair(s.matLeft, s.matRight), s.w == 0 ? std::pair(8, 9) : std::pair(0, 0));
-        pieces += s.w == 0;
+        EXPECT_EQ(std::pair(s.matLeft, s.matRight),
+                  s.side == 0 ? std::pair(8, 9) : std::pair(0, 0));
+        pieces += s.side == 0;
     }
     EXPECT_EQ(pieces, 8); // the interface is 2.236 long
 }
@@ -475,6 +476,7 @@ TEST(MaterialsErrors, InterfaceHasAGap)
     const Error e = errorOf(splitLongSegments(boundary, 0.2), 0.2);
     EXPECT_EQ(e.code(), ErrorCode::WrongMaterials);
     EXPECT_EQ(e.edges(), (std::vector<int>{6, 6}));
+    checkSegments(e, splitLongSegments(boundary, 0.2).segments);
     EXPECT_NE(std::string(e.what()).find("material 1"), std::string::npos) << e.what();
 }
 
@@ -486,7 +488,8 @@ TEST(MaterialsErrors, NeighboursDisagree)
     boundary.segments[2].edge = 4;
     const Error e = errorOf(boundary, 0.5);
     EXPECT_EQ(e.code(), ErrorCode::WrongMaterials);
-    EXPECT_EQ(std::set<int>(e.edges().begin(), e.edges().end()), (std::set<int>{1, 4}));
+    EXPECT_EQ(std::set<int>(e.segments().begin(), e.segments().end()), (std::set<int>{2, 6}));
+    checkSegments(e, boundary.segments);
 }
 
 TEST(MaterialsErrors, MaterialOutsideTheDomain)
@@ -501,6 +504,7 @@ TEST(MaterialsErrors, MaterialOutsideTheDomain)
     const Error e = errorOf(boundary, 0.5);
     EXPECT_EQ(e.code(), ErrorCode::WrongMaterials);
     EXPECT_EQ(e.edges(), std::vector<int>{12});
+    checkSegments(e, boundary.segments);
     for (Segment& s : boundary.segments)
         if (s.edge == 12) s.matLeft = s.matRight = 0; // a line that names nothing is left out
     checkMesh(triangulate(boundary, 0.5), 4, 1);
@@ -514,18 +518,22 @@ TEST(MaterialsErrors, SegmentGivenTwiceDisagrees)
     boundary.segments.back() = {4, 1, 1, 0, 1, 2};
     const Error e = errorOf(boundary, 0.5);
     EXPECT_EQ(e.code(), ErrorCode::WrongMaterials);
-    EXPECT_EQ(e.edges(), std::vector<int>{1});
+    EXPECT_EQ(e.edges(), (std::vector<int>{1, 1}));
+    EXPECT_EQ(e.segments(), (std::vector<int>{6, 7}));
 }
 
 TEST(MaterialsErrors, InclusionThatIsNotAnInterface)
 {
-    // With w = 1 the domain would be there twice.
+    // With side = 1 the domain would be there twice.
     Mesh1D boundary;
     addLoop(boundary, box(0, 0, 3, 3));
     addLoop(boundary, box(1, 1, 2, 2), 1);
     const Error e = errorOf(boundary, 0.5);
     EXPECT_EQ(e.code(), ErrorCode::WrongLoops);
-    EXPECT_NE(std::string(e.what()).find("w = 0"), std::string::npos) << e.what();
+    EXPECT_NE(std::string(e.what()).find("side = 0"), std::string::npos) << e.what();
+    ASSERT_EQ(e.segments().size(), 1u);
+    EXPECT_GE(e.segments()[0], 4); // of the inner loop
+    checkSegments(e, boundary.segments);
 }
 
 } // namespace

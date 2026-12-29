@@ -52,7 +52,7 @@ TriMesh checkFace(const TopoDS_Face& face, const SizeField& h, int euler, double
     double area = 0; // enclosed by the segments
     for (const Segment& s : mesh.segments) {
         const Point3 a = mesh.points[s.a], b = mesh.points[s.b];
-        area += 0.5 * s.w *
+        area += 0.5 * s.side *
                 ((a.y * b.z - a.z * b.y) * n.x + (a.z * b.x - a.x * b.z) * n.y +
                  (a.x * b.y - a.y * b.x) * n.z);
         EXPECT_LE(length(a, b), 1.02 * std::max(mesh.h[s.a], mesh.h[s.b]));
@@ -453,7 +453,7 @@ TEST(Face, SlitToAHole)
     const TopoDS_Face face = rawFace({wire});
     const TriMesh mesh = checkFace(face, 0.05, 0, 0.002);
     int lines = 0;
-    for (const Segment& s : mesh.segments) lines += s.w == 0;
+    for (const Segment& s : mesh.segments) lines += s.side == 0;
     EXPECT_EQ(lines, std::ceil(std::hypot(0.35, 0.5) / 0.05));
 }
 
@@ -470,7 +470,7 @@ TEST(Face, InternalEdgesAndVertices)
 
     const TriMesh mesh = checkFace(face, 0.1, 1);
     int lines = 0, found = 0;
-    for (const Segment& s : mesh.segments) lines += s.w == 0;
+    for (const Segment& s : mesh.segments) lines += s.side == 0;
     for (const Point3& p : mesh.points) found += length(p, {0.43, 0.77, 0}) == 0;
     EXPECT_EQ(lines, 8);
     EXPECT_EQ(found, 1);
@@ -637,22 +637,31 @@ TEST(Face, PolygonsThatStandForSmoothCurves)
     }
 }
 
-TEST(Face, Refinement)
-{
-    const TopoDS_Face face = faceOf(rectangleWire(0, 0, 2, 1));
-    const Mesh1D mesh = sampleFace(face, 0.5, {0, 0, 3, -7}); // of edges 1, 2 and 3
-    int count[5] = {};
-    for (const Segment& s : mesh.segments) ++count[s.edge];
-    EXPECT_EQ(count[1], 4);
-    EXPECT_EQ(count[2], 2 * 8);
-    EXPECT_EQ(count[3], 4);
-    EXPECT_EQ(count[4], 2);
-}
-
 TEST(FaceErrors, WiresAreOpen)
 {
     const TopoDS_Wire wire = wireOf({line({0, 0, 0}, {1, 0, 0}), line({1, 0, 0}, {1, 1, 0})});
     EXPECT_EQ(errorOf(rawFace({wire}), 0.1), ErrorCode::OpenBoundary);
+}
+
+TEST(FaceErrors, OnlyEdgesAreNamed)
+{
+    // The segments of a face are not known to the caller.
+    const TopoDS_Face open =
+        rawFace({wireOf({line({0, 0, 0}, {1, 0, 0}), line({1, 0, 0}, {1, 1, 0})})});
+    const TopoDS_Face bowTie = rawFace({polygon({{0, 0, 0}, {1, 1, 0}, {1, 0, 0}, {0, 1.1, 0}})});
+    const TopoDS_Face holeOutside =
+        rawFace({rectangleWire(0, 0, 1, 1), rectangleWire(2, 0, 3, 1).Reversed()});
+    for (const TopoDS_Face& face : {open, bowTie, holeOutside})
+        for (const double h : {0.1, 10.0}) {
+            try {
+                triangulate(face, h);
+                ADD_FAILURE() << "nothing was thrown";
+            } catch (const Error& e) {
+                EXPECT_FALSE(e.edges().empty()) << e.what();
+                for (const int edge : e.edges()) EXPECT_TRUE(edge >= 1 && edge <= 8) << edge;
+                EXPECT_TRUE(e.segments().empty()) << e.what();
+            }
+        }
 }
 
 TEST(FaceErrors, WiresCross)

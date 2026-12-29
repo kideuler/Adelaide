@@ -699,7 +699,7 @@ TEST(CurvedFaces, HolesAndLinesAndPointsInside)
     double along = 0;
     for (const Segment& s : mesh.segments)
         if (s.edge == edges.FindIndex(inner)) {
-            EXPECT_EQ(s.w, 0);
+            EXPECT_EQ(s.side, 0);
             along += length(mesh.points[s.a], mesh.points[s.b]);
         }
     EXPECT_NEAR(along, std::hypot(1, 0.1), 0.001);

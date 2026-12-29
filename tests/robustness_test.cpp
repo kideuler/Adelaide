@@ -229,7 +229,7 @@ TEST(Limits, AnyNormal)
         expectError(ErrorCode::WrongLoops, "the wrong way about the normal",
                     [&] { triangulate(boundary, 0.2, options); });
     }
-    for (const Interior rule : {Interior::Left, Interior::EvenOdd}) {
+    for (const Interior rule : {Interior::Oriented, Interior::EvenOdd}) {
         options.interior = rule;
         for (const double x : {INF, NOT_A_NUMBER}) {
             options.normal = {0, x, 1};

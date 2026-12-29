@@ -62,33 +62,33 @@ std::vector<Region3> findRegions(Tets& mesh, Skin& skin, Interior rule)
                 const bool isInFront = isAlike(f, facet);
                 sides[g][isInFront] = number;
 
-                const int beyond = rule == Interior::EvenOdd ? wind ^ (facet.w & 1)
-                                   : isInFront               ? wind + facet.w
-                                                             : wind - facet.w;
+                const int beyond = rule == Interior::EvenOdd ? wind ^ (facet.side & 1)
+                                   : isInFront               ? wind + facet.side
+                                                             : wind - facet.side;
                 if (beyond != 0 && beyond != 1)
-                    throw Error(ErrorCode::WrongLoops,
-                                "the facets do not enclose a solid: " + skin.nameOfFacet(g) +
-                                    (beyond < 0
-                                         ? " faces the wrong way or is part of a surface outside "
-                                           "the others"
-                                         : " faces the same way as a surface around it (with w = 0 "
-                                           "it would be an interface)"),
-                                {}, {skin.given[g]});
+                    skin.fail(ErrorCode::WrongLoops,
+                              "the facets do not enclose a solid: " + skin.nameOfFacet(g) +
+                                  (beyond < 0
+                                       ? " faces the wrong way or is part of a surface outside "
+                                         "the others"
+                                       : " faces the same way as a surface around it (with "
+                                         "side = 0 it would be an interface)"),
+                              {g});
                 starts.push_back({u, beyond});
 
                 const int named = isInFront ? facet.matFront : facet.matBehind;
                 if (named == 0 || named == mat) continue;
                 if (wind == 0)
-                    throw Error(ErrorCode::WrongMaterials,
-                                skin.nameOfFacet(g) + " has material " + std::to_string(named) +
-                                    " on a side that is outside the solid",
-                                {}, {skin.given[g]});
+                    skin.fail(ErrorCode::WrongMaterials,
+                              skin.nameOfFacet(g) + " has material " + std::to_string(named) +
+                                  " on a side that is outside the solid",
+                              {g});
                 if (mat != 0)
-                    throw Error(ErrorCode::WrongMaterials,
-                                "no facets separate material " + std::to_string(mat) + " at " +
-                                    skin.nameOfFacet(source) + " from material " +
-                                    std::to_string(named) + " at " + skin.nameOfFacet(g),
-                                {}, {skin.given[source], skin.given[g]});
+                    skin.fail(ErrorCode::WrongMaterials,
+                              "no facets separate material " + std::to_string(mat) + " at " +
+                                  skin.nameOfFacet(source) + " from material " +
+                                  std::to_string(named) + " at " + skin.nameOfFacet(g),
+                              {source, g});
                 mat = named;
                 source = g;
             }
@@ -107,8 +107,8 @@ std::vector<Region3> findRegions(Tets& mesh, Skin& skin, Interior rule)
         skin.given[kept++] = skin.given[g];
         f.matBehind = behind.matID;
         f.matFront = front.matID;
-        if (rule == Interior::Left) continue;
-        f.w = behind.isInside != front.isInside; // now the direction is known
+        if (rule == Interior::Oriented) continue;
+        f.side = behind.isInside != front.isInside; // now the direction is known
         if (front.isInside && !behind.isInside) {
             std::swap(f.b, f.c);
             std::swap(f.matBehind, f.matFront);

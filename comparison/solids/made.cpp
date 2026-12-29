@@ -57,7 +57,7 @@ void saveBoth(const Mesh2D& s, const std::string& name, Random& random)
 Mesh2D largest(Mesh2D s)
 {
     for (Facet& f : s.facets)
-        if (f.w < 0) std::swap(f.b, f.c), f.w = 1;
+        if (f.side < 0) std::swap(f.b, f.c), f.side = 1;
     std::vector<int> next(s.points.size());
     std::iota(next.begin(), next.end(), 0);
     const std::function<int(int)> root = [&](int v) {

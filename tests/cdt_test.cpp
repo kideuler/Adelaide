@@ -29,7 +29,7 @@ std::vector<int> edgesOf(ErrorCode code, const std::vector<Vec2>& points,
 {
     try {
         Cdt mesh(points, segments);
-        mesh.carve(Interior::Left);
+        mesh.carve(Interior::Oriented);
     } catch (const Error& e) {
         EXPECT_EQ(e.code(), code) << e.what();
         return e.edges();
@@ -68,7 +68,7 @@ TEST(Cdt, PointsInTheSamePlaceBecomeOneVertex)
     Cdt mesh({{0, 0}, {1, 0}, {1, 1}, {0, 1}, {1, 1}, {2, 1}, {2, 2}, {1, 2}},
              {{0, 1}, {1, 2}, {2, 3}, {3, 0}, {4, 5}, {5, 6}, {6, 7}, {7, 4}});
     EXPECT_EQ(defects(mesh), "");
-    mesh.carve(Interior::Left);
+    mesh.carve(Interior::Oriented);
     EXPECT_EQ(defects(mesh), "");
     EXPECT_EQ(mesh.T.size(), 4u);
     EXPECT_NE(mesh.v2t[2] == NONE, mesh.v2t[4] == NONE); // one of the two is in use
@@ -136,7 +136,7 @@ TEST(Cdt, SegmentThroughVerticesIsSplit)
     std::set<std::pair<int, int>> pieces;
     for (const Segment& s : mesh.S) {
         EXPECT_EQ(s.edge, 7);
-        EXPECT_EQ(s.w, 1);
+        EXPECT_EQ(s.side, 1);
         EXPECT_NE(mesh.findEdge(s.a, s.b).t, NONE);
         pieces.insert({s.a, s.b});
     }
@@ -235,7 +235,7 @@ TEST(Cdt, LayersThinnerThanTheToleranceVanish)
             SCOPED_TRACE(tolerance);
             Cdt mesh(layers.points, layers.segments, tolerance);
             EXPECT_EQ(defects(mesh), "");
-            mesh.carve(Interior::Left);
+            mesh.carve(Interior::Oriented);
             EXPECT_EQ(defects(mesh), "");
             std::map<int, double> found;
             for (const Triangle& t : mesh.T)
@@ -253,7 +253,7 @@ TEST(Cdt, GapsThinnerThanTheTolerance)
     const Layers layers({1, 0, 2});
     Cdt mesh(layers.points, layers.segments, 1e-9, true);
     EXPECT_EQ(defects(mesh), "");
-    mesh.carve(Interior::Left);
+    mesh.carve(Interior::Oriented);
     EXPECT_EQ(defects(mesh), "");
     EXPECT_LT(area(mesh), 100);
     EXPECT_NEAR(area(mesh), 100, 1e-6);
@@ -279,13 +279,13 @@ TEST(Cdt, OneEdgeUsedInBothDirectionsBecomesASlit)
     // A square with a slit from the corner to the middle and back.
     Cdt mesh({{0, 0}, {2, 0}, {2, 2}, {0, 2}, {1, 1}},
              {{0, 1}, {1, 2}, {2, 3}, {3, 0}, {0, 4}, {4, 0}});
-    mesh.carve(Interior::Left);
+    mesh.carve(Interior::Oriented);
     EXPECT_EQ(defects(mesh), "");
     EXPECT_DOUBLE_EQ(area(mesh), 4);
     int sides = 0;
     for (const Triangle& t : mesh.T)
         for (const int s : t.s)
-            if (s != NONE && mesh.S[s].w == 0) ++sides;
+            if (s != NONE && mesh.S[s].side == 0) ++sides;
     EXPECT_EQ(sides, 2);
 }
 
@@ -296,15 +296,15 @@ TEST(Cdt, CarveKeepsTheLeftOfTheLoops)
     std::vector<Segment> segments = ring(4);
     for (const Segment& s : ring(4)) segments.push_back({s.a + 4, s.b + 4, 1});
     Cdt mesh(points, segments);
-    mesh.carve(Interior::Left);
+    mesh.carve(Interior::Oriented);
     EXPECT_EQ(defects(mesh), "");
     EXPECT_DOUBLE_EQ(area(mesh), 12);
     EXPECT_EQ(mesh.P.size(), points.size()); // the large triangle around everything is gone
 
-    // The same hole given backwards, with w = -1.
+    // The same hole given backwards, with side = -1.
     for (std::size_t s = 4; s < 8; ++s) segments[s] = {segments[s].b, segments[s].a, 1, -1};
     Cdt same(points, segments);
-    same.carve(Interior::Left);
+    same.carve(Interior::Oriented);
     EXPECT_DOUBLE_EQ(area(same), 12);
 }
 
@@ -343,7 +343,7 @@ TEST(Cdt, EvenOddIgnoresDirectionsAndFixesThem)
         for (int i = 0; i < 3; ++i)
             if (t.s[i] != NONE) {
                 EXPECT_EQ(mesh.S[t.s[i]].a, t.v[next(i)]);
-                EXPECT_EQ(mesh.S[t.s[i]].w, 1);
+                EXPECT_EQ(mesh.S[t.s[i]].side, 1);
             }
 }
 
@@ -351,7 +351,7 @@ TEST(Cdt, InsertRefusesAPointBehindASegment)
 {
     // An L-shape. The inner corner hides the right arm from the upper one.
     Cdt mesh({{0, 0}, {4, 0}, {4, 1}, {1, 1}, {1, 4}, {0, 4}}, ring(6));
-    mesh.carve(Interior::Left);
+    mesh.carve(Interior::Oriented);
     int upper = NONE;
     for (int t = 0; t < int(mesh.T.size()); ++t)
         for (const int v : mesh.T[t].v)
@@ -375,7 +375,7 @@ TEST(Cdt, FindEdge)
         points.push_back({std::cos(2 * PI * k / n), std::sin(2 * PI * k / n)});
     points.push_back({0, 0});
     Cdt mesh(points, ring(n));
-    mesh.carve(Interior::Left);
+    mesh.carve(Interior::Oriented);
     const double seconds = secondsOf([&] {
         for (int k = 0; k < n; ++k)
             for (const auto& [a, b] : {std::pair{k, n}, {n, k}, {k, (k + 1) % n}}) {
@@ -404,7 +404,7 @@ TEST(Cdt, RebuildAfterTheAxesWereScaled)
         if (x.x < 0.59 || x.y < 0.59) points.push_back(x);
     }
     Cdt mesh(points, segments);
-    mesh.carve(Interior::Left);
+    mesh.carve(Interior::Oriented);
     const auto areas = [&] {
         std::map<int, double> sum;
         for (const Triangle& t : mesh.T)
@@ -443,7 +443,7 @@ TEST(Cdt, SortOnlyChangesTheNumbers)
     std::uniform_real_distribution<double> u(0.01, 0.99);
     for (int k = 0; k < 2000; ++k) points.push_back({u(random) + (k % 3 == 0 ? 2 : 0), u(random)});
     Cdt mesh(points, segments);
-    mesh.carve(Interior::Left);
+    mesh.carve(Interior::Oriented);
     const auto trianglesOf = [](const Cdt& m) { // each one starts at its lowest and leftmost corner
         std::set<std::array<std::pair<double, double>, 3>> all;
         for (const Triangle& t : m.T) {
@@ -486,7 +486,7 @@ TEST(Cdt, RestoreDelaunayRepairsMovedVertices)
     std::uniform_real_distribution<double> u(1, 9), move(-0.02, 0.02);
     for (int k = 0; k < 400; ++k) points.push_back({u(random), u(random)});
     Cdt mesh(points, ring(4));
-    mesh.carve(Interior::Left);
+    mesh.carve(Interior::Oriented);
     int moved = 0;
     for (std::size_t v = 4; v < mesh.P.size(); ++v) {
         const Vec2 old = mesh.P[v];

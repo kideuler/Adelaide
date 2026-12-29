@@ -46,10 +46,10 @@ adelaide::Mesh2D ball(Point3 middle, double r, double h)
 void add(adelaide::Mesh2D& all, const adelaide::Mesh2D& surface, Material behind, Material front)
 {
     const int first = int(all.points.size());
-    const int w = (behind != OUTSIDE) - (front != OUTSIDE); // 0: there is something on both sides
+    const int side = (behind != OUTSIDE) - (front != OUTSIDE); // 0: the solid is on both sides
     all.points.insert(all.points.end(), surface.points.begin(), surface.points.end());
     for (const adelaide::Facet& f : surface.facets)
-        all.facets.push_back({first + f.a, first + f.b, first + f.c, f.face, w, behind, front});
+        all.facets.push_back({first + f.a, first + f.b, first + f.c, f.face, side, behind, front});
 }
 
 /// The volume of a tetrahedron. Positive if a, b, c run counter-clockwise seen from d.

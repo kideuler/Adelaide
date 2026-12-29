@@ -15,14 +15,14 @@ enum Material { SUBSTRATE = 1, MATRIX, COATING, FIBRE };
 
 /// Adds a circle of segments that are at most h long. It runs counter-clockwise, so the inside
 /// is on the left.
-void addCircle(adelaide::Mesh1D& mesh, double x, double y, double r, double h, int w, int inside,
+void addCircle(adelaide::Mesh1D& mesh, double x, double y, double r, double h, int side, int inside,
                int outside)
 {
     const int first = int(mesh.points.size()), n = int(std::ceil(6.2832 * r / h));
     for (int k = 0; k < n; ++k) {
         const double angle = 2 * 3.14159265358979 * k / n;
         mesh.points.push_back({x + r * std::cos(angle), y + r * std::sin(angle)});
-        mesh.segments.push_back({first + k, first + (k + 1) % n, 0, w, inside, outside});
+        mesh.segments.push_back({first + k, first + (k + 1) % n, 0, side, inside, outside});
     }
 }
 
