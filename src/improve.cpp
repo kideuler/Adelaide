@@ -258,9 +258,12 @@ bool Improver::smooth(int v, int tries, Goal goal)
                                        1.0 / (3 * double(F.size())) * middles};
     for (const double part : {1.0, 0.5})
         for (const Point3& shift : shifts) test(part * shift);
+    // If one is as good as flat, all places where none is flat can be very close to each other.
+    const bool isFlat = goal == Goal::Worst && order_[0].first < FLAT;
+    const double shrink = isFlat ? 0.7 : 0.85, shortest = isFlat ? 1e-10 : 0.005;
     double step = 0.4;
-    for (int k = 0; k < tries && step > 0.005; ++k)
-        step *= test(best + stepOf(mesh_.dice, step)) ? 1.3 : 0.85;
+    for (int k = 0; k < tries && step > shortest; ++k)
+        step *= test(best + stepOf(mesh_.dice, step)) ? 1.3 : shrink;
     if (goal == Goal::Worst) smoothed_[v] = mesh_.clock; // it changes if this helps
     if (!(low < 0.999999 * first)) return false;
     mesh_.move(v, start + nearest * best);
@@ -534,15 +537,26 @@ bool Improver::areTooMany(const std::vector<int>& bad) const
     return bad.size() > std::max<std::size_t>(1000, mesh_.count() / 20);
 }
 
-/// Tries everything that could make some bad tetrahedra better. The worst ones come first.
-void Improver::repair(const std::vector<int>& bad, bool canAdd)
+/// Whether nothing has helped a tetrahedron for too often, or the last time if everything around it
+/// is still the same.
+bool Improver::isHopeless(int t) const
+{
+    const Failures failed = failures_[t];
+    return failed.count >= mostFailures(quality_[t]) || isUnchanged(t, failed.clock);
+}
+
+/// Tries everything that could make some bad tetrahedra better, until something has helped `most`
+/// of them. The worst ones come first.
+void Improver::repair(const std::vector<int>& bad, bool canAdd, std::size_t most)
 {
     const double limit = areTooMany(bad) ? BAD : GOOD; // for what is worth another vertex
+    std::size_t helped = 0;
     for (const int t : bad) {
-        if (!mesh_.isUsed(t) || quality_[t] >= GOOD) continue;
-        const Failures failed = failures_[t];
-        if (failed.count >= mostFailures(quality_[t]) || isUnchanged(t, failed.clock)) continue;
+        if (helped == most) return;
+        if (!mesh_.isUsed(t) || quality_[t] >= GOOD || isHopeless(t)) continue;
+        const int before = mesh_.clock;
         repair(t, canAdd && quality_[t] < limit);
+        helped += mesh_.clock > before;
     }
 }
 
@@ -571,7 +585,7 @@ void Improver::run(int rounds)
             for (int v = 0; v < int(mesh_.V.size()); ++v)
                 if (mesh_.V[v].isMovable() && nearest(v) < 0.6 * h_[v]) deleteVertex(v, 0.05);
         bad = worstFirst(GOOD);
-        repair(bad, round > 0);
+        repair(bad, round > 0, bad.size());
     }
     // From here on only the places around bad ones matter.
     for (int round = 0; round < LOCAL_ROUNDS && !bad.empty(); ++round) {
@@ -580,15 +594,15 @@ void Improver::run(int rounds)
         const bool isLast = areTooMany(bad) && double(bad.size()) > 0.95 * before;
         relax(verticesAround(bad));
         if (isLast) break;
-        repair(bad, true);
+        repair(bad, true, bad.size());
     }
     mostFaces_ = MOST_FACES;
     repairWorst();
 }
 
-/// Repairs the worst ones several times: those with angles below 1 degree, and those whose angles
-/// are less than twice the smallest one. The others around them pay any price for it, but they get
-/// better again after each round.
+/// Repairs the worst ones several times, except for the hopeless ones: those with angles below 1
+/// degree, and those whose angles are less than twice the smallest one. The others around them pay
+/// any price for it, but they get better again after each round.
 void Improver::repairWorst()
 {
     isAtAnyPrice_ = true;
@@ -597,6 +611,8 @@ void Improver::repairWorst()
     tried_.assign(tried_.size(), {NONE, NONE});
     for (int round = 0; round < LAST_ROUNDS; ++round) {
         std::vector<int> bad = worstFirst(GOOD);
+        bad.erase(std::remove_if(bad.begin(), bad.end(), [&](int t) { return isHopeless(t); }),
+                  bad.end());
         if (bad.empty()) return;
         const double worst = quality_[bad[0]];
         const auto countBelow = [&](double limit) {
@@ -607,9 +623,10 @@ void Improver::repairWorst()
         // With more than all rounds can repair, the smallest angle would not grow much: there are
         // too many needles on the surface.
         if (worst < TINY && countBelow(4 * worst) > LAST_ROUNDS * most) return;
-        bad.resize(std::min(most, countBelow(std::max(TINY, 4 * worst))));
+        // Nothing helps many of them, and the others must get their turn, too.
+        bad.resize(std::min(4 * most, countBelow(std::max(TINY, 4 * worst))));
         const int before = mesh_.clock;
-        repair(bad, true);
+        repair(bad, true, most);
         std::vector<int> changed;
         for (int v = 0; v < int(mesh_.V.size()); ++v)
             if (mesh_.touched[v] > before && mesh_.V[v].isMovable()) changed.push_back(v);

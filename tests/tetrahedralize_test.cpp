@@ -379,6 +379,51 @@ TEST(Tetrahedralize, StepsOfAlmostNoHeight)
     EXPECT_LT(flat, needles / 2);
 }
 
+// Nothing helps the tetrahedra at the sharp edge of a blade. The last rounds once tried only these,
+// again and again, so what was bad in the solid beside it stayed as it was.
+TEST(Tetrahedralize, HopelessPlacesDoNotKeepOthersFromGettingBetter)
+{
+    std::vector<double> levels;
+    for (int k = 0; k <= 20; ++k) levels.push_back(0.5 * k);
+    const Mesh2D blade = bar({{-3, 0, 0}, {-2, 0, 0}, {-2, 0.01, 0}}, levels);
+    for (const auto& [solid, h] :
+         {std::pair(torus(12, 48), 0.35), std::pair(prism(24, PI / 24), 0.5),
+          std::pair(comb(8, 0.1, 0.1), 0.1), std::pair(plate(20, 20, 0.02), 0.1)}) {
+        SCOPED_TRACE(solid.facets.size());
+        const TetMesh alone = tetrahedralize(solid, h);
+        Mesh2D surface = blade;
+        add(surface, mapped(solid, [](Point3 p) { return Point3{p.x + 2, p.y, p.z}; }));
+        TetMesh mesh = tetrahedralize(surface, h);
+        checkSolid(surface, mesh, volumeOf(surface));
+        const auto isBlade = [&](const auto& t) { return mesh.points[t[0]].x < 0; };
+        mesh.tets.erase(std::remove_if(mesh.tets.begin(), mesh.tets.end(), isBlade),
+                        mesh.tets.end());
+        EXPECT_GT(measure(mesh).minAngle, 0.75 * measure(alone).minAngle);
+    }
+}
+
+// The new points in these flat blocks had so little room that the shortest steps in the search for
+// a better place were too long. So there were tetrahedra that were nearly as flat as numbers allow.
+TEST(Tetrahedralize, LittleRoomForNewPoints)
+{
+    for (const double height : {1e-2, 1e-3, 1e-4, 1e-5}) {
+        SCOPED_TRACE(height);
+        double sum = 0;
+        int count = 0;
+        for (const int n : {3, 4, 6})
+            for (const double twist : {0.02, 0.1}) {
+                const Mesh2D surface = mapped(notchedBlock(n, 0.05, twist), [&](Point3 p) {
+                    return Point3{p.x, p.y, height * p.z};
+                });
+                const TetMesh mesh = tetrahedralize(surface, 1);
+                checkSolid(surface, mesh, volumeOf(surface));
+                sum += std::log(measure(mesh).minAngle);
+                ++count;
+            }
+        EXPECT_GT(std::exp(sum / count), 0.1 * height);
+    }
+}
+
 TEST(Tetrahedralize, SameInputGivesTheSameMesh)
 {
     const Mesh2D surface = splitLongEdges(prism(5, 0.3), 0.2);

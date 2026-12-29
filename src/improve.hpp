@@ -73,7 +73,8 @@ private:
     void swapAll();
     void relax(const std::vector<int>& vertices);
     bool areTooMany(const std::vector<int>& bad) const;
-    void repair(const std::vector<int>& bad, bool canAdd);
+    bool isHopeless(int t) const;
+    void repair(const std::vector<int>& bad, bool canAdd, std::size_t most);
     void repair(int t, bool canAdd);
     void repairWorst();
 
