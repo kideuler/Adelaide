@@ -79,6 +79,52 @@ inline Mesh2D extruded(const std::vector<Point3>& points,
     return surface;
 }
 
+/// The surface of a bar with copies of a polygon in the planes with these values of z, the lowest
+/// first. The polygon is counter-clockwise, and its first corner sees all others.
+inline Mesh2D bar(const std::vector<Point3>& polygon, const std::vector<double>& levels)
+{
+    Mesh2D surface;
+    const int n = int(polygon.size()), top = n * (int(levels.size()) - 1);
+    for (const double z : levels)
+        for (const Point3 p : polygon) surface.points.push_back({p.x, p.y, z});
+    for (int k = 1; k + 1 < n; ++k) {
+        surface.facets.push_back({0, k + 1, k});
+        surface.facets.push_back({top, top + k, top + k + 1});
+    }
+    for (int first = 0; first < top; first += n)
+        for (int k = 0; k < n; ++k) {
+            const int a = first + k, b = first + (k + 1) % n;
+            surface.facets.push_back({a, b, a + n});
+            surface.facets.push_back({b, b + n, a + n});
+        }
+    return surface;
+}
+
+/// A square with m edges around each corner, on a circle with the radius r.
+inline std::vector<Point3> roundedSquare(int m, double r)
+{
+    std::vector<Point3> polygon;
+    for (int corner = 0; corner < 4; ++corner)
+        for (int k = 0; k <= m; ++k) {
+            const double angle = PI / 2 * (corner + double(k) / m);
+            const double x = corner % 3 == 0 ? 1 - r : r, y = corner < 2 ? 1 - r : r;
+            polygon.push_back({x + r * std::cos(angle), y + r * std::sin(angle), 0});
+        }
+    return polygon;
+}
+
+/// An L with m edges around its inner corner, on a circle with the radius r.
+inline std::vector<Point3> roundedL(int m, double r)
+{
+    std::vector<Point3> polygon{{0, 0, 0}, {1, 0, 0}, {1, 0.5, 0}};
+    for (int k = 0; k <= m; ++k) {
+        const double angle = PI / 2 * (3 - double(k) / m), middle = 0.5 + r;
+        polygon.push_back({middle + r * std::cos(angle), middle + r * std::sin(angle), 0});
+    }
+    polygon.insert(polygon.end(), {{0.5, 1, 0}, {0, 1, 0}});
+    return polygon;
+}
+
 /// Two bars of the length 1 side by side, joined at one end. Only the outer edges of each have
 /// points in between, so most triangles above and below are needles around the ends of the inner
 /// edges. One bar is bent down and the other one up, with this slope.
@@ -641,8 +687,8 @@ inline std::array<double, 6> anglesOf(const TetMesh& mesh, const std::array<int,
     }
     std::array<double, 6> angles;
     for (int e = 0; e < 6; ++e) {
-        const double cosine = -detail::dot(n[detail::EDGE[e][0]], n[detail::EDGE[e][1]]);
-        angles[e] = std::acos(std::clamp(cosine, -1.0, 1.0)) * 180 / PI;
+        const Point3 a = n[detail::EDGE[e][0]], b = n[detail::EDGE[e][1]];
+        angles[e] = std::atan2(detail::norm(detail::cross(a, b)), -detail::dot(a, b)) * 180 / PI;
     }
     return angles;
 }

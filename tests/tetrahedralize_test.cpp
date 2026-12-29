@@ -283,6 +283,42 @@ TEST(Tetrahedralize, NeedlesOnTheSurface)
         }
 }
 
+// Swaps and new points once had to gain more in absolute terms than anything there can. So there
+// were tetrahedra as flat as numbers allow.
+TEST(Tetrahedralize, TinyRoundCornerOfALongBar)
+{
+    for (const auto& [m, r, least] :
+         {std::tuple(4, 3e-4, 0.03), std::tuple(6, 1e-3, 0.05), std::tuple(12, 3e-3, 0.05)})
+        for (const long seed : {0, 1, 2}) {
+            SCOPED_TRACE(std::to_string(m) + " edges, " + std::to_string(seed));
+            Random random(seed);
+            const Mesh2D surface = turned(bar(roundedL(m, r), {0, 10}), random, 1e-9);
+            const TetMesh mesh = tetrahedralize(surface, 0.2);
+            checkSolid(surface, mesh, volumeOf(surface));
+            EXPECT_GT(measure(mesh).minAngle, least);
+        }
+}
+
+// Where the short section in the middle has its rounded edges, long needles end at points that are
+// very close to each other. New points there once kept a distance that fits the needles, so there
+// were none. What is the least here are the angles of the triangles at the ends.
+TEST(Tetrahedralize, LongNeedlesEndInNarrowPlaces)
+{
+    for (const auto& [m, r, length] :
+         {std::tuple(2, 3e-3, 20.0), std::tuple(3, 6e-3, 5.0), std::tuple(6, 1e-3, 20.0)})
+        for (const long seed : {0, 1, 2}) {
+            SCOPED_TRACE(std::to_string(m) + " edges, " + std::to_string(seed));
+            Random random(seed);
+            const Mesh2D surface =
+                turned(bar(roundedSquare(m, r), {0, length, length + 0.1, 2 * length + 0.1}),
+                       random, 1e-9);
+            const TetMesh mesh = tetrahedralize(surface, 0.3);
+            checkSolid(surface, mesh, volumeOf(surface));
+            const double least = std::atan(r * (1 - std::cos(PI / 2 / m))) * 180 / PI;
+            EXPECT_GT(measure(mesh).minAngle, 0.9 * least);
+        }
+}
+
 // Swaps once only looked at the worst of the tetrahedra that they change. Quite often they made
 // that one better, but all together worse.
 TEST(Tetrahedralize, GoodOnAverage)

@@ -275,6 +275,26 @@ TEST(RandomTetrahedra, Sheets)
     });
 }
 
+// Long needles at rounded edges. No tetrahedron there may be much flatter than it has to be.
+TEST(RandomTetrahedra, RoundedBars)
+{
+    runCases(60, [](Random& random) {
+        const int m = 2 + random.below(6);
+        const double r = random.size(1e-3, 0.1);
+        std::vector<double> levels{0};
+        for (int k = random.below(3); k >= 0; --k)
+            levels.push_back(levels.back() +
+                             (random.oneIn(2) ? random.size(1, 30) : random.size(0.05, 0.5)));
+        const Mesh2D surface = turned(
+            bar(random.oneIn(2) ? roundedL(m, r) : roundedSquare(m, r), levels), random, 1e-9);
+        const TetMesh mesh = tetrahedralize(surface, random.size(0.1, 1));
+        checkSolid(surface, mesh, volumeOf(surface));
+        // about that of the smallest triangles at the ends
+        const double least = std::atan(r * (1 - std::cos(PI / 2 / m))) * 180 / PI;
+        EXPECT_GT(measure(mesh).minAngle, 0.01 * least);
+    });
+}
+
 /// Functions of all kinds. The solid has about the size 1 and is around the origin.
 std::function<double(Point3)> anySize(Random& random, bool& isNoise)
 {

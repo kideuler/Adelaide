@@ -26,18 +26,23 @@ constexpr double SWAP = squared(0.7); // swaps can make those better that are be
 /// 10 degrees, that is as bad as one with 5. The entries of a stiffness matrix grow like that, too.
 double badness(double quality) { return 1 / std::sqrt(quality); }
 
-/// The same, but it does not matter how good those are that are good enough.
-double harm(double quality) { return quality < GOOD ? badness(quality) - badness(GOOD) : 0; }
+/// What a tetrahedron counts if another one gets better at its expense. It does not matter how good
+/// those are that are good enough.
+double harm(double quality, Price price)
+{
+    if (!(quality < GOOD)) return 0;
+    return price == Price::Squares ? 1 / quality - 1 / GOOD : badness(quality) - badness(GOOD);
+}
 
 constexpr int MOST_ROUNDS = 100; // after 20 or 30 hardly anything gets better
 constexpr int LOCAL_ROUNDS = 8;  // around bad ones
-constexpr int LAST_ROUNDS = 16;  // for the worst ones
+constexpr int LAST_ROUNDS = 16;  // for the worst ones, with each price
 /// So often one can fail to get better before it is given up.
 constexpr int mostFailures(double quality) { return quality < squared(0.25) ? 12 : 3; }
 
-/// So many get better in each of the last rounds. If a solid has many needles on its surface, the
-/// price for all of them would be too high.
-constexpr std::size_t WORST = 100;
+/// So many get better in each of the last rounds, and in those at any price. If a solid has many
+/// needles on its surface, all of them would cost the others too much.
+constexpr std::size_t WORST = 100, VERY_WORST = 10;
 
 /// If more faces are around a point, the time that a bad shape there takes is not worth it. It is
 /// in the last rounds.
@@ -127,7 +132,8 @@ void Umbrella::measure(const Block& f, Point3 p, double* qualities)
     for (int k = 0; k < LANES; ++k) qualities[k] = result[k];
 }
 
-double Umbrella::cost(Point3 p, Goal goal, double least, double limit, double most) const
+double Umbrella::cost(Point3 p, Goal goal, double least, double limit, double most,
+                      Price price) const
 {
     double sum = 0, worst = 0, all = 0;
     for (std::size_t i = 0; i < blocks_.size(); ++i) {
@@ -138,7 +144,7 @@ double Umbrella::cost(Point3 p, Goal goal, double least, double limit, double mo
             if (!(q[k] >= least)) return INFINITE; // or it is not a number
             if (goal == Goal::Sum) sum += badness(q[k]);
             worst = std::max(worst, 1 / q[k]);
-            if (most < INFINITE) all += harm(q[k]);
+            if (most < INFINITE) all += harm(q[k], price);
         }
         if (!((goal == Goal::Sum ? sum : worst) < limit) || all > most) return INFINITE;
     }
@@ -236,13 +242,13 @@ bool Improver::smooth(int v, int tries, Goal goal)
     }
     const double first = Umbrella::cost(values_, goal);
     const double least = goal == Goal::Sum ? std::min(order_[0].first, GOOD) : 0;
-    double most = goal == Goal::Sum || isAnyPriceFine_ ? INFINITE : 0;
-    for (const double q : values_) most += harm(q);
+    double most = goal == Goal::Sum || price_ == Price::Any ? INFINITE : 0;
+    for (const double q : values_) most += harm(q, price_);
     Point3 best;
     double low = first;
     const double apart = std::min(APART * h_[v], nearest);
     const auto test = [&](Point3 p) {
-        const double x = umbrella_.cost(p, goal, least, low, most);
+        const double x = umbrella_.cost(p, goal, least, low, most, price_);
         if (!(x < low) || !hasNoneWithin(apart, mesh_, F, start + nearest * p)) return false;
         low = x;
         best = p;
@@ -273,19 +279,23 @@ bool Improver::smooth(int v, int tries, Goal goal)
 bool Improver::swap(int t, Goal goal)
 {
     const bool isSum = goal == Goal::Sum;
+    const bool isOnlyWorst = !isSum && price_ != Price::Squares;
     if (isUnchanged(t, tried_[t][isSum])) return false;
     const Tet& tet = mesh_.T[t];
     const Tets::Corners c = tet.v;
-    const double own = quality_[t], least = isSum ? std::min(own + 1e-6, GOOD) : own + 1e-6;
+    // If it is flat, any angle is a lot better, however small it is.
+    const double own = quality_[t], better = std::min(own + 1e-6, 2 * own);
+    const double least = isSum ? std::min(better, GOOD) : better;
+    const auto weight = [&](double q) { return isSum ? badness(q) : 1 / q; };
     const auto cost = [&](const Tets::Corners& k) {
         const double q = quality(mesh_, k);
-        return !(q > least) ? INFINITE : isSum ? badness(q) : 1 - q;
+        return q > least ? weight(q) : INFINITE;
     };
-    const auto join = [&](double x, double y) { return isSum ? x + y : std::max(x, y); };
+    const auto join = [&](double x, double y) { return isOnlyWorst ? std::max(x, y) : x + y; };
     const auto limitOf = [&](const std::vector<int>& old) {
-        if (!isSum) return 1 - least;
+        if (isOnlyWorst) return 1 / least;
         double sum = 0;
-        for (const int u : old) sum += badness(quality_[u]);
+        for (const int u : old) sum += weight(quality_[u]);
         return 0.9999 * sum;
     };
     std::array<bool, 4> isOpen; // whether what is behind face i can take part
@@ -420,24 +430,32 @@ bool Improver::settle(int v, double h)
     const Point3 start = mesh_.at(v);
     std::vector<Tets::Face> faces;
     for (const auto& [u, i] : mesh_.rim()) faces.push_back(mesh_.T[u].face(i));
-    double now = 1, most = isAnyPriceFine_ ? INFINITE : 0, nearest = INFINITE;
+    double now = 1, most = price_ == Price::Any ? INFINITE : 0, nearest = INFINITE;
     for (const int u : mesh_.cavity()) {
         now = std::min(now, quality_[u]);
-        most += harm(quality_[u]);
+        most += harm(quality_[u], price_);
     }
     for (const Tets::Face& f : faces)
         for (const int w : f) nearest = std::min(nearest, norm(mesh_.at(w) - start));
+    // Between small triangles of the surface there may be no place with the usual distance.
+    double apart = APART * h;
+    if (now < FLAT)
+        for (const auto& [u, i] : mesh_.rim()) {
+            if (!mesh_.T[u].n[i].isLocked()) continue;
+            const auto [a, b, c] = mesh_.T[u].face(i);
+            for (const auto& [p, q] : {std::array{a, b}, {b, c}, {c, a}})
+                apart = std::min(apart, 0.3 * norm(mesh_.at(q) - mesh_.at(p)));
+        }
     const double unit = 1 / nearest;
     const auto local = [&](int w) { return unit * (mesh_.at(w) - start); };
     umbrella_.clear();
     for (const Tets::Face& f : faces) umbrella_.add(local(f[0]), local(f[1]), local(f[2]));
     Point3 best;
-    double low = umbrella_.cost(best, Goal::Worst, 0, INFINITE, INFINITE), step = 0.85;
+    double low = umbrella_.cost(best, Goal::Worst, 0, INFINITE, INFINITE, price_), step = 0.85;
     for (int k = 0; k < 60 && step > 0.005; ++k) {
         const Point3 p = best + stepOf(mesh_.dice, step);
-        const double x = umbrella_.cost(p, Goal::Worst, 0, low, INFINITE);
-        const bool isBetter =
-            x < low && hasNoneWithin(APART * h, mesh_, faces, start + nearest * p);
+        const double x = umbrella_.cost(p, Goal::Worst, 0, low, INFINITE, price_);
+        const bool isBetter = x < low && hasNoneWithin(apart, mesh_, faces, start + nearest * p);
         step *= isBetter ? 1.2 : 0.88;
         if (!isBetter) continue;
         low = x;
@@ -445,10 +463,10 @@ bool Improver::settle(int v, double h)
     }
     mesh_.move(v, start + nearest * best);
     // In a thin solid there would soon be many more, but hardly better ones.
-    const bool isWorthIt = 1 / low > 1.1 * now + 1e-6 && 1 / low > std::min(1e-3, 10 * now) &&
-                           umbrella_.cost(best, Goal::Worst, 0, INFINITE, most) < INFINITE;
+    const bool isWorthIt = 1 / low > 1.1 * now && 1 / low > std::min(1e-3, 10 * now) &&
+                           umbrella_.cost(best, Goal::Worst, 0, INFINITE, most, price_) < INFINITE;
     if (!isWorthIt || !seesAll(mesh_, faces, v)) return false;
-    if (!hasNoneWithin(APART * h, mesh_, faces, mesh_.at(v))) return false;
+    if (!hasNoneWithin(apart, mesh_, faces, mesh_.at(v))) return false;
     mesh_.fill(v);
     return true;
 }
@@ -553,16 +571,25 @@ void Improver::run(int rounds)
         if (isLast) break;
         repair(bad, true);
     }
-    // At last the smallest angles of all may get larger, whatever that costs the others there.
-    isAnyPriceFine_ = true;
     mostFaces_ = MOST_FACES;
+    repairWorst(Price::Squares, WORST, TINY);
+    repairWorst(Price::Any, VERY_WORST, 0);
+}
+
+/// Repairs up to `most` of the worst ones, several times: those below `limit`, and those whose
+/// angles are less than twice the smallest one. This may cost the others more than before.
+void Improver::repairWorst(Price price, std::size_t most, double limit)
+{
+    price_ = price;
     failures_.assign(failures_.size(), {});
     smoothed_.assign(smoothed_.size(), NONE);
+    tried_.assign(tried_.size(), {NONE, NONE});
     for (int round = 0; round < LAST_ROUNDS; ++round) {
-        bad = worstFirst(GOOD);
-        if (bad.empty()) break;
-        const double limit = std::max(TINY, 4 * quality_[bad[0]]); // up to twice the angle
-        while (bad.size() > WORST || quality_[bad.back()] >= limit) bad.pop_back();
+        std::vector<int> bad = worstFirst(GOOD);
+        if (bad.empty()) return;
+        const double end = std::max(limit, 4 * quality_[bad[0]]);
+        bad.resize(std::min(bad.size(), most));
+        while (bad.size() > 1 && quality_[bad.back()] >= end) bad.pop_back();
         repair(bad, true);
     }
 }

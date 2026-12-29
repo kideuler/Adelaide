@@ -919,10 +919,10 @@ The Delaunay mesh has most triangles of a good surface as faces already. Others 
 
 | | 204 CAD parts with good triangles | 203 with the triangles that CAD programs draw them with, many of them needles | 157 STL files |
 | --- | --- | --- | --- |
-| In the mesh from the start | 2,937,942 | 857,557 | 632,175 |
-| Swaps and flips | 58,680 | 115,119 | 75,626 |
-| Helpers | 831 | 5,029 | 6,801 |
-| Exact points | 33 | 3,208 | 2,332 |
+| In the mesh from the start | 2,937,673 | 858,037 | 632,416 |
+| Swaps and flips | 58,859 | 115,825 | 76,014 |
+| Helpers | 915 | 4,671 | 6,248 |
+| Exact points | 39 | 2,380 | 2,256 |
 
 - **Swaps.** The straight line between the two ends goes through some faces and edges of the mesh. Each of them can be removed: an edge by filling the ring of tetrahedra around it in another way \[14\], a face by making three tetrahedra out of the two beside it. A change is taken if the line crosses less after it. Twice it may cross as much as before. If a ring cannot be filled, swaps at its spokes make it smaller first. Triangles come after that in the same way: the edges that go through them are removed.
 - **Flips** (`src/planes.cpp`). Many edges that are missing belong to a plane of the surface, and other edges in the same plane cross them. Then it is enough to change this plane, as in §5.5. Where the way from one end to the other has a corner beside it that sticks out, one flip after the other cuts this corner off, always the highest first, until nothing is left in the way. A flip exchanges two triangles in the plane and the tetrahedra at their common edge. If there is no other way to fill these, one helper goes above the two triangles and one below. The rest of the plane stays as it is. This is the first thing to try if four or more things are in the way, because then swaps take long and hardly ever succeed. After 16 flips that were not possible the edge has to wait, because then it has never worked.
@@ -1033,7 +1033,8 @@ improve():
         in the first 3 rounds: remove points that are closer than 0.6·h to another one
         for each tetrahedron with an angle below 35°, the worst first: repair it
     up to 8 times: the same, but only around the tetrahedra that are still below 35°
-    up to 16 times: repair the 100 worst ones, at any price     // only below 1° or twice the smallest angle
+    up to 16 times: repair the 100 worst ones, at a higher price   // only below 1° or twice the smallest angle
+    up to 16 times: repair the 10 worst ones, at any price         // only below twice the smallest angle
 
 repair(t):                                          // until one of these helps
     move its corners, so that the worst tetrahedron around them gets better    // 60 places each
@@ -1045,8 +1046,10 @@ repair(t):                                          // until one of these helps
 - **Places.** The first four are the mean of the centres of the spheres around the point, weighted by volume, the mean of the middles of the faces around it, and halfway to both. The others are random steps, which get shorter if they do not help. Four tetrahedra are measured at the same time, if the processor can do that.
 - **Nothing gets worse.** A point only moves, and connections only change, if the worst tetrahedron that takes part is no worse than before, or if it is above 35° anyway. Only where two points are too close to each other, the shapes may get a little worse so that one of them can go.
 - **All together.** A swap that only looks at the worst one often makes two bad ones out of a very bad one. So in the rounds over all of them, a swap must lower the sum. This makes the mean of the smallest angles 1° larger.
-- **Hopeless ones.** Nothing helps a tetrahedron on a triangle of the surface that is a needle. Whatever is tried moves the points beside it closer to the surface, and all others there get flat for a gain of nearly nothing. So for the sake of the worst one, no point moves or gets added if all others around it that are below 35° lose more than it wins. This rule only ends in the last rounds: a few very flat ones can cost a solver more time than many bad ones. But only the 100 worst ones of each round get better at such a price. Along the thin strips of some solids there are thousands of them, and all others there would pay for it. Points with more than 100 tetrahedra around them wait for the last rounds, too, because they take long.
-- **Distances.** No point is put closer than 0.05·`h` to another one, and none moves so close. Beside a point of the input that nearly touches the surface, the next one would otherwise go into the narrow gap between them, then one into the gap beside that, and so on.
+- **Hopeless ones.** Nothing helps a tetrahedron on a triangle of the surface that is a needle. Whatever is tried moves the points beside it closer to the surface, and all others there get flat for a gain of nearly nothing. So for the sake of the worst one, no point moves or gets added if all others around it that are below 35° lose more than it wins. Points with more than 100 tetrahedra around them wait for the last rounds, because they take long.
+- **The last rounds.** A few very flat ones can cost a solver more time than many bad ones. So at last the price is measured with 1/quality, the square of what counts before: then a very flat one may get better if several others get a little worse. But only the 100 worst ones of each round can do that. Along the thin strips of some solids there are thousands of them, and all others there would pay for it. In the end, the ten worst of all get better at any price.
+- **Flat ones.** For a tetrahedron with an angle of 10⁻⁹°, one of 0.01° is a lot better, although its quality is still nearly 0. So what counts for such a one is not by how much it gets better, but how many times. Swaps need a factor of 2 in the quality, and new points one of 10.
+- **Distances.** No point is put closer than 0.05·`h` to another one, and none moves so close. Beside a point of the input that nearly touches the surface, the next one would otherwise go into the narrow gap between them, then one into the gap beside that, and so on. There is one exception. Where long needles end at a rounded edge, `h` is large, but the triangles of the surface are tiny, and no place between them has this distance. So if a tetrahedron there has an angle below 0.06°, a new point can be as close as 0.3 times the shortest edge of these triangles. Without this rule, one in four bars with such edges kept tetrahedra with angles below 10⁻⁶°.
 - **Needles on the surface.** The angles beside a needle depend on how close the next point is to its short edge. So if the shortest edge of a bad tetrahedron is on the surface and the search from its middle fails, a second one starts beside this edge. With the distances from above, the smallest angle is 0.6° to 1.5° beside an edge with a length of 0.001·`h`, and 2° to 5° with 0.003·`h`.
 - **What stays.** A tetrahedron between two triangles of the surface has their angle, whatever is done. If a solid is thin compared to its triangles, or if these are thin, many of them stay below 35°. If that is more than 1 in 20 and more than 1000, only those below 10° get new points, because more points would not help the others. And if a round then leaves nearly as many as the one before, it was the last.
 
