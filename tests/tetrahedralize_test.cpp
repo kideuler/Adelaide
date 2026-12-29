@@ -362,6 +362,23 @@ TEST(Tetrahedralize, NeedlesDoNotSpoilTheRest)
     }
 }
 
+// The sides of these pads are 288 needles with angles of 0.06 degrees. Hundreds of good tetrahedra
+// beside them once became flat, so that some of them got from 0.05 to 0.1 degrees.
+TEST(Tetrahedralize, StepsOfAlmostNoHeight)
+{
+    const std::size_t needles = 288;
+    const Mesh2D surface = pads(3, 0.001);
+    const TetMesh mesh = tetrahedralize(surface, 1);
+    checkSolid(surface, mesh, volumeOf(surface));
+    EXPECT_LT(measure(mesh).below.at(10), 2 * needles);
+    std::size_t flat = 0;
+    for (const auto& t : mesh.tets) {
+        const auto angles = anglesOf(mesh, t);
+        flat += *std::max_element(angles.begin(), angles.end()) > 170;
+    }
+    EXPECT_LT(flat, needles / 2);
+}
+
 TEST(Tetrahedralize, SameInputGivesTheSameMesh)
 {
     const Mesh2D surface = splitLongEdges(prism(5, 0.3), 0.2);

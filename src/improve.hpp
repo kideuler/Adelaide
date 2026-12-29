@@ -12,27 +12,21 @@
 
 namespace adelaide::detail {
 
-/// What may be lost for the sake of the worst tetrahedron. Those that are good enough never count.
-enum class Price {
-    Sums,    ///< 1 / sine of the smallest angles of all others must not get larger in total
-    Squares, ///< the same with squares, so that bad ones count more
-    Any,
-};
-
 /// The faces around a point, stored so that many places for the point can be compared quickly. All
 /// positions are relative to one of them, in units of about the length of the edges.
 class Umbrella {
 public:
     enum class Goal {
-        Sum, ///< of 1 / sine of the smallest angle
+        Sum, ///< of about 1 / sine of the smallest angle
         Worst,
     };
 
     void clear() { blocks_.clear(), count_ = 0; }
     void add(Point3 a, Point3 b, Point3 c);
     /// How bad the tetrahedra are between the faces and p. Infinite if this is not below `limit`,
-    /// if the quality of one is below `least`, or if what they count for the price is above `most`.
-    double cost(Point3 p, Goal goal, double least, double limit, double most, Price price) const;
+    /// if the quality of one is below `least`, or if all those that are not good enough count more
+    /// than `most`.
+    double cost(Point3 p, Goal goal, double least, double limit, double most) const;
     /// The same for tetrahedra with these qualities.
     static double cost(const std::vector<double>& qualities, Goal goal);
 
@@ -81,7 +75,7 @@ private:
     bool areTooMany(const std::vector<int>& bad) const;
     void repair(const std::vector<int>& bad, bool canAdd);
     void repair(int t, bool canAdd);
-    void repairWorst(Price price, double limit);
+    void repairWorst();
 
     Tets& mesh_;
     const std::vector<Region3>& regions_;
@@ -92,7 +86,7 @@ private:
         int count = 0, clock = NONE;
     };
     std::vector<Failures> failures_; // how often nothing at all has helped, and when the last time
-    Price price_ = Price::Sums;      // for the sake of the worst one
+    bool isAtAnyPrice_ = false; // whether the worst one may get better however much others lose
     std::size_t mostFaces_;     // points with more of them around do not move for the worst one
     std::vector<int> smoothed_; // for each vertex, when no place was better for the worst
     Shell shell_;

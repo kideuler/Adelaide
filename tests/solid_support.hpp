@@ -247,6 +247,51 @@ inline Mesh2D stripBox(int n)
     return surface;
 }
 
+/// A block of cubes with k x k pads on top, each 4 cubes wide and long. The pads rise by almost
+/// nothing, so their sides are strips of needles.
+inline Mesh2D pads(int k, double rise)
+{
+    const int n = 5 * k + 1, top = 4;
+    Mesh2D surface;
+    std::map<std::array<int, 3>, int> numbers;
+    const auto at = [&](int x, int y, int z) {
+        const auto [entry, isNew] = numbers.insert({{x, y, z}, int(surface.points.size())});
+        if (isNew) surface.points.push_back({double(x), double(y), z > top ? top + rise : z});
+        return entry->second;
+    };
+    const auto side = [&](int x, int y, int toX, int toY, int z) {
+        const int a = at(x, y, z), b = at(toX, toY, z), c = at(toX, toY, z + 1);
+        surface.facets.push_back({a, b, c});
+        surface.facets.push_back({a, c, at(x, y, z + 1)});
+    };
+    const auto cover = [&](int x, int y, int z) {
+        const int a = at(x, y, z), b = at(x + 1, y + 1, z);
+        int c = at(x + 1, y, z), d = at(x, y + 1, z);
+        if (z == 0) std::swap(c, d); // seen from below
+        surface.facets.push_back({a, c, b});
+        surface.facets.push_back({a, b, d});
+    };
+    const auto isPad = [](int x, int y) { return x % 5 > 0 && y % 5 > 0; };
+    for (int x = 0; x < n; ++x)
+        for (int y = 0; y < n; ++y) {
+            cover(x, y, 0);
+            cover(x, y, isPad(x, y) ? top + 1 : top);
+            if (!isPad(x, y)) continue;
+            if (!isPad(x, y - 1)) side(x, y, x + 1, y, top);
+            if (!isPad(x + 1, y)) side(x + 1, y, x + 1, y + 1, top);
+            if (!isPad(x, y + 1)) side(x + 1, y + 1, x, y + 1, top);
+            if (!isPad(x - 1, y)) side(x, y + 1, x, y, top);
+        }
+    for (int i = 0; i < n; ++i)
+        for (int z = 0; z < top; ++z) {
+            side(i, 0, i + 1, 0, z);
+            side(n, i, n, i + 1, z);
+            side(i + 1, n, i, n, z);
+            side(0, i + 1, 0, i, z);
+        }
+    return surface;
+}
+
 /// Turned by two angles.
 inline Point3 turned(Point3 p, double f, double g)
 {
