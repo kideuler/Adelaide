@@ -451,3 +451,7 @@ The model of this LED is from the [KiCad library](https://gitlab.com/kicad/libra
 - **It is not always the best.** On the CAD parts, Gmsh leaves a third fewer angles above 150°. On more than one in four solids, the mean quality of its mesh is higher.
 - **The made-up shapes** are mostly from its own tests.
 - **Time was not measured.**
+
+## Licence
+
+[MIT](LICENSE), apart from the [picture of the LED](#shapes-of-the-tetrahedra).
